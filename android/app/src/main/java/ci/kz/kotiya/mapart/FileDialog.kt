@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -573,7 +574,7 @@ internal fun WindowsFileDialog(
         // 地址/搜索、文件名/类型改同行，列表高度不被上下栏吃光
         val veryNarrow = maxWidth < 520.dp
         val compactH = maxHeight < 560.dp
-        val cardShape = RoundedCornerShape(if (maximized) 0.dp else 12.dp)
+        val cardShape = RoundedCornerShape(if (maximized) 0.dp else 28.dp)
         // 平板大窗口接近全屏利用宽度；手机保持原比例
         val dialogW = when {
             maxWidth >= 1100.dp -> minOf(1320.dp, maxWidth * 0.97f)
@@ -655,7 +656,7 @@ internal fun WindowsFileDialog(
                                 requestLegacyStoragePermission(ctx)
                             }
                         },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(percent = 50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = pal.accent,
                             contentColor = Color.White
@@ -667,16 +668,16 @@ internal fun WindowsFileDialog(
             // ---------- 地址栏面包屑 + 搜索 ----------
             val addressBar: @Composable (Modifier) -> Unit = { modifier ->
                 Row(
-                    modifier.height(48.dp).clip(RoundedCornerShape(8.dp))
+                    modifier.height(48.dp).clip(RoundedCornerShape(percent = 50))
                         .background(pal.inputBg)
-                        .border(1.dp, pal.border, RoundedCornerShape(8.dp))
+                        .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val parent = currentDir.parentFile
                     Text(
                         "↑",
-                        Modifier.clip(RoundedCornerShape(6.dp))
+                        Modifier.clip(RoundedCornerShape(12.dp))
                             .hoverHighlight(
                                 Color.Transparent,
                                 if (parent != null) pal.selBg
@@ -705,7 +706,7 @@ internal fun WindowsFileDialog(
                             }
                             Text(
                                 label,
-                                Modifier.clip(RoundedCornerShape(6.dp))
+                                Modifier.clip(RoundedCornerShape(12.dp))
                                     .hoverHighlight(Color.Transparent, pal.selBg)
                                     .clickable { navigate(dir) }
                                     .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -726,7 +727,7 @@ internal fun WindowsFileDialog(
                     }
                     Text(
                         "↻",
-                        Modifier.clip(RoundedCornerShape(6.dp))
+                        Modifier.clip(RoundedCornerShape(12.dp))
                             .hoverHighlight(Color.Transparent, pal.selBg)
                             .clickable { reloadTick++ }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -746,7 +747,7 @@ internal fun WindowsFileDialog(
                         placeholder = { Text("搜索当前文件夹") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(percent = 50),
                         colors = proFieldColors(pal)
                     )
                 }
@@ -768,7 +769,7 @@ internal fun WindowsFileDialog(
                         placeholder = { Text("搜索") },
                         singleLine = true,
                         modifier = Modifier.width(searchW),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(percent = 50),
                         colors = proFieldColors(pal)
                     )
                 }
@@ -790,9 +791,9 @@ internal fun WindowsFileDialog(
                 Column(
                     Modifier.width(navW)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(percent = 50))
                         .background(pal.navBg)
-                        .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                        .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
                         .verticalScroll(rememberScrollState())
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -856,9 +857,9 @@ internal fun WindowsFileDialog(
                 // 文件列表（详细信息）
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(percent = 50))
                         .background(pal.panelBg)
-                        .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                        .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     val dateW = if (narrow) 92.dp else 118.dp
@@ -1033,7 +1034,7 @@ internal fun WindowsFileDialog(
                             fileName, { fileName = it.take(256) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(percent = 50),
                             colors = proFieldColors(pal)
                         )
                     }
@@ -1043,7 +1044,7 @@ internal fun WindowsFileDialog(
                         OutlinedButton(
                             onClick = { typeMenuOpen = true },
                             modifier = Modifier.fillMaxWidth().height(52.dp),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(percent = 50),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = pal.text,
                                 containerColor = pal.inputBg
@@ -1142,7 +1143,7 @@ internal fun WindowsFileDialog(
                         } else {
                             Modifier.width(132.dp).height(46.dp)
                         },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(percent = 50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = pal.accent,
                             contentColor = Color.White
@@ -1161,7 +1162,7 @@ internal fun WindowsFileDialog(
                         } else {
                             Modifier.width(132.dp).height(46.dp)
                         },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(percent = 50),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = pal.text,
                             containerColor = pal.btnBg
@@ -1270,7 +1271,7 @@ private fun NavItem(
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(percent = 50))
             .hoverHighlight(
                 if (selected) pal.dialogSelBg else Color.Transparent,
                 pal.dialogSelBg)
@@ -1298,7 +1299,7 @@ private fun HeaderCell(
     val active = sortKey == key
     Text(
         label + if (active) (if (sortAsc) " ↑" else " ↓") else "",
-        modifier.clip(RoundedCornerShape(6.dp))
+        modifier.clip(RoundedCornerShape(12.dp))
             .hoverHighlight(Color.Transparent, pal.selBg)
             .clickable { onClick() }
             .padding(horizontal = 4.dp, vertical = 8.dp),
@@ -1323,7 +1324,7 @@ private fun FileRow(
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 46.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(percent = 50))
             .hoverHighlight(
                 if (selected) pal.dialogSelBg else Color.Transparent,
                 pal.dialogSelBg)
@@ -1333,7 +1334,7 @@ private fun FileRow(
     ) {
         // 图标 / 缩略图
         Box(
-            Modifier.size(38.dp).clip(RoundedCornerShape(6.dp))
+            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
                 .background(
                     if (entry.isDir) {
                         Color(0xFFF2C14E).copy(alpha = 0.85f)

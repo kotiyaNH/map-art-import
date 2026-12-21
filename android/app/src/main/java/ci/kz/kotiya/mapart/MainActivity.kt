@@ -28,6 +28,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -616,26 +617,26 @@ private fun App() {
         2 -> true
         else -> isSystemInDarkTheme()
     }
-    // 电脑专业软件风配色：深色贴预览图（深灰面板+绿强调），浅色对应浅灰面板。
+    // 同步 iOS 界面语言：浅纯白/深纯黑底、grouped 灰面板、绿强调。
     // 布局层主要走 proPalette(dark)，这里给对话框/输入框等 Material 组件兜底同色。
     val scheme = if (dark) darkColorScheme(
-        primary = Color(0xFF43A047), onPrimary = Color.White,
+        primary = Color(0xFF30D158), onPrimary = Color.White,
         primaryContainer = Color(0xFF24402E), onPrimaryContainer = Color(0xFF8FE3AE),
         tertiaryContainer = Color(0xFF4A3A12), onTertiaryContainer = Color(0xFFF2D38A),
-        background = Color(0xFF17191D), onBackground = Color(0xFFE8EAED),
-        surface = Color(0xFF22242A), onSurface = Color(0xFFE8EAED),
-        surfaceVariant = Color(0xFF343842), onSurfaceVariant = Color(0xFFB9C0CA),
-        error = Color(0xFFF28B82),
-        outline = Color(0xFF3A3D45), outlineVariant = Color(0xFF2E3038)
+        background = Color(0xFF000000), onBackground = Color(0xFFFFFFFF),
+        surface = Color(0xFF1C1C1E), onSurface = Color(0xFFFFFFFF),
+        surfaceVariant = Color(0xFF2C2C2E), onSurfaceVariant = Color(0xFF98989F),
+        error = Color(0xFFFF6961),
+        outline = Color(0xFF38383A), outlineVariant = Color(0xFF2C2C2E)
     ) else lightColorScheme(
-        primary = Color(0xFF0E7A46), onPrimary = Color.White,
+        primary = Color(0xFF1F9D4D), onPrimary = Color.White,
         primaryContainer = Color(0xFFDCF0E4), onPrimaryContainer = Color(0xFF0E5C34),
         tertiaryContainer = Color(0xFFFDF3D6), onTertiaryContainer = Color(0xFF92600A),
-        background = Color(0xFFECEEF1), onBackground = Color(0xFF1B1E23),
-        surface = Color(0xFFF7F8FA), onSurface = Color(0xFF1B1E23),
-        surfaceVariant = Color(0xFFE3E6EB), onSurfaceVariant = Color(0xFF475569),
-        error = Color(0xFFB3261E),
-        outline = Color(0xFFC4C9D1), outlineVariant = Color(0xFFD8DCE2)
+        background = Color(0xFFFFFFFF), onBackground = Color(0xFF000000),
+        surface = Color(0xFFF2F2F7), onSurface = Color(0xFF000000),
+        surfaceVariant = Color(0xFFE9E9EB), onSurfaceVariant = Color(0xFF6C6C70),
+        error = Color(0xFFFF3B30),
+        outline = Color(0xFFD1D1D6), outlineVariant = Color(0xFFE5E5EA)
     )
     // 状态栏/导航栏图标明暗必须跟应用主题走：平台主题是深色的
     // Theme.Material（默认白色图标），浅色界面下白图标落在近白背景上
@@ -1634,7 +1635,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    Modifier.size(24.dp).clip(RoundedCornerShape(6.dp))
+                    Modifier.size(28.dp).clip(CircleShape)
                         .background(pal.accent),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1881,7 +1882,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val leftPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
             Column(
                 modifier.background(pal.panelBg)
-                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                     .then(
                         if (overlay) Modifier.clickable(
                             interactionSource = remember {
@@ -1972,7 +1973,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             Box(
                                 Modifier.weight(1f)
                                     .height(44.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .hoverHighlight(
                                         if (sel) pal.accent else pal.tileBg,
                                         if (sel) pal.accent else pal.selBg)
@@ -2006,7 +2007,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val canvasArea: @Composable (Modifier) -> Unit = { modifier ->
             BoxWithConstraints(
                 modifier.background(pal.canvasBg)
-                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
             ) {
                 // 画布底纹：细网格，像专业软件的画布背景
                 androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
@@ -2069,10 +2070,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         if (!compactCanvas) RulerV(pal, dispH, imgH)
                         Box(
                             Modifier.size(imgW, imgH)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(pal.panelBg)
                                 .border(1.dp, pal.border,
-                                    RoundedCornerShape(4.dp))
+                                    RoundedCornerShape(8.dp))
                                 .pointerInput(imgW, imgH) {
                                     val imgWpx = imgW.toPx()
                                     val imgHpx = imgH.toPx()
@@ -2212,9 +2213,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         Modifier.align(Alignment.Center)
                             .padding(horizontal = 16.dp)
                             .widthIn(max = 440.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(pal.panelBg.copy(alpha = 0.96f))
-                            .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                             .padding(horizontal = 24.dp, vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -2280,9 +2281,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         "预览更新中…",
                         Modifier.align(Alignment.TopCenter)
                             .padding(top = 10.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(percent = 50))
                             .background(pal.panelBg.copy(alpha = 0.92f))
-                            .border(1.dp, pal.border, RoundedCornerShape(8.dp))
+                            .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         color = pal.muted, fontSize = 13.sp, maxLines = 1)
                 }
@@ -2293,7 +2294,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val rightPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
             Column(
                 modifier.background(pal.panelBg)
-                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                     .then(
                         if (overlay) Modifier.clickable(
                             interactionSource = remember {
@@ -2345,7 +2346,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 OutlinedTextField(templateName, { templateName = it.take(256) },
                     label = { Text("结构模板名（可中文）") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(percent = 50),
                     isError = (templateError != null &&
                         templateName.isNotBlank()) ||
                         (templateTaken && !pendingMatches),
@@ -2371,7 +2372,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 OutlinedTextField(artName, { artName = it.take(256) },
                     label = { Text("地图画名称（可中文）") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(percent = 50),
                     isError = artError != null,
                     colors = proFieldColors(pal))
                 if (artError != null) {
@@ -2394,7 +2395,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     onClick = { doImport() },
                     enabled = importReady,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(percent = 50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = pal.accent, contentColor = Color.White,
                         disabledContainerColor = pal.btnBg,
@@ -2406,7 +2407,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     enabled = hasOutputFile && busy == null &&
                         !pickerOpen,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(percent = 50),
                     border = BorderStroke(1.dp, pal.border),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = pal.text,
@@ -2416,7 +2417,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     onClick = { doShare() },
                     enabled = hasOutputFile && busy == null,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(percent = 50),
                     border = BorderStroke(1.dp, pal.border),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = pal.text,
@@ -2453,7 +2454,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    Modifier.size(10.dp).clip(RoundedCornerShape(5.dp))
+                    Modifier.size(10.dp).clip(CircleShape)
                         .background(
                             if (busy != null) Color(0xFFE8A33D)
                             else pal.accent)
@@ -2465,7 +2466,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 if (dialogMinimized) {
                     Text(
                         "恢复文件对话框",
-                        Modifier.clip(RoundedCornerShape(6.dp))
+                        Modifier.clip(RoundedCornerShape(12.dp))
                             .hoverHighlight(pal.selBg, pal.dialogSelBg)
                             .clickable { dialogMinimized = false }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -2497,12 +2498,12 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             }
         }
 
-        // Win11 风：亚克力渐变标题卡 + 菜单/工具卡 + 三栏圆角面板卡 + 状态卡，
-        // 卡片间留 8dp 间距、描边 + 轻阴影分层（紧凑布局）。
-        val cardShape = RoundedCornerShape(12.dp)
+        // iOS 同步：实色标题/菜单栏 + 三栏大圆角面板卡 + 状态细条，
+        // 卡片间留 12dp 间距、发丝描边分层。
+        val cardShape = RoundedCornerShape(24.dp)
         Column(
-            Modifier.fillMaxSize().background(pal.appBg).padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.fillMaxSize().background(pal.appBg).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 Modifier.fillMaxWidth().shadow(2.dp, cardShape).clip(cardShape)
@@ -2561,9 +2562,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 Modifier.align(Alignment.CenterStart).fillMaxHeight()
                     .width(minOf(320.dp, maxWidth * 0.86f))
                     .shadow(8.dp, RoundedCornerShape(
-                        topEnd = 12.dp, bottomEnd = 12.dp))
+                        topEnd = 28.dp, bottomEnd = 28.dp))
                     .clip(RoundedCornerShape(
-                        topEnd = 12.dp, bottomEnd = 12.dp)), true)
+                        topEnd = 28.dp, bottomEnd = 28.dp)), true)
         }
         if (!wide && !medium && drawerRight) {
             Box(Modifier.fillMaxSize()
@@ -2575,9 +2576,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 Modifier.align(Alignment.CenterEnd).fillMaxHeight()
                     .width(minOf(340.dp, maxWidth * 0.88f))
                     .shadow(8.dp, RoundedCornerShape(
-                        topStart = 12.dp, bottomStart = 12.dp))
+                        topStart = 28.dp, bottomStart = 28.dp))
                     .clip(RoundedCornerShape(
-                        topStart = 12.dp, bottomStart = 12.dp)), true)
+                        topStart = 28.dp, bottomStart = 28.dp)), true)
         }
         // Windows 式文件对话框（最小化时保留状态不画，工具栏可恢复）
         fileDialog?.let { request ->
@@ -2621,7 +2622,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 ) {
                     Column(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(pal.selBg)
                             .padding(horizontal = 16.dp, vertical = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2646,7 +2647,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     Button(
                         onClick = { copyTemplateName(tpl, announce = false) },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(percent = 50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = pal.accent,
                             contentColor = Color.White)
@@ -2680,7 +2681,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     InfoRow("用法", "结构方块填模板名加载")
                     Column(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(pal.warnBg)
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -2696,7 +2697,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         enabled = busy == null && !pickerOpen &&
                             hasOutputFile,
                         modifier = Modifier.fillMaxWidth().height(52.dp),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(percent = 50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = pal.accent,
                             contentColor = Color.White,
@@ -2708,7 +2709,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         onClick = { doShare() },
                         enabled = busy == null && hasOutputFile,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(percent = 50),
                         border = BorderStroke(1.dp, pal.border),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = pal.text,
@@ -2830,8 +2831,8 @@ private fun backingLabel(b: MapArtEngine.Backing): String = when (b) {
     MapArtEngine.Backing.NONE -> "无"
 }
 
-/** Win11 风配色：深色亚克力深灰 + 蓝灰渐变标题，浅色云母浅灰 + 白卡片。
- *  muted 在面板底上保证可读对比度（深色 #B9C0CA / 浅色 #475569）。 */
+/** iOS 同步配色：浅纯白底/深纯黑底、栏实色、面板 grouped 灰、发丝描边。
+ *  muted 用 iOS 次级标签色（深 #98989F / 浅 #6C6C70），面板底上可读。 */
 internal class ProPalette(
     val appBg: Color, val titleBg: Color, val menuBg: Color,
     val panelBg: Color, val canvasBg: Color, val btnBg: Color,
@@ -2844,31 +2845,31 @@ internal class ProPalette(
 )
 
 internal fun proPalette(dark: Boolean): ProPalette = if (dark) ProPalette(
-    appBg = Color(0xFF1B1D21), titleBg = Color(0xFF23262D),
-    menuBg = Color(0xFF23262D), panelBg = Color(0xFF26292F),
-    canvasBg = Color(0xFF202329), btnBg = Color(0xFF343842),
-    border = Color(0xFF3D414B), text = Color(0xFFF2F4F7),
-    muted = Color(0xFFB9C0CA), accent = Color(0xFF1F7A44),
-    accentText = Color(0xFF7CE79B), selBg = Color(0xFF274A34),
-    tileBg = Color(0xFF2E4634), inputBg = Color(0xFF1F2126),
-    gridLine = Color(0x14FFFFFF), warnBg = Color(0xFF4A3A12),
-    warnText = Color(0xFFF2D38A), closeRed = Color(0xFFEF9A9A),
-    titleGradStart = Color(0xFF2E4356), titleGradEnd = Color(0xFF1E2A35),
-    navBg = Color(0xFF22252B), dialogBg = Color(0xFF26292F),
-    dialogSelBg = Color(0xFF26436B)
+    appBg = Color(0xFF000000), titleBg = Color(0xFF000000),
+    menuBg = Color(0xFF000000), panelBg = Color(0xFF1C1C1E),
+    canvasBg = Color(0xFF000000), btnBg = Color(0xFF2C2C2E),
+    border = Color(0xFF38383A), text = Color(0xFFFFFFFF),
+    muted = Color(0xFF98989F), accent = Color(0xFF1F9D4D),
+    accentText = Color(0xFF30D158), selBg = Color(0xFF1E3A28),
+    tileBg = Color(0xFF1E3A28), inputBg = Color(0xFF2C2C2E),
+    gridLine = Color(0x1FFFFFFF), warnBg = Color(0xFF4A3A12),
+    warnText = Color(0xFFF2D38A), closeRed = Color(0xFFFF6961),
+    titleGradStart = Color(0xFF000000), titleGradEnd = Color(0xFF000000),
+    navBg = Color(0xFF1C1C1E), dialogBg = Color(0xFF1C1C1E),
+    dialogSelBg = Color(0xFF123A5C)
 ) else ProPalette(
-    appBg = Color(0xFFE8EDF3), titleBg = Color(0xFFF3F6FA),
-    menuBg = Color(0xFFF3F6FA), panelBg = Color(0xFFFFFFFF),
-    canvasBg = Color(0xFFE2E8F0), btnBg = Color(0xFFFFFFFF),
-    border = Color(0xFFCBD5E1), text = Color(0xFF17202A),
-    muted = Color(0xFF475569), accent = Color(0xFF0E7A46),
-    accentText = Color(0xFF0E7A46), selBg = Color(0xFFDCF0E4),
+    appBg = Color(0xFFFFFFFF), titleBg = Color(0xFFFFFFFF),
+    menuBg = Color(0xFFFFFFFF), panelBg = Color(0xFFF2F2F7),
+    canvasBg = Color(0xFFFFFFFF), btnBg = Color(0xFFE9E9EB),
+    border = Color(0xFFD1D1D6), text = Color(0xFF000000),
+    muted = Color(0xFF6C6C70), accent = Color(0xFF1F9D4D),
+    accentText = Color(0xFF1B7A3D), selBg = Color(0xFFDCF0E4),
     tileBg = Color(0xFFE2EFE6), inputBg = Color(0xFFFFFFFF),
     gridLine = Color(0x14000000), warnBg = Color(0xFFFDF3D6),
-    warnText = Color(0xFF7A4D00), closeRed = Color(0xFFC62828),
-    titleGradStart = Color(0xFFD7E6F5), titleGradEnd = Color(0xFFF0F4F9),
-    navBg = Color(0xFFF0F3F7), dialogBg = Color(0xFFF8FAFC),
-    dialogSelBg = Color(0xFFD6E8FA)
+    warnText = Color(0xFF7A4D00), closeRed = Color(0xFFFF3B30),
+    titleGradStart = Color(0xFFFFFFFF), titleGradEnd = Color(0xFFFFFFFF),
+    navBg = Color(0xFFF2F2F7), dialogBg = Color(0xFFFFFFFF),
+    dialogSelBg = Color(0xFFE1F0FF)
 )
 
 private class MenuEntry(
@@ -2884,8 +2885,8 @@ private fun ProMenu(label: String, pal: ProPalette, items: List<MenuEntry>) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         Box(
-            Modifier.height(44.dp).clip(RoundedCornerShape(6.dp))
-                .hoverHighlight(Color.Transparent, pal.selBg)
+            Modifier.height(40.dp).clip(RoundedCornerShape(percent = 50))
+                .hoverHighlight(pal.btnBg, pal.selBg)
                 .clickable { expanded = true }
                 .padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center
@@ -2933,7 +2934,7 @@ internal fun Modifier.hoverHighlight(base: Color, hover: Color): Modifier {
         .hoverable(interaction)
 }
 
-/** 标题栏窗口键 / 状态栏缩放键：44dp 高触摸区，鼠标悬停高亮。 */
+/** 标题栏窗口键 / 状态栏缩放键：圆形按钮，44dp 高触摸区。 */
 @Composable
 internal fun WindowKey(
     symbol: String, color: Color, width: androidx.compose.ui.unit.Dp = 52.dp,
@@ -2942,12 +2943,16 @@ internal fun WindowKey(
 ) {
     Box(
         Modifier.size(width = width, height = 44.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .hoverHighlight(Color.Transparent, hoverColor)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(symbol, color = color, fontSize = 16.sp)
+        Box(
+            Modifier.size(36.dp).clip(CircleShape)
+                .hoverHighlight(hoverColor, hoverColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(symbol, color = color, fontSize = 15.sp)
+        }
     }
 }
 
@@ -2959,9 +2964,10 @@ private fun ToolBtn(
 ) {
     Button(
         onClick = onClick, enabled = enabled,
-        modifier = Modifier.height(44.dp),
-        shape = RoundedCornerShape(8.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        modifier = Modifier.height(if (primary) 52.dp else 44.dp),
+        shape = RoundedCornerShape(percent = 50),
+        contentPadding = PaddingValues(
+            horizontal = if (primary) 24.dp else 18.dp, vertical = 0.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (primary) pal.accent else pal.btnBg,
             contentColor = if (primary) Color.White else pal.text,
@@ -2999,7 +3005,7 @@ private fun TreeRow(
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(12.dp))
             .hoverHighlight(
                 if (selected) pal.selBg else Color.Transparent, pal.selBg)
             .clickable { onClick() }
@@ -3030,9 +3036,9 @@ private fun PropValueRow(pal: ProPalette, label: String, value: String) {
             modifier = Modifier.width(76.dp))
         Box(
             Modifier.weight(1f).heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(pal.inputBg)
-                .border(1.dp, pal.border, RoundedCornerShape(6.dp))
+                .border(1.dp, pal.border, RoundedCornerShape(12.dp))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             contentAlignment = Alignment.CenterStart
         ) {
@@ -3053,16 +3059,16 @@ private fun StepperRowPro(
             onClick = { onChange(value - 1) }, enabled = value > 1,
             modifier = Modifier.size(width = 52.dp, height = 44.dp),
             contentPadding = PaddingValues(0.dp),
-            shape = RoundedCornerShape(6.dp),
+            shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, pal.border),
             colors = ButtonDefaults.outlinedButtonColors(
                 contentColor = pal.text, disabledContentColor = pal.muted)
         ) { Text("−", fontSize = 20.sp) }
         Box(
             Modifier.weight(1f).height(44.dp).padding(horizontal = 6.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(pal.inputBg)
-                .border(1.dp, pal.border, RoundedCornerShape(6.dp)),
+                .border(1.dp, pal.border, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center
         ) {
             Text("$value", color = pal.text, fontSize = 17.sp,
@@ -3072,7 +3078,7 @@ private fun StepperRowPro(
             onClick = { onChange(value + 1) }, enabled = value < 16,
             modifier = Modifier.size(width = 52.dp, height = 44.dp),
             contentPadding = PaddingValues(0.dp),
-            shape = RoundedCornerShape(6.dp),
+            shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, pal.border),
             colors = ButtonDefaults.outlinedButtonColors(
                 contentColor = pal.text, disabledContentColor = pal.muted)
@@ -3091,9 +3097,9 @@ private fun SegmentedRowPro(
             modifier = Modifier.width(76.dp))
         Row(
             Modifier.weight(1f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(percent = 50))
                 .background(pal.inputBg)
-                .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -3101,7 +3107,7 @@ private fun SegmentedRowPro(
                 val sel = i == selected
                 Box(
                     Modifier.weight(1f).height(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(percent = 50))
                         .hoverHighlight(
                             if (sel) pal.accent else Color.Transparent,
                             if (sel) pal.accent else pal.selBg)
