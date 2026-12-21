@@ -1,12 +1,25 @@
 # 地图画导入（iOS）
 
-把图片导入网易 / 基岩版解密存档为地图画（filled_map），以结构方块模板交付：
+把图片导入网易 / 基岩版存档为地图画（filled_map），以结构方块模板交付：
 进游戏放结构方块、填模板名，整面展示框墙一次加载。功能与安卓版逐项一致。
 
-- 三屏流程：选存档（zip / .mcworld，解压到副本、原存档不修改）+ 选图片
+- 三格式导入/导出：导入按 db 文件魔数自动识别（不看后缀）——网易加密
+  存档内置解密（魔数 0x801D3001 + 8 字节密钥循环 XOR，默认密钥
+  "88329851"、自定义密钥用 CURRENT 明文反推，核心移植自存档解密
+  kotiyaNH/save-decrypt，`App/SaveCrypto.swift` 文件头 GPL-3.0 声明）、
+  解密 zip、国际版 .mcworld 明文直读；旧版 AES 加密明确报错。
+  完成页导出三选一（网易加密版 / 解密 zip / 国际版 .mcworld，
+  默认跟随导入格式，命名 海报1-地图画-加密.zip / 海报1-地图画.zip /
+  海报1-地图画.mcworld，改选后重新打包；回加密用导入时同一把密钥，
+  明文导入导出加密用默认密钥）。写到哪里默认另外导出（原存档不动）；
+  直接注入仅应用文件区内文件（显式选择 + 二次确认、注入前 .bak 备份
+  只留最近一份、临时文件校验、原子替换、失败回滚、完成页可恢复备份），
+  外部文件注入置灰、只能另外导出。
+- 三屏流程：选存档（三种格式，解压到副本、加密的在副本里解密）+ 选图片
   （相册 / 文件）→ 设置拼图（宽高 1–16、画质 原图/均衡/省体积、适配
   裁剪/留边/拉伸、边色、背板 平滑石头/石英块/无、模板名与地图画名可中文、
-  预计增量实时算）→ 导入完成（复制模板名、保存 / 分享新存档）。
+  预计增量实时算）→ 导入完成（复制模板名、选导出格式与写到哪里、
+  保存 / 分享 / 直接注入）。
 - 界面：iOS 26 原生风（实色分层：栏 systemBackground 纯实色+发丝描边、
   按钮 secondarySystemBackground 胶囊，两层色差分开；v0.2.1 闪退修复后
   不用材质玻璃/hover/数字动画）、SF Symbols、系统分段控件/Menu、触感
@@ -25,7 +38,7 @@
 - zip 解压 / 打包：`App/ZipArchive.swift`，无第三方库，中央目录解析 +
   Compression 框架流式 inflate/deflate，CRC32 校验，路径穿越防护。
 - 工程：XcodeGen（`project.yml`），包名 `ci.kz.kotiya.mapart`，最低 iOS 26，
-  版本 0.2.4 (15)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
+  版本 0.2.5 (16)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
 - 构建：`.github/workflows/ios.yml`（仓库根目录），macos + Xcode 26，未签名 IPA
   （需自签名安装），产物名 `map-art-import-ios`。
 - 图标：`scripts/make_icon.py` 生成（深绿底 + 展示框地图画 + 网格线）。

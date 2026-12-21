@@ -304,10 +304,9 @@ enum PickerPresenter {
         return true
     }
 
-    /// 保存新存档：导出到用户选的位置（asCopy，原文件保留在临时目录供分享）。
+    /// 保存新存档：导出到用户选的位置（asCopy，导出文件保留供分享）。
     /// 保存成功回调 onSaved 给用户反馈（照安卓「新存档已保存」）。
-    /// 输出名带「_地图画」后缀，与原存档同目录也不会同名覆盖；
-    /// asCopy 拿不到原存档真实路径，没法像安卓那样比对同一文件。
+    /// 输出名带「-地图画」后缀，与原存档同目录也不会同名覆盖。
     @discardableResult
     static func presentExport(url: URL, onSaved: @escaping () -> Void) -> Bool {
         guard canPresent() else { return false }
@@ -389,6 +388,33 @@ final class MapArtModel: ObservableObject {
     // ① 选存档 / 选图片
     @Published var saveLabel: String?
     @Published var imageLabel: String?
+    /// 导入格式（按 db 魔数自动识别）：网易加密 / 解密 zip / .mcworld。
+    @Published var importFormat: SaveFormat?
+    /// 完成页导出格式三选一，默认跟随导入格式，可改选后重新打包。
+    @Published var exportFormat: SaveFormat = .decryptedZip
+    /// 写到哪里：默认另外导出；直接注入仅应用文件区内文件可选。
+    @Published var writeMode: SaveWriteMode = .exportCopy
+    /// 当前 outputURL 实际打包的格式（与 exportFormat 不同要重新打包）。
+    @Published var outputFormat: SaveFormat?
+    /// 完成页内联反馈（弹窗打开时根 alert 弹不出来，导出/注入结果放这里）。
+    @Published var exportMessage: String?
+    @Published var exportError: String?
+    @Published var injected = false
+    /// 原存档旁有没有 .bak 备份（恢复备份入口据此显示）。
+    @Published var backupAvailable = false
+    /// 网易加密存档的密钥（默认或反推的自定义密钥），回加密用同一把；
+    /// 明文导入时为 nil，导出加密版用默认密钥。
+    private var cryptoKey: [UInt8]?
+    /// 应用文件区内的原存档文件（从自研浏览器打开时才有）；
+    /// 外部文件（系统选择器/文件 App）为 nil，只能另外导出。
+    private var sourceFileURL: URL?
+
+    var canInject: Bool { sourceFileURL != nil }
+    var injectTargetName: String? { sourceFileURL?.lastPathComponent }
+    /// 按当前导出格式将要生成的文件名（完成页预览用）。
+    var plannedOutputName: String {
+        exportFormat.outputFileName(base: Self.sanitizeFileBase(saveName))
+    }
     @Published var sourceImage: CGImage?
     /// 图片名单独存：拼在 imageLabel 里靠分隔符切分，文件名带「 · 」会切错。
     private var imageName: String?
@@ -526,7 +552,7 @@ final class MapArtModel: ObservableObject {
     /// 版本号读 Bundle（project.yml MARKETING_VERSION），界面不写死。
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-            as? String ?? "0.2.3"
+            as? String ?? "0.2.5"
     }
 
     var canProceed: Bool { worldRoot != nil && sourceImage != nil && busyMessage == nil }
@@ -683,6 +709,10 @@ final class MapArtModel: ObservableObject {
             if e.message != "已取消" { errorMessage = e.message }
             return
         }
+        if let e = error as? SaveCrypto.CryptoError {
+            errorMessage = e.message
+            return
+        }
         if let e = error as? ImageProcessing.ImageError {
             errorMessage = e.message
             return
@@ -720,9 +750,12 @@ final class MapArtModel: ObservableObject {
         }
     }
 
-    // MARK: 选存档：解压到副本目录 + 扫描地图记录数（原存档不修改）
+    // MARK: 选存档：解压到副本 + 按 db 魔数识别格式（网易加密自动解密）
+    // + 扫描地图记录数。原存档不修改；sourceFileURL 只在从应用文件区
+    // 打开时传（直接注入的目标），外部文件为 nil、只能另外导出。
 
-    func pickSave(url: URL, archiveToLibrary: Bool = true) {
+    func pickSave(url: URL, archiveToLibrary: Bool = true,
+                  sourceFileURL: URL? = nil) {
         guard busyMessage == nil else {
             try? FileManager.default.removeItem(at: url)
             errorMessage = "正在处理中，这个存档没读入，等它完成再选"
@@ -733,7 +766,7 @@ final class MapArtModel: ObservableObject {
         let adapter = makeProgress()
         Task {
             do {
-                let (root, prefix, name, size, info, dest, packStats) = try await Task.detached(priority: .userInitiated) {
+                let (root, prefix, name, size, info, dest, packStats, format, key) = try await Task.detached(priority: .userInitiated) {
                     // UIDocumentPicker asCopy 给的是 App 容器内的副本，
                     // 无需 security scope，原存档也不会被修改。
                     // 副本用完就删，别在容器里越积越多；外部打开时自建的
@@ -761,13 +794,34 @@ final class MapArtModel: ObservableObject {
                                              },
                                              isCancelled: { adapter.isCancelled() })
                         let (root, prefix) = try ZipArchive.locateWorldRoot(in: dest)
+                        // 按 db 魔数自动分流（不看后缀）：网易加密先在副本里
+                        // 解密（默认密钥/自定义密钥反推，SaveCrypto），
+                        // 解密 zip / .mcworld 明文直接读。旧版 AES、密钥
+                        // 识别不了、CURRENT 损坏都在这里明确报错。
+                        let dbDir = root.appendingPathComponent(
+                            "db", isDirectory: true)
+                        let inspection = try SaveCrypto.inspect(
+                            dbDir: dbDir, worldRoot: root)
+                        let format: SaveFormat = inspection.encrypted
+                            ? .neteaseEncrypted
+                            : (name.lowercased().hasSuffix(".mcworld")
+                               ? .mcworld : .decryptedZip)
+                        if inspection.encrypted {
+                            await MainActor.run {
+                                self.busyMessage = "正在解密网易存档…"
+                            }
+                            try SaveCrypto.decryptInPlace(
+                                dbDir: dbDir, inspection: inspection,
+                                isCancelled: { adapter.isCancelled() })
+                        }
                         await MainActor.run { self.busyMessage = "正在扫描存档…" }
                         let info = try MapArtEngine.scanDb(
-                            dbDir: root.appendingPathComponent("db"), progress: adapter)
+                            dbDir: dbDir, progress: adapter)
                         // 打包预检数据先算好（整目录条目数/总字节，含存档根外
                         // 兄弟文件，与打包范围一致）：导入前查超限直接报错。
                         let packStats = ZipArchive.packStats(root: dest)
-                        return (root, prefix, name, Int64(size), info, dest, packStats)
+                        return (root, prefix, name, Int64(size), info, dest,
+                                packStats, format, inspection.key)
                     } catch {
                         try? FileManager.default.removeItem(at: dest)
                         throw error
@@ -781,6 +835,24 @@ final class MapArtModel: ObservableObject {
                 packEntryCount = packStats.entries
                 packTotalBytes = packStats.bytes
                 templateNames = info.templateNames
+                // 格式状态：导出默认跟随导入格式，写回默认另外导出。
+                importFormat = format
+                exportFormat = format
+                writeMode = .exportCopy
+                outputFormat = nil
+                cryptoKey = key
+                // 只有应用文件区内的文件能直接注入；外部文件置灰。
+                self.sourceFileURL = sourceFileURL.flatMap {
+                    SaveCrypto.isInAppFiles($0, documents: AppFiles.documents)
+                        ? $0 : nil
+                }
+                backupAvailable = self.sourceFileURL.map {
+                    FileManager.default.fileExists(
+                        atPath: SaveCrypto.backupURL(for: $0).path)
+                } ?? false
+                exportMessage = nil
+                exportError = nil
+                injected = false
                 // 换了存档：旧完成页/导出/pending 都作废，不能再拿旧导出保存。
                 result = nil
                 outputURL = nil
@@ -789,7 +861,9 @@ final class MapArtModel: ObservableObject {
                 shared = false
                 pendingResult = nil
                 pendingKey = nil
-                saveLabel = "\(name) · \(fmtBytes(size)) · 地图记录 \(info.mapCount) 条"
+                saveLabel = "\(name) · \(format.importLabel)"
+                    + "\(format.isEncrypted ? "（已自动解密）" : "")"
+                    + " · \(fmtBytes(size)) · 地图记录 \(info.mapCount) 条"
                 if let oldWorkDir, oldWorkDir != dest {
                     Task.detached(priority: .background) {
                         try? FileManager.default.removeItem(at: oldWorkDir)
@@ -812,11 +886,15 @@ final class MapArtModel: ObservableObject {
 
     /// 从自研文件浏览器（应用文件区）打开存档：先复制一份临时副本再喂
     /// pickSave（它会删掉传入的副本），应用区原文件不能被删。
+    /// 原文件路径记为直接注入目标（临时区文件不在应用文件区内，
+    /// pickSave 里会过滤掉、注入置灰）。
     func openLibrarySave(url: URL) {
-        copyAndPickSave(url: url, archiveToLibrary: false)
+        copyAndPickSave(url: url, archiveToLibrary: false,
+                        sourceFileURL: url)
     }
 
-    private func copyAndPickSave(url: URL, archiveToLibrary: Bool) {
+    private func copyAndPickSave(url: URL, archiveToLibrary: Bool,
+                                 sourceFileURL: URL? = nil) {
         guard busyMessage == nil else {
             errorMessage = "正在处理中，等它完成再打开新存档"
             return
@@ -848,7 +926,8 @@ final class MapArtModel: ObservableObject {
                 }.value
                 endBusy(owner)
                 endBgTask(owner: owner)
-                pickSave(url: copy, archiveToLibrary: archiveToLibrary)
+                pickSave(url: copy, archiveToLibrary: archiveToLibrary,
+                         sourceFileURL: sourceFileURL)
             } catch {
                 reportError(error, fallback: "这个存档文件打不开，换一个试试")
                 endBusy(owner)
@@ -1168,9 +1247,18 @@ final class MapArtModel: ObservableObject {
         // 不能只打存档根把 zip 里其他文件丢掉。workDir 缺失时才退回根+前缀。
         let zipRoot = workDir ?? root
         let prefix = workDir == nil ? zipPrefix : ""
-        let outName = "\(Self.sanitizeFileBase(saveName))_地图画.zip"
+        // 导出格式默认跟随导入格式：海报1-地图画-加密.zip /
+        // 海报1-地图画.zip / 海报1-地图画.mcworld。
+        let format = exportFormat
+        let key = cryptoKey
+        let outName = format.outputFileName(
+            base: Self.sanitizeFileBase(saveName))
         // 旧导出即将被清掉，不留失效路径/旧完成页状态。
         outputURL = nil
+        outputFormat = nil
+        exportMessage = nil
+        exportError = nil
+        injected = false
         result = nil
         copied = false
         exportSaved = false
@@ -1178,6 +1266,14 @@ final class MapArtModel: ObservableObject {
         Task {
             do {
                 let (result, outURL) = try await Task.detached(priority: .userInitiated) {
+                    // 导出网易加密版先验明文 CURRENT/MANIFEST（引擎写入前）：
+                    // 验不过直接报错，不写引擎、不进 pending 死循环。
+                    if format.isEncrypted {
+                        try SaveCrypto.validatePlainForEncryption(
+                            dbDir: root.appendingPathComponent(
+                                "db", isDirectory: true),
+                            worldRoot: root)
+                    }
                     // 打包前再核一遍实际目录（引擎写入前）：超限抛普通错误，
                     // 不产生 pending，用户换存档即可，不会反复重试同一死路。
                     try ZipArchive.checkPackable(root: zipRoot,
@@ -1201,15 +1297,14 @@ final class MapArtModel: ObservableObject {
                     // 导出落在 Documents/导出（自研浏览器可见、文件 App 也能看）；
                     // 不再清历次导出——那是用户文件区的文件，不能替用户删。
                     // 同名原子替换（zipDirectory 内部先写临时文件成功才换名）。
-                    AppFiles.ensureDirectories()
-                    let out = AppFiles.exports.appendingPathComponent(outName)
+                    // 网易加密版打包时 db 文件顶替成加密临时副本进包，
+                    // 工作副本保持明文，完成页换格式不用反复加解密。
+                    let out: URL
                     do {
-                        try ZipArchive.zipDirectory(
-                            root: zipRoot, prefix: prefix, to: out,
-                            progress: { stage, done, total in
-                                adapter.onProgress(stage: stage, done: done, total: total)
-                            },
-                            isCancelled: { adapter.isCancelled() })
+                        out = try Self.packOutput(
+                            zipRoot: zipRoot, prefix: prefix,
+                            worldRoot: root, format: format, key: key,
+                            outName: outName, adapter: adapter)
                     } catch {
                         // 引擎已经写入副本了：单独标记并带回结果留 pending。
                         throw ImportZipFailure(underlying: error, result: result)
@@ -1218,6 +1313,7 @@ final class MapArtModel: ObservableObject {
                 }.value
                 self.result = result
                 outputURL = outURL
+                outputFormat = format
                 copied = false
                 exportSaved = false
                 shared = false
@@ -1265,6 +1361,216 @@ final class MapArtModel: ObservableObject {
     }
 
 
+    // MARK: 完成页导出：三格式重新打包 / 直接注入 / 恢复备份
+
+    /// 按格式打包工作副本到 Documents/导出。网易加密版：db 明文文件
+    /// 顶替成加密临时副本进包（密钥用导入时那把，自定义密钥回加密
+    /// 仍是同一把；明文导入导出加密用默认密钥），工作副本保持明文。
+    /// outURL 非空时打到指定位置（注入与导出同名冲突时用临时区）。
+    private nonisolated static func packOutput(
+        zipRoot: URL, prefix: String, worldRoot: URL,
+        format: SaveFormat, key: [UInt8]?, outName: String,
+        adapter: ProgressAdapter, to outURL: URL? = nil
+    ) throws -> URL {
+        AppFiles.ensureDirectories()
+        let out = outURL ?? AppFiles.exports.appendingPathComponent(outName)
+        let dbDir = worldRoot.appendingPathComponent("db", isDirectory: true)
+        let fileOverride: ((String, URL) throws -> URL?)?
+        if format.isEncrypted {
+            try SaveCrypto.validatePlainForEncryption(
+                dbDir: dbDir, worldRoot: worldRoot)
+            let encryptKey = key ?? SaveCrypto.defaultKey
+            let dbPath = dbDir.resolvingSymlinksInPath()
+                .standardizedFileURL.path
+            fileOverride = { _, fileURL in
+                // 只加密世界 db 的直接子文件，兄弟文件/嵌套备份不动
+                guard fileURL.deletingLastPathComponent()
+                        .lastPathComponent == "db",
+                      fileURL.deletingLastPathComponent()
+                        .resolvingSymlinksInPath()
+                        .standardizedFileURL.path == dbPath,
+                      SaveCrypto.shouldEncryptDbFile(
+                        name: fileURL.lastPathComponent)
+                else { return nil }
+                return try SaveCrypto.encryptedTempCopy(
+                    of: fileURL, key: encryptKey)
+            }
+        } else {
+            fileOverride = nil
+        }
+        try ZipArchive.zipDirectory(
+            root: zipRoot, prefix: prefix, to: out,
+            progress: { stage, done, total in
+                adapter.onProgress(stage: stage, done: done, total: total)
+            },
+            isCancelled: { adapter.isCancelled() },
+            fileOverride: fileOverride)
+        return out
+    }
+
+    /// 保存/分享前确保 outputURL 是当前选的导出格式：
+    /// 格式没改且文件还在就直接用；改了格式（或文件被删）先重新打包。
+    func prepareOutput(completion: @escaping (Bool) -> Void) {
+        if outputFormat == exportFormat, outputFileExists {
+            completion(true)
+            return
+        }
+        guard busyMessage == nil, result != nil,
+              let root = worldRoot else {
+            exportError = "导出文件不在了，重新导入一次再保存"
+            completion(false)
+            return
+        }
+        let owner = beginBusy("正在按\(exportFormat.exportLabel)打包…",
+                              cancellable: true)
+        beginBgTask(owner: owner)
+        let adapter = makeProgress()
+        let zipRoot = workDir ?? root
+        let prefix = workDir == nil ? zipPrefix : ""
+        let format = exportFormat
+        let key = cryptoKey
+        let outName = plannedOutputName
+        exportError = nil
+        Task {
+            do {
+                let out = try await Task.detached(priority: .userInitiated) {
+                    try Self.packOutput(
+                        zipRoot: zipRoot, prefix: prefix, worldRoot: root,
+                        format: format, key: key, outName: outName,
+                        adapter: adapter)
+                }.value
+                outputURL = out
+                outputFormat = format
+                exportSaved = false
+                shared = false
+                endBusy(owner)
+                endBgTask(owner: owner)
+                completion(true)
+            } catch {
+                if let zip = error as? ZipArchive.ZipError,
+                   zip.message == "已取消" {
+                    exportError = "打包被取消了"
+                } else if let crypto = error as? SaveCrypto.CryptoError {
+                    exportError = crypto.message
+                } else if let zip = error as? ZipArchive.ZipError {
+                    exportError = zip.message
+                } else {
+                    exportError = "打包失败，换个导出格式再试"
+                }
+                endBusy(owner)
+                endBgTask(owner: owner)
+                completion(false)
+            }
+        }
+    }
+
+    /// 直接注入（UI 已二次确认）：按当前导出格式打包，备份原文件到
+    /// .bak、临时校验、原子替换写回应用文件区原文件（SaveCrypto）。
+    /// 外部文件 canInject 为 false，界面置灰、这里再拦一遍。
+    func injectIntoSource() {
+        guard busyMessage == nil else { return }
+        guard let target = sourceFileURL, result != nil,
+              let root = worldRoot else {
+            exportError = "这个存档是从外部打开的，只能另外导出"
+            return
+        }
+        let owner = beginBusy("正在注入到原存档…", cancellable: true)
+        beginBgTask(owner: owner)
+        let adapter = makeProgress()
+        let zipRoot = workDir ?? root
+        let prefix = workDir == nil ? zipPrefix : ""
+        let format = exportFormat
+        let key = cryptoKey
+        let outName = plannedOutputName
+        exportError = nil
+        exportMessage = nil
+        Task {
+            do {
+                let (out, backup) = try await Task.detached(
+                    priority: .userInitiated
+                ) { () throws -> (URL, URL) in
+                    // 导出名与原文件同路径时打到临时区，避免打包先把
+                    // 原文件覆盖了、备份备到的是新包
+                    let exportsOut = AppFiles.exports
+                        .appendingPathComponent(outName)
+                    let staging: URL? = exportsOut.standardizedFileURL.path
+                        == target.standardizedFileURL.path
+                        ? FileManager.default.temporaryDirectory
+                            .appendingPathComponent(
+                                "mapart-inject-\(UUID().uuidString)-\(outName)")
+                        : nil
+                    let out = try Self.packOutput(
+                        zipRoot: zipRoot, prefix: prefix, worldRoot: root,
+                        format: format, key: key, outName: outName,
+                        adapter: adapter, to: staging)
+                    if adapter.isCancelled() {
+                        throw ZipArchive.ZipError(message: "已取消")
+                    }
+                    let backup = try SaveCrypto.inject(
+                        produced: out, into: target,
+                        expectEncrypted: format.isEncrypted)
+                    return (out, backup)
+                }.value
+                outputURL = out
+                outputFormat = format
+                injected = true
+                backupAvailable = true
+                exportMessage = "已直接注入「\(target.lastPathComponent)」"
+                    + "（\(format.exportLabel)），原文件备份在"
+                    + "「\(backup.lastPathComponent)」，注入错了可恢复备份。"
+                Haptics.success()
+            } catch {
+                if let zip = error as? ZipArchive.ZipError,
+                   zip.message == "已取消" {
+                    exportError = "注入被取消了，原存档没有被修改"
+                } else if let crypto = error as? SaveCrypto.CryptoError {
+                    exportError = crypto.message
+                } else if let zip = error as? ZipArchive.ZipError {
+                    exportError = zip.message
+                } else {
+                    exportError = "注入失败，原存档没有被修改，可另外导出"
+                }
+                backupAvailable = FileManager.default.fileExists(
+                    atPath: SaveCrypto.backupURL(for: target).path)
+            }
+            endBusy(owner)
+            endBgTask(owner: owner)
+        }
+    }
+
+    /// 恢复备份（UI 已确认）：.bak 校验后原子写回原文件，.bak 保留。
+    func restoreBackup() {
+        guard busyMessage == nil else { return }
+        guard let target = sourceFileURL else {
+            exportError = "这个存档是从外部打开的，没有可恢复的备份"
+            return
+        }
+        let owner = beginBusy("正在恢复备份…", cancellable: false)
+        beginBgTask(owner: owner)
+        exportError = nil
+        exportMessage = nil
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try SaveCrypto.restoreBackup(for: target)
+                }.value
+                injected = false
+                backupAvailable = true
+                exportMessage = "已用备份恢复「\(target.lastPathComponent)」，"
+                    + "备份文件还保留着。"
+                Haptics.success()
+            } catch {
+                if let crypto = error as? SaveCrypto.CryptoError {
+                    exportError = crypto.message
+                } else {
+                    exportError = "恢复备份失败，原文件没有被修改"
+                }
+            }
+            endBusy(owner)
+            endBgTask(owner: owner)
+        }
+    }
+
     // MARK: 专业软件风界面用的小状态/动作（清空/重置/可导入判断，逻辑与原三屏一致）
 
     /// 「导入生成」能不能点：与旧设置屏导入按钮的禁用条件完全一致。
@@ -1304,6 +1610,16 @@ final class MapArtModel: ObservableObject {
         packTotalBytes = 0
         templateNames = []
         saveLabel = nil
+        importFormat = nil
+        exportFormat = .decryptedZip
+        writeMode = .exportCopy
+        outputFormat = nil
+        exportMessage = nil
+        exportError = nil
+        injected = false
+        backupAvailable = false
+        cryptoKey = nil
+        sourceFileURL = nil
         sourceImage = nil
         sourceGeneration += 1
         imageName = nil
@@ -1488,6 +1804,8 @@ struct ContentView: View {
     // 弹窗：单一 sheet + 单一 alert
     @State private var sheet: InfoSheet?
     @State private var confirmingClear = false
+    /// 完成页二次确认：1 直接注入 2 恢复备份（sheet 内单个 alert）。
+    @State private var confirmExportAction: Int?
 
     // MARK: 配色（系统语义色打底，深浅/对比度跟系统走；绿是品牌色）
 
@@ -1778,15 +2096,15 @@ struct ContentView: View {
             Button { saveCopy() } label: {
                 Label("保存副本到应用文件区…", systemImage: "square.and.arrow.down")
             }
-                .disabled(!model.outputFileExists)
+                .disabled(model.result == nil || model.busyMessage != nil)
             Button { saveCopyToFilesApp() } label: {
                 Label("保存到文件 App…", systemImage: "folder")
             }
-                .disabled(!model.outputFileExists)
+                .disabled(model.result == nil || model.busyMessage != nil)
             Button { shareOutput() } label: {
                 Label("分享新存档", systemImage: "square.and.arrow.up")
             }
-                .disabled(!model.outputFileExists)
+                .disabled(model.result == nil || model.busyMessage != nil)
             Divider()
             Button { model.copyTemplateName() } label: {
                 Label("复制模板名", systemImage: "doc.on.doc")
@@ -1982,14 +2300,14 @@ struct ContentView: View {
                     .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                                 foreground: .primary,
                                                 border: borderColor))
-                    .disabled(!model.outputFileExists)
+                    .disabled(model.result == nil || model.busyMessage != nil)
                     Button { shareOutput() } label: {
                         Label("分享", systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                                 foreground: .primary,
                                                 border: borderColor))
-                    .disabled(!model.outputFileExists)
+                    .disabled(model.result == nil || model.busyMessage != nil)
                 }
                 .padding(.vertical, 2)
                 .padding(.horizontal, 2)
@@ -2135,11 +2453,11 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     treeRow(icon: "archivebox",
                             text: model.saveLabel.map {
-                                "存档  \(splitLabel($0, specCount: 2).name)"
+                                "存档  \(splitLabel($0, specCount: 3).name)"
                             } ?? "存档  未选择",
                             highlighted: model.saveLabel != nil) { openSave() }
                     if let label = model.saveLabel {
-                        treeChild(splitLabel(label, specCount: 2).spec)
+                        treeChild(splitLabel(label, specCount: 3).spec)
                     }
                     Menu {
                         Button { chooseImageFromLibrary() } label: {
@@ -2294,7 +2612,7 @@ struct ContentView: View {
 
     private var canvasCaption: String {
         if model.sourceImage == nil {
-            return "打开存档、选择图片后在这里预览拼图 · 原存档不会被修改"
+            return "打开存档、选择图片后在这里预览拼图 · 默认另外导出，原存档不动"
         }
         if model.saveLabel == nil {
             return "预览与游戏内像素一致 · 最近邻渲染 · 还差一步：打开存档"
@@ -2509,7 +2827,7 @@ struct ContentView: View {
                 .accessibilityHidden(true)
             Text("还没有图片")
                 .font(.headline)
-            Text("1. 打开解密后的存档（zip / .mcworld）\n2. 选择要拼成地图画的图片\n3. 在右面板调尺寸、画质、命名，点「导入生成」")
+            Text("1. 打开存档（网易加密 / 解密 zip / .mcworld 都行，加密的自动解密）\n2. 选择要拼成地图画的图片\n3. 在右面板调尺寸、画质、命名，点「导入生成」")
                 .font(.footnote)
                 .foregroundStyle(secondaryText)
                 .multilineTextAlignment(.center)
@@ -2673,7 +2991,7 @@ struct ContentView: View {
                                             foreground: .primary,
                                             border: borderColor,
                                             fillWidth: true))
-                .disabled(!model.outputFileExists)
+                .disabled(model.result == nil || model.busyMessage != nil)
                 if model.result != nil {
                     Button { sheet = .done } label: {
                         Label("查看完成信息", systemImage: "checkmark.circle")
@@ -2683,7 +3001,7 @@ struct ContentView: View {
                                                     border: borderColor,
                                                     fillWidth: true))
                 }
-                Text("导入只写存档副本，原存档不动。保存时别覆盖原存档，默认名已带「_地图画」。")
+                Text("导入只写存档副本。完成页可选导出格式（网易加密 / 解密 zip / .mcworld，默认跟随导入格式）；默认另外导出、原存档不动，应用文件区的存档也可直接注入（先备份 .bak）。")
                     .font(.caption)
                     .foregroundStyle(secondaryText)
             }
@@ -2891,7 +3209,7 @@ struct ContentView: View {
             infoSheet(title: "使用说明", body: helpText)
         case .about:
             infoSheet(title: "关于地图画导入",
-                      body: "地图画导入 v\(MapArtModel.appVersion)\n\n把图片拼成地图画墙，写入解密后存档的副本，生成结构模板，进游戏用结构方块一次加载整面墙。\n\n原存档不会被修改，导入生成的是副本；保存时别覆盖原存档，默认名已带「_地图画」。")
+                      body: "地图画导入 v\(MapArtModel.appVersion)\n\n把图片拼成地图画墙，写入存档副本，生成结构模板，进游戏用结构方块一次加载整面墙。\n\n三种格式都能打开：网易加密存档（自动解密）、解密 zip、国际版 .mcworld；完成页导出三选一，默认跟随导入格式。默认另外导出、原存档不动；从应用文件区打开的存档可直接注入（先备份 .bak、失败回滚）。")
         case .estimate:
             infoSheet(title: "预计增量说明", body: estimateText)
         case .dedup:
@@ -2922,10 +3240,10 @@ struct ContentView: View {
 
     private var helpText: String {
         """
-        1. 打开存档：「打开存档」是应用文件区浏览器（导入过的存档都在里面）；第一次导入外部存档用「文件 → 从文件 App 打开存档」。导入只写副本，原存档不动，导入的副本会存进应用文件区方便下次打开。
+        1. 打开存档：网易加密存档、解密 zip、国际版 .mcworld 三种都能直接选，按 db 魔数自动识别，网易加密的自动解密（不用先用存档解密）。「打开存档」是应用文件区浏览器（导入过的存档都在里面）；第一次导入外部存档用「文件 → 从文件 App 打开存档」。导入只写副本，导入的副本会存进应用文件区方便下次打开。
         2. 选择图片：应用文件区、相册或文件都可以；图存反了用「旋转 90°」。
         3. 右面板调宽/高（各 1…16 块）、画质、适配、背板，填模板名和地图画名。预览就是游戏内像素（最近邻渲染），点预览或左面板图层格可以选块，捏合缩放画布。
-        4. 点「导入生成」，完成后保存副本（应用文件区「导出」文件夹，或「导出 → 保存到文件 App」）或分享；进游戏用结构方块填模板名加载整面墙。
+        4. 点「导入生成」，完成页选导出格式（网易加密版 / 解密 zip / 国际版 .mcworld，默认跟随导入格式）和写到哪里：默认另外导出（原存档不动，保存到应用文件区「导出」或文件 App，或分享）；从应用文件区打开的存档可直接注入写回原文件（二次确认，注入前自动备份 .bak、校验后原子替换、失败回滚，完成页可恢复备份），外部打开的存档只能另外导出。进游戏用结构方块填模板名加载整面墙。
 
         文件浏览器：iOS 沙盒限制，只能浏览应用自己的文件区（应用文件区 / 导入的存档 / 导入的图片 / 导出 / 临时区），不能像电脑那样浏览整个设备；外部文件先经系统选择器导入一次，之后都在应用文件区里。
 
@@ -3043,12 +3361,76 @@ struct ContentView: View {
                         } else {
                             infoRow("体积增量", "—")
                         }
-                        if let out = model.outputURL {
-                            infoRow("输出文件", out.lastPathComponent)
+                        infoRow("导入格式",
+                                model.importFormat?.importLabel ?? "—")
+                        infoRow("输出文件", model.plannedOutputName)
+                    }
+                    .padding(16)
+                    .background(fieldBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    // 导出格式三选一（默认跟随导入格式）+ 写到哪里
+                    // （默认另外导出；直接注入仅应用文件区文件、二次确认）。
+                    // 自研分段按钮，不用系统 Picker（闪退回退项不加回）。
+                    VStack(alignment: .leading, spacing: 12) {
+                        segmentedRow(
+                            "导出格式", selection: $model.exportFormat,
+                            options: SaveFormat.allCases.map {
+                                ($0, $0.shortLabel)
+                            },
+                            caption: "默认跟随导入格式")
+                        Text("\(model.exportFormat.exportLabel) · "
+                             + "\(model.exportFormat.exportDetail) · "
+                             + model.plannedOutputName)
+                            .font(.caption)
+                            .foregroundStyle(secondaryText)
+                        writeModeRow
+                        if let message = model.exportMessage {
+                            Label(message, systemImage: "checkmark.circle.fill")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(accent)
+                        }
+                        if let exportError = model.exportError {
+                            Label(exportError,
+                                  systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(dangerText)
+                        }
+                        if let busy = model.busyMessage {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text(busy).font(.footnote)
+                                    .foregroundStyle(secondaryText)
+                            }
                         }
                     }
                     .padding(16)
                     .background(fieldBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    if model.writeMode == .inject {
+                        Button { confirmExportAction = 1 } label: {
+                            Label(model.injected
+                                  ? "已直接注入（可再注入）"
+                                  : "直接注入到原存档",
+                                  systemImage: "arrow.down.doc.fill")
+                        }
+                        .buttonStyle(ProButtonStyle(background: primaryBg,
+                                                    foreground: .white,
+                                                    border: .clear,
+                                                    fillWidth: true))
+                        .disabled(!model.canInject
+                                  || model.busyMessage != nil
+                                  || model.result == nil)
+                    }
+                    if model.canInject && model.backupAvailable {
+                        Button { confirmExportAction = 2 } label: {
+                            Label("恢复备份（.bak）",
+                                  systemImage: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(ProButtonStyle(
+                            background: toolbarButtonBg,
+                            foreground: .primary,
+                            border: borderColor,
+                            fillWidth: true))
+                        .disabled(model.busyMessage != nil)
+                    }
                     Button { saveCopy() } label: {
                         Label(model.exportSaved ? "已保存新存档（可再保存）" : "保存新存档",
                               systemImage: "square.and.arrow.down")
@@ -3057,7 +3439,7 @@ struct ContentView: View {
                                                 foreground: .white,
                                                 border: .clear,
                                                 fillWidth: true))
-                    .disabled(!model.outputFileExists)
+                    .disabled(model.result == nil || model.busyMessage != nil)
                     Button { shareOutput() } label: {
                         Label(model.shared ? "已分享新存档（可再分享）" : "分享新存档",
                               systemImage: "square.and.arrow.up")
@@ -3066,7 +3448,7 @@ struct ContentView: View {
                                                 foreground: .primary,
                                                 border: borderColor,
                                                 fillWidth: true))
-                    .disabled(!model.outputFileExists)
+                    .disabled(model.result == nil || model.busyMessage != nil)
                     Button { saveCopyToFilesApp() } label: {
                         Label("保存到文件 App", systemImage: "folder")
                     }
@@ -3074,13 +3456,13 @@ struct ContentView: View {
                                                     foreground: .primary,
                                                     border: borderColor,
                                                     fillWidth: true))
-                        .disabled(!model.outputFileExists)
+                        .disabled(model.result == nil || model.busyMessage != nil)
                     Button("再导入一张（换图 / 改名后继续）") { sheet = nil }
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(accent)
                         .buttonStyle(.plain)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                    Text("用法：结构方块填模板名加载。保存时别覆盖原存档，默认名已带「_地图画」。")
+                    Text("用法：结构方块填模板名加载。另外导出默认名带「-地图画」，不会覆盖原存档；直接注入会先备份 .bak、校验后原子替换，失败自动回滚。")
                         .font(.footnote).foregroundStyle(secondaryText)
                 }
                 .padding(20)
@@ -3093,10 +3475,98 @@ struct ContentView: View {
                     Button("关闭") { sheet = nil }
                 }
             }
+            // 直接注入/恢复备份二次确认（sheet 内单个 alert，
+            // 不与根界面 alert 叠加）
+            .alert(confirmExportAction == 2
+                   ? "恢复备份？" : "直接注入到原存档？",
+                   isPresented: Binding(
+                       get: { confirmExportAction != nil },
+                       set: { if !$0 { confirmExportAction = nil } })) {
+                if confirmExportAction == 2 {
+                    Button("恢复备份", role: .destructive) {
+                        confirmExportAction = nil
+                        model.restoreBackup()
+                    }
+                } else {
+                    Button("直接注入", role: .destructive) {
+                        confirmExportAction = nil
+                        model.injectIntoSource()
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    confirmExportAction = nil
+                }
+            } message: {
+                Text(confirmExportAction == 2
+                     ? "用 .bak 备份覆盖「\(model.injectTargetName ?? "原存档")」"
+                       + "当前内容？备份文件本身会保留。"
+                     : "把\(model.exportFormat.exportLabel)新存档写回"
+                       + "「\(model.injectTargetName ?? "原存档")」？"
+                       + "注入前自动备份原文件为 .bak，校验后原子替换，"
+                       + "失败自动回滚。")
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
+    }
+
+    /// 「写到哪里」自研分段行：默认另外导出；直接注入只对应用文件区
+    /// 内文件可选，外部文件置灰并说明只能另外导出。
+    private var writeModeRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("写到哪里")
+                    .font(.footnote)
+                    .foregroundStyle(secondaryText)
+                Text("默认另外导出")
+                    .font(.caption)
+                    .foregroundStyle(secondaryText)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 6) {
+                Button {
+                    Haptics.selection()
+                    model.writeMode = .exportCopy
+                } label: {
+                    Text("另外导出")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(ProButtonStyle(
+                    background: model.writeMode == .exportCopy
+                        ? primaryBg : fieldBg,
+                    foreground: model.writeMode == .exportCopy
+                        ? .white : .primary,
+                    border: borderColor, horizontalPadding: 6))
+                Button {
+                    Haptics.selection()
+                    model.writeMode = .inject
+                } label: {
+                    Text("直接注入")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(ProButtonStyle(
+                    background: model.writeMode == .inject
+                        ? primaryBg : fieldBg,
+                    foreground: model.writeMode == .inject
+                        ? .white : .primary,
+                    border: borderColor, horizontalPadding: 6))
+                .disabled(!model.canInject)
+                .opacity(model.canInject ? 1 : 0.45)
+            }
+            Text(model.canInject
+                 ? "直接注入写回「\(model.injectTargetName ?? "原存档")」，"
+                   + "注入前自动备份原文件为 .bak，临时校验后原子替换，"
+                   + "失败自动回滚；注入需二次确认。"
+                 : "这个存档是从外部打开的，拿不到原文件位置，只能另外导出；"
+                   + "从应用文件区打开的存档才能直接注入。")
+                .font(.caption)
+                .foregroundStyle(secondaryText)
+        }
     }
 
     private func infoRow(_ key: String, _ value: String) -> some View {
@@ -3162,47 +3632,64 @@ struct ContentView: View {
     }
 
     /// 「保存副本」进自研浏览器保存模式（存到应用文件区指定名）；
-    /// 从完成弹窗里点时先关弹窗再换 sheet，避免 sheet 叠 sheet。
+    /// 导出格式改过先重新打包（prepareOutput），完成页内失败
+    /// 显示在 exportError，不弹根 alert。从完成弹窗里点时先关弹窗
+    /// 再换 sheet，避免 sheet 叠 sheet。
     private func saveCopy() {
-        guard model.outputFileExists else {
-            model.errorMessage = "导出文件不在了，重新导入一次再保存"
-            return
-        }
-        if sheet == nil {
-            sheet = .browserSave
-        } else {
-            sheet = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+        model.prepareOutput { [self] ok in
+            guard ok else {
+                if sheet == nil {
+                    model.errorMessage = model.exportError
+                        ?? "导出文件不在了，重新导入一次再保存"
+                }
+                return
+            }
+            if sheet == nil {
                 sheet = .browserSave
+            } else {
+                sheet = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    sheet = .browserSave
+                }
             }
         }
     }
 
-    /// 保存到文件 App（系统导出，保留原有路径）。
+    /// 保存到文件 App（系统导出，保留原有路径；格式改过先重新打包）。
     private func saveCopyToFilesApp() {
-        guard let out = model.outputURL, model.outputFileExists else {
-            model.errorMessage = "导出文件不在了，重新导入一次再保存"
-            return
-        }
-        presentAfterSheetDismissed {
-            if !PickerPresenter.presentExport(url: out, onSaved: {
-                model.exportSaved = true
-            }) {
-                model.errorMessage = "保存界面没打开，稍后再试一次"
+        model.prepareOutput { [self] ok in
+            guard ok, let out = model.outputURL else {
+                if sheet == nil {
+                    model.errorMessage = model.exportError
+                        ?? "导出文件不在了，重新导入一次再保存"
+                }
+                return
+            }
+            presentAfterSheetDismissed {
+                if !PickerPresenter.presentExport(url: out, onSaved: {
+                    model.exportSaved = true
+                }) {
+                    model.errorMessage = "保存界面没打开，稍后再试一次"
+                }
             }
         }
     }
 
     private func shareOutput() {
-        guard let out = model.outputURL, model.outputFileExists else {
-            model.errorMessage = "导出文件不在了，重新导入一次再分享"
-            return
-        }
-        presentAfterSheetDismissed {
-            if !PickerPresenter.presentShare(url: out, onShared: {
-                model.shared = true
-            }) {
-                model.errorMessage = "分享界面没打开，稍后再试一次"
+        model.prepareOutput { [self] ok in
+            guard ok, let out = model.outputURL else {
+                if sheet == nil {
+                    model.errorMessage = model.exportError
+                        ?? "导出文件不在了，重新导入一次再分享"
+                }
+                return
+            }
+            presentAfterSheetDismissed {
+                if !PickerPresenter.presentShare(url: out, onShared: {
+                    model.shared = true
+                }) {
+                    model.errorMessage = "分享界面没打开，稍后再试一次"
+                }
             }
         }
     }

@@ -72,6 +72,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import ci.kz.kotiya.mapart.engine.MapArtEngine
+import ci.kz.kotiya.mapart.engine.SaveCryptoEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -85,6 +86,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -138,6 +142,30 @@ private val AdaptSaver = Saver<Adapt, Int>(
     restore = { Adapt.entries.getOrElse(it) { Adapt.CROP } }
 )
 
+/** 存档格式：导入按 db 魔数识别（网易加密/明文），明文再按后缀分
+ *  解密 zip 与 .mcworld；导出三选一默认跟随导入格式。 */
+private enum class SaveFormat { NETEASE, PLAIN_ZIP, MCWORLD }
+
+private fun saveFormatLabel(format: SaveFormat): String = when (format) {
+    SaveFormat.NETEASE -> "网易加密"
+    SaveFormat.PLAIN_ZIP -> "解密 zip"
+    SaveFormat.MCWORLD -> "国际版 .mcworld"
+}
+
+private fun saveFormatDesc(format: SaveFormat): String = when (format) {
+    SaveFormat.NETEASE -> "加密回网易格式"
+    SaveFormat.PLAIN_ZIP -> "通用压缩包"
+    SaveFormat.MCWORLD -> "双击快速导入"
+}
+
+/** 导出文件名：<画名>-地图画[-加密].zip / <画名>-地图画.mcworld。 */
+private fun exportFileName(format: SaveFormat, artBase: String): String =
+    when (format) {
+        SaveFormat.NETEASE -> "$artBase-地图画-加密.zip"
+        SaveFormat.PLAIN_ZIP -> "$artBase-地图画.zip"
+        SaveFormat.MCWORLD -> "$artBase-地图画.mcworld"
+    }
+
 private val BackingSaver = Saver<MapArtEngine.Backing, Int>(
     save = { it.ordinal },
     restore = {
@@ -166,6 +194,18 @@ private class WorkState {
     // 引擎已写入副本、但打包失败时留着：再点导入只重新打包，不重复写模板
     var pendingResult: MapArtEngine.Result? = null
     var pendingKey: String? = null
+    // 三格式：导入识别出的格式 / 完成页所选导出格式（默认跟随导入）
+    var sourceFormat: SaveFormat = SaveFormat.PLAIN_ZIP
+    var outputFormat: SaveFormat = SaveFormat.PLAIN_ZIP
+    // 网易密钥文本（默认密钥或 CURRENT 反推的自定义密钥），只内部用、不显示；
+    // 导出网易加密时用它加密回去，明文导入时为空（加密用默认密钥）
+    var cryptoKeyText: String = ""
+    // 系统选择器选的存档：content:// Uri + 是否拿到了写授权（直接注入写回用）
+    var saveUri: String? = null
+    var saveUriWritable: Boolean = false
+    // 直接注入的 .bak 备份路径（完成页恢复入口）；injected=已注入原存档
+    var backupPath: String? = null
+    var injected: Boolean = false
 }
 
 /** WorkState 的进程被杀恢复：只存路径/字符串/数字。pending 不存——
@@ -189,7 +229,14 @@ private val WorkStateSaver = Saver<WorkState, ArrayList<String>>(
             w.resultGridW.toString(),
             w.resultGridH.toString(),
             w.resultBacking.ordinal.toString(),
-            w.resultEstimate.toString()
+            w.resultEstimate.toString(),
+            w.sourceFormat.ordinal.toString(),
+            w.outputFormat.ordinal.toString(),
+            w.cryptoKeyText,
+            w.saveUri ?: "",
+            if (w.saveUriWritable) "1" else "0",
+            w.backupPath ?: "",
+            if (w.injected) "1" else "0"
         )
     },
     restore = { list ->
@@ -227,13 +274,24 @@ private val WorkStateSaver = Saver<WorkState, ArrayList<String>>(
             .getOrElse(str(14).toIntOrNull() ?: 0) { MapArtEngine.Backing.SMOOTH_STONE }
         // 旧版 saver 没有第 16 项，getOrElse 兜底为空 -> -1（不显示预计）
         w.resultEstimate = str(15).toLongOrNull() ?: -1L
+        // 三格式/注入字段同理，旧版恢复兜底为解密 zip、无 Uri、无备份
+        w.sourceFormat = SaveFormat.entries
+            .getOrElse(str(16).toIntOrNull() ?: 1) { SaveFormat.PLAIN_ZIP }
+        w.outputFormat = SaveFormat.entries
+            .getOrElse(str(17).toIntOrNull() ?: 1) { SaveFormat.PLAIN_ZIP }
+        w.cryptoKeyText = str(18)
+        w.saveUri = str(19).takeIf { it.isNotEmpty() }
+        w.saveUriWritable = str(20) == "1"
+        w.backupPath = str(21).takeIf { it.isNotEmpty() }
+        w.injected = str(22) == "1"
         w
     }
 )
 
 /** 把底层异常翻成人话；引擎与本文件的中文提示原样透传。 */
 private fun friendlyError(e: Throwable, fallback: String): String = when (e) {
-    is MapArtEngine.EngineException, is IllegalStateException ->
+    is MapArtEngine.EngineException, is SaveCryptoEngine.EngineException,
+    is IllegalStateException ->
         e.message ?: fallback
     is ZipException -> "存档压缩包已损坏，重新导出一份再试"
     is SecurityException -> "没有权限访问这个文件，去授权「所有文件访问」再试"
@@ -300,6 +358,17 @@ private fun sanitizeFileBase(name: String): String {
     return base.ifBlank { "存档" }
 }
 
+/** 画名转文件名基底：不剥扩展名（画名带点也保留），只清非法字符。 */
+private fun sanitizeArtBase(name: String): String {
+    var base = name.map { c ->
+            if (c.isISOControl() || c in "/\\:*?\"<>|" ||
+                Character.getType(c) == Character.FORMAT.toInt()) '_' else c
+        }.joinToString("").trim().trim('.', ' ')
+        .take(60).trim().trim('.', ' ')
+    if (base.isNotEmpty() && base.last().isHighSurrogate()) base = base.dropLast(1)
+    return base.ifBlank { "海报1" }
+}
+
 internal fun fmtBytes(n: Long): String = when {
     n < 1024 -> "$n B"
     n < 1024 * 1024 -> "%.1f KB".format(n / 1024.0)
@@ -328,13 +397,13 @@ private fun unzipWorld(
     // 单独报，不冒充存档损坏。
     val sizeBefore = source.length()
     val modifiedBefore = source.lastModified()
-    // 先看文件头：不是 PK 开头根本不是 zip（网易原档/选错文件），
+    // 先看文件头：不是 PK 开头根本不是 zip（选错文件/网易原档文件夹），
     // 与「是 zip 但截断/损坏」分开报（与 iOS 一致）。
     FileInputStream(source).use { head ->
         val b = ByteArray(2)
         val n = head.read(b)
         if (n < 2 || b[0] != 0x50.toByte() || b[1] != 0x4B.toByte()) {
-            throw IllegalStateException("这不是 zip/.mcworld，网易原档请先用存档解密导出 .mcworld 再导入")
+            throw IllegalStateException("这不是存档压缩包（网易加密 zip / 解密 zip / .mcworld），确认选的是存档文件再试")
         }
     }
     val input = FileInputStream(source)
@@ -385,7 +454,7 @@ private fun unzipWorld(
     } catch (e: ZipException) {
         val m = (e.message ?: "").lowercase(Locale.ROOT)
         throw IllegalStateException(when {
-            "encrypt" in m || "password" in m -> "这不是 zip/.mcworld，网易原档请先用存档解密导出 .mcworld 再导入"
+            "encrypt" in m || "password" in m -> "这个压缩包带密码，存档文件不该带密码，重新导出一份再试"
             "unsupported compression" in m || "unknown compression" in m ->
                 "这个压缩包用了不支持的压缩方式，重新导出为 zip/.mcworld 再试"
             "eof" in m || "truncated" in m || "unexpected end" in m -> "存档文件不完整（可能拷贝截断），重新导出一份再试"
@@ -418,7 +487,7 @@ private fun locateWorldRoot(dest: File): File {
         candidates.size > 1 ->
             throw IllegalStateException("压缩包里有多个存档，请只保留一个再选")
         else -> throw IllegalStateException(
-            "压缩包里没找到存档数据（db 文件夹和 level.dat），确认选的是解密后的存档")
+            "压缩包里没找到存档数据（db 文件夹和 level.dat），确认选的是完整存档（网易加密 / 解密 zip / .mcworld）")
     }
 }
 
@@ -428,7 +497,12 @@ private fun locateWorldRoot(dest: File): File {
  */
 private fun zipWorld(
     root: File, outFile: File,
-    cancelled: AtomicBoolean, onProgress: (Int, Int) -> Unit
+    cancelled: AtomicBoolean,
+    // 网易加密导出：worldRelPrefix 是存档根在 root 内的相对前缀（"" 或
+    // "文件夹名/"），encryptKey 非空时 db 范围文件写魔数头+XOR，其余原样
+    worldRelPrefix: String = "",
+    encryptKey: ByteArray? = null,
+    onProgress: (Int, Int) -> Unit
 ) {
     outFile.parentFile?.mkdirs()
     val entries = root.walkTopDown()
@@ -447,11 +521,27 @@ private fun zipWorld(
                 zos.closeEntry()
             } else if (f.isFile) {
                 zos.putNextEntry(ZipEntry(rel))
+                // 是否加密只看存档根下的 db 直属文件名（LOCK/.log 不加密，
+                // 与存档解密引擎同口径）；变量名避开界面状态同名遮蔽
+                val dbFileName = if (encryptKey != null &&
+                    rel.startsWith(worldRelPrefix + "db/")) {
+                    rel.removePrefix(worldRelPrefix + "db/")
+                        .takeIf { '/' !in it }
+                } else null
+                val encryptThis = dbFileName != null &&
+                    SaveCryptoEngine.shouldEncryptDbFile(dbFileName)
+                if (encryptThis) zos.write(SaveCryptoEngine.MAGIC)
                 FileInputStream(f).use { ins ->
+                    var position = 0L
                     while (true) {
                         if (cancelled.get()) throw IllegalStateException("已取消")
                         val n = ins.read(buf)
                         if (n < 0) break
+                        if (encryptThis && encryptKey != null) {
+                            SaveCryptoEngine.xorInto(
+                                buf, 0, n, position, encryptKey)
+                        }
+                        position += n
                         zos.write(buf, 0, n)
                     }
                 }
@@ -459,6 +549,149 @@ private fun zipWorld(
                 onProgress(++doneFiles, fileCount)
             }
         }
+    }
+}
+
+/**
+ * 按所选格式把解压副本打包成导出文件（完成页三选一共用）：
+ * 先写临时文件、校验 zip/db/level.dat 与格式一致、成功才落正式名，
+ * 旧导出清掉不堆积。网易加密用导入时反推的密钥（明文导入用默认密钥）。
+ */
+private fun packWorldExport(
+    unzipped: File, world: File, outDir: File,
+    format: SaveFormat, artBase: String, cryptoKeyText: String,
+    cancelled: AtomicBoolean, onProgress: (Int, Int) -> Unit
+): File {
+    outDir.mkdirs()
+    val out = File(outDir, exportFileName(format, artBase))
+    val tmp = File(outDir, ".打包中.tmp")
+    val worldRelPrefix = if (world == unzipped) "" else
+        world.relativeTo(unzipped).path.replace(File.separatorChar, '/') + "/"
+    val encryptKey = if (format == SaveFormat.NETEASE) {
+        SaveCryptoEngine.parseKey(
+            if (cryptoKeyText.isBlank()) null else cryptoKeyText)
+    } else null
+    try {
+        zipWorld(unzipped, tmp, cancelled, worldRelPrefix, encryptKey, onProgress)
+        SaveCryptoEngine.validateWorldZip(
+            tmp, format == SaveFormat.NETEASE, false)
+        if (!tmp.renameTo(out)) {
+            tmp.copyTo(out, overwrite = true)
+            tmp.delete()
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+        throw e
+    }
+    outDir.listFiles()?.forEach { if (it != out) it.delete() }
+    return out
+}
+
+/** 流式拷贝并 fsync（备份/注入临时文件落盘要真写进存储）。 */
+private fun copyFileSync(source: File, target: File) {
+    FileInputStream(source).use { input ->
+        FileOutputStream(target).use { fos ->
+            val out = BufferedOutputStream(fos)
+            input.copyTo(out)
+            out.flush()
+            fos.channel.force(true)
+        }
+    }
+}
+
+/** 同目录原子替换：优先 ATOMIC_MOVE，文件系统不支持时退普通替换。 */
+private fun atomicReplace(tmp: File, target: File) {
+    try {
+        Files.move(tmp.toPath(), target.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING)
+    } catch (e: AtomicMoveNotSupportedException) {
+        Files.move(tmp.toPath(), target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+/** 用 .bak 备份恢复原文件：拷临时文件校验后原子替换，备份本身保留。 */
+private fun restoreBackupToFile(backup: File, target: File) {
+    val parent = target.parentFile
+        ?: throw IllegalStateException("原存档位置打不开")
+    val tmp = File(parent, ".地图画恢复中-${System.currentTimeMillis()}.tmp")
+    try {
+        copyFileSync(backup, tmp)
+        SaveCryptoEngine.validateWorldZip(tmp, null, true)
+        atomicReplace(tmp, target)
+        SaveCryptoEngine.validateWorldZip(target, null, false)
+    } catch (e: Exception) {
+        tmp.delete()
+        throw e
+    }
+}
+
+/**
+ * 直接注入原存档文件：同目录 .bak 备份（只保留最近一份）→ 写同目录
+ * 临时文件并全量校验（zip CRC/db 魔数/level.dat）→ 原子替换 →
+ * 复检。替换前失败原文件不动；替换中/后失败自动用 .bak 恢复。
+ * 返回备份文件。调用方负责二次确认与忙碌状态。
+ */
+private fun injectToFile(output: File, target: File, format: SaveFormat): File {
+    val parent = target.parentFile
+        ?: throw IllegalStateException("原存档位置打不开，改用另外导出")
+    if (!target.isFile) {
+        throw IllegalStateException("原存档不在了（可能已被移动或删除），改用另外导出")
+    }
+    if (!parent.canWrite()) {
+        throw IllegalStateException(
+            "原存档所在文件夹写不进去（无权限或只读）：去授权「所有文件访问」，" +
+                "或改用另外导出")
+    }
+    val stamp = System.currentTimeMillis()
+    val backup = File(parent, target.name + ".bak")
+    val backupTmp = File(parent, ".地图画备份中-$stamp.tmp")
+    val tmp = File(parent, ".地图画注入中-$stamp.tmp")
+    var replaced = false
+    try {
+        // 1) 备份：先拷临时文件再替换旧 .bak，拷一半失败不毁上一份备份
+        copyFileSync(target, backupTmp)
+        atomicReplace(backupTmp, backup)
+        // 2) 临时文件：写完并全量校验才动原文件
+        copyFileSync(output, tmp)
+        SaveCryptoEngine.validateWorldZip(
+            tmp, format == SaveFormat.NETEASE, true)
+        // 3) 原子替换 + 复检
+        atomicReplace(tmp, target)
+        replaced = true
+        SaveCryptoEngine.validateWorldZip(
+            target, format == SaveFormat.NETEASE, false)
+        return backup
+    } catch (e: Exception) {
+        backupTmp.delete()
+        tmp.delete()
+        if (replaced || !target.isFile) {
+            // 已动过原文件：自动恢复备份，恢复结果如实报
+            try {
+                restoreBackupToFile(backup, target)
+                throw IllegalStateException(
+                    "直接注入失败，已自动用备份恢复原存档（备份保留在 " +
+                        "${backup.name}）。原因：${e.message ?: "写入失败"}")
+            } catch (restoreError: IllegalStateException) {
+                if (restoreError.message?.contains("已自动用备份恢复") == true) {
+                    throw restoreError
+                }
+                throw IllegalStateException(
+                    "直接注入失败，自动恢复也失败了：手动把同目录的 " +
+                        "${backup.name} 改名回 ${target.name} 即可恢复。" +
+                        "原因：${e.message ?: "写入失败"}")
+            } catch (restoreError: Exception) {
+                throw IllegalStateException(
+                    "直接注入失败，自动恢复也失败了：手动把同目录的 " +
+                        "${backup.name} 改名回 ${target.name} 即可恢复。" +
+                        "原因：${e.message ?: "写入失败"}")
+            }
+        }
+        throw IllegalStateException(
+            "直接注入失败，原存档没有被修改" +
+                (if (backup.isFile) "（备份已留在 ${backup.name}）" else "") +
+                "。原因：${e.message ?: "写入失败"}")
     }
 }
 
@@ -706,6 +939,15 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         mutableIntStateOf(mapArtPrefs(ctx).getInt("image_picker", 0).coerceIn(0, 2))
     }
     var showImageSource by remember { mutableStateOf(false) }
+    // 存档选择方式：0 未选过 / 1 本应用文件对话框 / 2 系统选择器（同图片）
+    var savePickerPref by remember {
+        mutableIntStateOf(mapArtPrefs(ctx).getInt("save_picker", 0).coerceIn(0, 2))
+    }
+    var showSaveSource by remember { mutableStateOf(false) }
+    // 完成页写到哪里：false=另外导出（默认）/ true=直接注入原存档
+    var destinationInject by rememberSaveable { mutableStateOf(false) }
+    var showInjectConfirm by remember { mutableStateOf(false) }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
     var fileDialog by remember { mutableStateOf<FileDialogRequest?>(null) }
     var dialogMinimized by remember { mutableStateOf(false) }
     // 预览查看改画布缩放/平移（见 UI 状态 zoom/panX/panY），不再用滚动
@@ -803,6 +1045,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             work.unzippedDir = null
             work.worldDir = null
             work.savePath = null
+            work.saveUri = null
+            work.saveUriWritable = false
+            work.backupPath = null
+            work.injected = false
             work.saveName = ""
             work.saveSize = 0
             work.mapCount = -1
@@ -818,6 +1064,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             work.unzippedDir = null
             work.worldDir = null
             work.savePath = null
+            work.saveUri = null
+            work.saveUriWritable = false
+            work.backupPath = null
+            work.injected = false
             work.saveName = ""
             work.saveSize = 0
             work.mapCount = -1
@@ -877,7 +1127,12 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     // ---------- 文件对话框回调（Windows 式自研对话框，见 FileDialog.kt） ----------
     // 对话框确认后关对话框再走原流程；忙碌中打不开对话框（openFileDialog 挡）。
 
-    fun openSaveFile(file: File) {
+    fun openSaveFile(
+        file: File,
+        sourceUri: String? = null,
+        uriWritable: Boolean = false,
+        displayName: String = file.name
+    ) {
         if (busy != null) return
         val op = beginOp(canCancel = true)
         // busy 同步置位（不等协程调度）：防连点间隙重复触发操作
@@ -887,10 +1142,12 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             val staging = File(ctx.filesDir, "work/world-${System.currentTimeMillis()}")
             var adopted = false
             try {
-                val name = file.name.ifBlank { "存档.zip" }
+                val name = displayName.ifBlank { "存档.zip" }
                 val size = file.length()
                 val lastProgressAt = AtomicLong(0)
-                val root = withContext(Dispatchers.IO) {
+                // 解压 -> 定位存档根 -> 按 db 魔数分流：网易加密就地解密
+                // 副本（原文件不动），明文按后缀分解密 zip / .mcworld
+                val opened = withContext(Dispatchers.IO) {
                     unzipWorld(file, staging, cancelled) { count ->
                         // 进度节流：大存档文件多时不每 200 个就往主线程发一条
                         val now = System.currentTimeMillis()
@@ -903,8 +1160,22 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             }
                         }
                     }
-                    locateWorldRoot(staging)
+                    val rootDir = locateWorldRoot(staging)
+                    val detection = SaveCryptoEngine.detectDb(File(rootDir, "db"))
+                    if (detection.encrypted) {
+                        SaveCryptoEngine.decryptDbInPlace(
+                            File(rootDir, "db"), detection
+                        ) { cancelled.get() }
+                    }
+                    val detectedFormat = when {
+                        detection.encrypted -> SaveFormat.NETEASE
+                        name.lowercase(Locale.ROOT).endsWith(".mcworld") ->
+                            SaveFormat.MCWORLD
+                        else -> SaveFormat.PLAIN_ZIP
+                    }
+                    Triple(rootDir, detectedFormat, detection.keyText)
                 }
+                val root = opened.first
                 busy = "正在扫描存档…"
                 val info = withContext(Dispatchers.IO) {
                     MapArtEngine.scanDb(File(root, "db"), progress(op))
@@ -912,11 +1183,21 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 val oldDir = work.unzippedDir
                 work.unzippedDir = staging
                 work.worldDir = root
-                work.savePath = try {
+                // 系统选择器的文件只有 Uri（注入靠授权写回），本应用对话框
+                // 选的记真实路径（注入靠同目录 .bak+原子替换）
+                work.savePath = if (sourceUri != null) null else try {
                     file.canonicalPath
                 } catch (e: Exception) {
                     file.absolutePath
                 }
+                work.saveUri = sourceUri
+                work.saveUriWritable = uriWritable
+                work.sourceFormat = opened.second
+                work.outputFormat = opened.second
+                work.cryptoKeyText = opened.third
+                work.backupPath = null
+                work.injected = false
+                destinationInject = false
                 work.saveName = name; work.saveSize = size
                 work.mapCount = info.mapCount
                 work.outputFile = null
@@ -927,8 +1208,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 adopted = true
                 templateNames = info.templateNames.toList()
                 saveLabel = if (size > 0)
-                    "$name · ${fmtBytes(size)} · 地图记录 ${info.mapCount} 条"
-                else "$name · 地图记录 ${info.mapCount} 条"
+                    "$name · ${saveFormatLabel(opened.second)} · " +
+                        "${fmtBytes(size)} · 地图记录 ${info.mapCount} 条"
+                else "$name · ${saveFormatLabel(opened.second)} · " +
+                    "地图记录 ${info.mapCount} 条"
                 // 清掉旧副本和历次残留的解压目录，只留当前这份
                 withContext(Dispatchers.IO) {
                     if (oldDir != null && oldDir != staging) oldDir.deleteRecursively()
@@ -1239,7 +1522,12 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         // 完成页预计增量用导入这一刻的快照，之后改设置不回改完成页数字；
         // 当时没算出来（-1/失败）就记 -1，完成页只显示实际
         val estimateSnapshot = if (estimate >= 0 && !estimateFailed) estimate else -1L
-        val saveNameSnapshot = work.saveName
+        // 导出格式默认跟随导入格式、写到哪里默认另外导出（完成页可改）
+        val formatSnapshot = work.sourceFormat
+        val cryptoKeySnapshot = work.cryptoKeyText
+        val artBaseSnapshot = sanitizeArtBase(art)
+        work.outputFormat = formatSnapshot
+        destinationInject = false
         val op = beginOp(canCancel = true)
         busy = "正在导入…"
         scope.launch {
@@ -1262,34 +1550,26 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         imported
                     }
                     engineDone = true
-                    // 先打包到临时文件，成功才改成正式名；旧导出清掉不堆积。
-                    // 放 filesDir 不放 cacheDir：cache 会被系统在存储紧张时清掉，
-                    // 导出丢了完成页就保存/分享不了、也没有重打包入口。
-                    val outDir = File(ctx.filesDir, "exports").apply { mkdirs() }
-                    outDir.listFiles()?.forEach { it.delete() }
-                    val out = File(outDir, "${sanitizeFileBase(saveNameSnapshot)}_地图画.zip")
-                    val tmp = File(outDir, ".打包中.zip")
+                    // 按导入格式打包（网易加密就加密回去）：先临时文件、
+                    // 校验、成功才落正式名，旧导出清掉不堆积。放 filesDir
+                    // 不放 cacheDir：cache 会被系统在存储紧张时清掉，导出
+                    // 丢了完成页就保存/分享不了、也没有重打包入口。
+                    val outDir = File(ctx.filesDir, "exports")
                     val lastProgressAt = AtomicLong(0)
-                    try {
-                        zipWorld(unzipped, tmp, cancelled) { done, total ->
-                            // 进度节流：文件多时不逐个往主线程发更新
-                            val now = System.currentTimeMillis()
-                            if (done == total || now - lastProgressAt.get() >= 200) {
-                                lastProgressAt.set(now)
-                                scope.launch {
-                                    if (activeOp == op && busy != null && !cancelRequested) {
-                                        busy = "正在打包新存档…（$done/$total）"
-                                    }
+                    val out = packWorldExport(
+                        unzipped, root, outDir, formatSnapshot,
+                        artBaseSnapshot, cryptoKeySnapshot, cancelled
+                    ) { done, total ->
+                        // 进度节流：文件多时不逐个往主线程发更新
+                        val now = System.currentTimeMillis()
+                        if (done == total || now - lastProgressAt.get() >= 200) {
+                            lastProgressAt.set(now)
+                            scope.launch {
+                                if (activeOp == op && busy != null && !cancelRequested) {
+                                    busy = "正在打包新存档…（$done/$total）"
                                 }
                             }
                         }
-                        if (!tmp.renameTo(out)) {
-                            tmp.copyTo(out, overwrite = true)
-                            tmp.delete()
-                        }
-                    } catch (e: Exception) {
-                        tmp.delete()
-                        throw e
                     }
                     work.outputFile = out
                     r
@@ -1322,6 +1602,242 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 } else if (!isCancelError(e)) {
                     error = friendlyError(e, "导入失败，原存档没有被修改")
                 }
+            } finally { endOp(op) }
+        }
+    }
+
+    /** 完成页切换导出格式：按新格式重新打包副本，失败保留旧导出。 */
+    fun repackExport(format: SaveFormat) {
+        if (busy != null || pickerOpen) return
+        val root = work.worldDir ?: return
+        val unzipped = work.unzippedDir ?: return
+        if (format == work.outputFormat && work.outputFile?.isFile == true) return
+        val artBase = sanitizeArtBase(
+            work.resultArt.ifBlank {
+                work.resultTemplate.substringAfter(':', "海报1")
+            })
+        val cryptoKeySnapshot = work.cryptoKeyText
+        val op = beginOp(canCancel = true)
+        busy = "正在按${saveFormatLabel(format)}打包…"
+        scope.launch {
+            try {
+                val out = withContext(Dispatchers.IO) {
+                    packWorldExport(
+                        unzipped, root, File(ctx.filesDir, "exports"),
+                        format, artBase, cryptoKeySnapshot, cancelled
+                    ) { _, _ -> }
+                }
+                work.outputFile = out
+                work.outputFormat = format
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                error = "打包时内存不够，关掉其他应用再试（旧导出还在）"
+            } catch (e: Exception) {
+                if (!isCancelError(e)) {
+                    error = friendlyError(e, "按${saveFormatLabel(format)}打包失败") +
+                        "（旧导出还在）"
+                }
+            } finally { endOp(op) }
+        }
+    }
+
+    /** 点直接注入：先查写回条件，没授权当场引导，不进确认框装样子。 */
+    fun requestInject() {
+        if (busy != null || pickerOpen) return
+        val out = work.outputFile
+        if (out == null || !out.isFile) {
+            error = "导出文件不在了，重新导入一次再注入"
+            return
+        }
+        when {
+            work.saveUri != null && !work.saveUriWritable -> error =
+                "这个存档是系统选择器选的，但没拿到写回授权，注入不了。" +
+                    "改用「另外导出」保存副本，或重新用系统选择器选这个文件并允许写入"
+            work.saveUri == null && work.savePath == null -> error =
+                "找不到原存档位置，改用「另外导出」保存副本"
+            else -> showInjectConfirm = true
+        }
+    }
+
+    fun doInject() {
+        if (busy != null) return
+        val out = work.outputFile ?: return
+        val format = work.outputFormat
+        val savePathSnapshot = work.savePath
+        val saveUriSnapshot = work.saveUri
+        val saveNameSnapshot = work.saveName
+        // 注入中途不能取消：备份/替换/恢复必须一口气走完
+        val op = beginOp(canCancel = false)
+        busy = "正在直接注入原存档…"
+        scope.launch {
+            try {
+                val backup = withContext(Dispatchers.IO) {
+                    if (saveUriSnapshot != null) {
+                        injectToUri(out, Uri.parse(saveUriSnapshot),
+                            format, saveNameSnapshot)
+                    } else {
+                        injectToFile(out, File(savePathSnapshot!!), format)
+                    }
+                }
+                work.backupPath = backup.absolutePath
+                work.injected = true
+                notice = "已直接注入原存档「$saveNameSnapshot」" +
+                    "（${saveFormatLabel(format)}）。原文件备份在 " +
+                    "${backup.absolutePath}，完成页可恢复备份"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                error = "没有权限写回原存档：去授权「所有文件访问」，" +
+                    "或重新用系统选择器选这个文件并允许写入，或改用另外导出"
+            } catch (e: Exception) {
+                error = friendlyError(e, "直接注入失败")
+            } finally { endOp(op) }
+        }
+    }
+
+    /**
+     * 系统选择器文件的注入写回：单文件授权建不了同目录 .bak，
+     * 备份放应用文件区 backups/（只保留最近一份）；写回靠 Uri
+     * 授权流，写完读回全量校验，失败用备份写回恢复。
+     */
+    fun injectToUri(
+        output: File, uri: Uri, format: SaveFormat, saveName: String
+    ): File {
+        val backupDir = File(ctx.filesDir, "backups").apply { mkdirs() }
+        val backup = File(backupDir, sanitizeArtBase(saveName) + ".bak")
+        val backupTmp = File(backupDir,
+            ".地图画备份中-${System.currentTimeMillis()}.tmp")
+        var writeStarted = false
+        try {
+            // 1) 备份当前原文件内容（读不到就中止，绝不先写后备）
+            val input = ctx.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException(
+                    "原存档打不开了（授权可能已失效），重新用系统选择器选一次，" +
+                        "或改用另外导出")
+            input.use { ins ->
+                FileOutputStream(backupTmp).use { fos ->
+                    val os = BufferedOutputStream(fos)
+                    ins.copyTo(os)
+                    os.flush()
+                    fos.channel.force(true)
+                }
+            }
+            atomicReplace(backupTmp, backup)
+            // 2) 导出文件先全量校验，再动原文件
+            SaveCryptoEngine.validateWorldZip(
+                output, format == SaveFormat.NETEASE, true)
+            // 3) 授权流写回（"wt" 截断重写）+ 读回校验；截断一开始
+            // 就算动过原文件，写一半失败也要走备份恢复
+            writeStarted = true
+            writeUriContent(uri, output)
+            validateUriContent(uri, format)
+            return backup
+        } catch (e: SecurityException) {
+            backupTmp.delete()
+            throw e
+        } catch (e: Exception) {
+            backupTmp.delete()
+            if (writeStarted && backup.isFile) {
+                try {
+                    writeUriContent(uri, backup)
+                    validateUriContent(uri, null)
+                    throw IllegalStateException(
+                        "直接注入失败，已自动用备份恢复原存档" +
+                            "（备份保留在 ${backup.absolutePath}）。" +
+                            "原因：${e.message ?: "写入失败"}")
+                } catch (restoreError: IllegalStateException) {
+                    if (restoreError.message?.contains("已自动用备份恢复") == true) {
+                        throw restoreError
+                    }
+                    throw IllegalStateException(
+                        "直接注入失败，自动恢复也失败了：备份在 " +
+                            "${backup.absolutePath}，手动用它覆盖原存档即可恢复。" +
+                            "原因：${e.message ?: "写入失败"}")
+                }
+            }
+            throw IllegalStateException(
+                "直接注入失败，原存档没有被修改。原因：${e.message ?: "写入失败"}")
+        }
+    }
+
+    fun writeUriContent(uri: Uri, source: File) {
+        val os = ctx.contentResolver.openOutputStream(uri, "wt")
+            ?: throw IllegalStateException(
+                "原存档写不进去（授权可能已失效），重新用系统选择器选一次并允许写入，" +
+                    "或改用另外导出")
+        os.use { out ->
+            FileInputStream(source).use { ins -> ins.copyTo(out) }
+            out.flush()
+        }
+    }
+
+    /** 把 Uri 内容读回缓存临时文件做全量校验（zip CRC/db/level.dat）。 */
+    fun validateUriContent(uri: Uri, format: SaveFormat?) {
+        val dir = File(ctx.cacheDir, "inject-check").apply { mkdirs() }
+        val tmp = File(dir, ".校验中-${System.currentTimeMillis()}.tmp")
+        try {
+            val input = ctx.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("写回后读不回原存档校验")
+            input.use { ins ->
+                BufferedOutputStream(FileOutputStream(tmp)).use { os ->
+                    ins.copyTo(os)
+                }
+            }
+            SaveCryptoEngine.validateWorldZip(
+                tmp, format?.let { it == SaveFormat.NETEASE }, true)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    fun requestRestore() {
+        if (busy != null || pickerOpen) return
+        val backup = work.backupPath?.let { File(it) }
+        if (backup == null || !backup.isFile) {
+            error = "备份文件不在了，恢复不了"
+            return
+        }
+        showRestoreConfirm = true
+    }
+
+    fun doRestore() {
+        if (busy != null) return
+        val backup = work.backupPath?.let { File(it) } ?: return
+        val savePathSnapshot = work.savePath
+        val saveUriSnapshot = work.saveUri
+        val saveNameSnapshot = work.saveName
+        val op = beginOp(canCancel = false)
+        busy = "正在恢复备份…"
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (saveUriSnapshot != null) {
+                        if (!work.saveUriWritable) {
+                            throw IllegalStateException(
+                                "没拿到这个文件的写回授权，恢复不了：" +
+                                    "重新用系统选择器选这个文件并允许写入，" +
+                                    "备份在 ${backup.absolutePath}")
+                        }
+                        SaveCryptoEngine.validateWorldZip(backup, null, true)
+                        writeUriContent(Uri.parse(saveUriSnapshot), backup)
+                        validateUriContent(Uri.parse(saveUriSnapshot), null)
+                    } else if (savePathSnapshot != null) {
+                        restoreBackupToFile(backup, File(savePathSnapshot))
+                    } else {
+                        throw IllegalStateException("找不到原存档位置，恢复不了")
+                    }
+                }
+                work.injected = false
+                notice = "已用备份恢复原存档「$saveNameSnapshot」" +
+                    "（备份 .bak 仍保留，可再次恢复）"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                error = "没有权限写回原存档：去授权「所有文件访问」，" +
+                    "或重新用系统选择器选这个文件并允许写入"
+            } catch (e: Exception) {
+                error = friendlyError(e, "恢复备份失败")
             } finally { endOp(op) }
         }
     }
@@ -1421,10 +1937,24 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         infoTitle = title; infoBody = body
     }
 
-    fun openSave() = openFileDialog(
-        FileDialogRequest(
-            FileDialogMode.OPEN_SAVE,
-            lastDirFor(ctx, FileDialogMode.OPEN_SAVE).absolutePath))
+    fun rememberSavePicker(pref: Int) {
+        savePickerPref = pref
+        mapArtPrefs(ctx).edit().putInt("save_picker", pref).apply()
+    }
+
+    fun openSaveInApp() {
+        rememberSavePicker(1)
+        openFileDialog(
+            FileDialogRequest(
+                FileDialogMode.OPEN_SAVE,
+                lastDirFor(ctx, FileDialogMode.OPEN_SAVE).absolutePath))
+    }
+
+    /** 点「打开存档」先选来源：本应用对话框 / 系统选择器，上次用的排前面。 */
+    fun openSave() {
+        if (busy != null || pickerOpen) return
+        showSaveSource = true
+    }
     fun rememberImagePicker(pref: Int) {
         imagePickerPref = pref
         mapArtPrefs(ctx).edit().putInt("image_picker", pref).apply()
@@ -1540,6 +2070,123 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
     }
 
+    /** 系统选择器选回的存档 Uri：先完整拷贝到应用缓存再走原解压链路，
+     *  并尝试拿持久读写授权（直接注入写回靠它；拿不到写授权就标记，
+     *  注入时引导另外导出/重新授权，不假装能写）。 */
+    fun openSystemSave(uri: Uri) {
+        if (busy != null) return
+        val op = beginOp(canCancel = true)
+        busy = "正在读取存档…"
+        scope.launch {
+            try {
+                // 持久授权：先试读写，被拒再退只读
+                var writable = false
+                try {
+                    ctx.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    writable = true
+                } catch (e: SecurityException) {
+                    try {
+                        ctx.contentResolver.takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } catch (e2: SecurityException) {
+                        // 临时授权还在，本次读取照常；注入时再引导
+                    }
+                }
+                val (copied, displayName) = withContext(Dispatchers.IO) {
+                    var name = "存档.zip"
+                    var expectedSize = -1L
+                    ctx.contentResolver.query(uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME,
+                            OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val ni = c.getColumnIndex(
+                                OpenableColumns.DISPLAY_NAME)
+                            if (ni >= 0 && !c.isNull(ni)) {
+                                name = c.getString(ni)?.ifBlank { "存档.zip" }
+                                    ?: "存档.zip"
+                            }
+                            val si = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (si >= 0 && !c.isNull(si)) {
+                                expectedSize = c.getLong(si)
+                            }
+                        }
+                    }
+                    val dir = File(ctx.cacheDir, "system-saves")
+                    if (!dir.isDirectory) dir.mkdirs()
+                    dir.listFiles()?.forEach { it.delete() }
+                    val safeName = name.replace(Regex("[\\/:*?\"<>|]"), "_")
+                        .ifBlank { "存档.zip" }
+                    val stamp = System.currentTimeMillis()
+                    val tmp = File(dir, ".拷贝中-$stamp.tmp")
+                    val dest = File(dir, "$stamp-$safeName")
+                    try {
+                        val input = ctx.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException(
+                                "这个存档打不开，重新选一次试试")
+                        input.use { ins ->
+                            BufferedOutputStream(FileOutputStream(tmp)).use { os ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    if (cancelled.get()) {
+                                        throw IllegalStateException("已取消")
+                                    }
+                                    val n = ins.read(buf)
+                                    if (n < 0) break
+                                    os.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        if (expectedSize > 0 && tmp.length() != expectedSize) {
+                            throw IllegalStateException(
+                                "存档拷贝不完整，重新选一次试试")
+                        }
+                        if (!tmp.renameTo(dest)) {
+                            tmp.copyTo(dest, overwrite = true)
+                            tmp.delete()
+                        }
+                    } catch (e: Exception) {
+                        tmp.delete()
+                        throw e
+                    }
+                    dest to name
+                }
+                endOp(op)
+                if (!cancelled.get()) {
+                    openSaveFile(copied, uri.toString(), writable, displayName)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!cancelled.get() && !isCancelError(e)) {
+                    error = friendlyError(e, "存档读取失败")
+                }
+            } finally { endOp(op) }
+        }
+    }
+
+    // 系统文件选择器选存档（SAF，免所有文件访问；类型放宽到 */*，
+    // .mcworld/网易 zip 的 MIME 各家不一，格式靠 db 魔数识别不靠后缀）
+    val systemSaveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        pickerOpen = false
+        if (uri != null) openSystemSave(uri)
+    }
+
+    fun openSaveSystem() {
+        if (busy != null || pickerOpen) return
+        rememberSavePicker(2)
+        pickerOpen = true
+        try {
+            systemSaveLauncher.launch(arrayOf("*/*"))
+        } catch (e: Exception) {
+            pickerOpen = false
+            error = "这台设备打不开系统文件选择器，用「本应用文件对话框」选存档"
+        }
+    }
+
     /** 点「选择图片」先选来源：本应用对话框 / 系统选择器，上次用的排前面。 */
     fun openImage() {
         if (busy != null || pickerOpen) return
@@ -1577,7 +2224,12 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         // 显式 intent.xxx 赋值，不用 apply：防将来新增同名
         // 状态变量（type/clipData）时重蹈 Options 遮蔽覆辙。
         val intent = Intent(Intent.ACTION_SEND)
-        intent.type = "application/zip"
+        intent.type = if (out.name.lowercase(Locale.ROOT)
+                .endsWith(".mcworld")) {
+            "application/octet-stream"
+        } else {
+            "application/zip"
+        }
         intent.putExtra(Intent.EXTRA_STREAM, uri)
         // 带上 ClipData，授权才能传到分享目标应用
         intent.clipData =
@@ -1623,6 +2275,11 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         work.unzippedDir = null
         work.worldDir = null
         work.savePath = null
+        work.saveUri = null
+        work.saveUriWritable = false
+        work.backupPath = null
+        work.injected = false
+        destinationInject = false
         work.saveName = ""
         work.saveSize = 0
         work.mapCount = -1
@@ -1802,6 +2459,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             ) {
                 ProMenu("文件", pal, listOf(
                     MenuEntry("打开存档…（Ctrl+O）", enabled = canPick) { openSave() },
+                    MenuEntry("系统选择存档…", enabled = canPick) {
+                        openSaveSystem()
+                    },
                     MenuEntry("选择图片…", enabled = canPick) { openImage() },
                     MenuEntry("系统选择图片…", enabled = canPick) {
                         openImageSystem()
@@ -1843,6 +2503,14 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 ProMenu("导出", pal, listOf(
                     MenuEntry("保存副本…（Ctrl+S）", enabled = hasOutput) { doSave() },
                     MenuEntry("分享…", enabled = hasOutput) { doShare() },
+                    MenuEntry("直接注入原存档…", enabled = hasOutput) {
+                        requestInject()
+                    },
+                    MenuEntry("恢复备份（.bak）…",
+                        enabled = busy == null &&
+                            work.backupPath?.let { File(it).isFile } == true) {
+                        requestRestore()
+                    },
                     MenuEntry("复制模板名",
                         enabled = templateError == null || work.result != null) {
                         val tpl = work.resultTemplate.ifBlank {
@@ -1923,15 +2591,19 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 ProMenu("帮助", pal, listOf(
                     MenuEntry("使用说明") {
                         showInfo("使用说明",
-                            "1）打开存档：在文件对话框里选解密后的存档 zip / .mcworld。" +
-                                "首次使用需授权「所有文件访问」才能浏览内部存储。" +
-                                "导入只写副本，原存档不会被修改。\n" +
+                            "1）打开存档：网易加密 zip / 解密 zip / .mcworld 都能选，" +
+                                "按 db 魔数自动识别、加密的自动解密（本应用对话框需" +
+                                "「所有文件访问」浏览内部存储，系统选择器免授权）。" +
+                                "导入只写副本，原存档默认不动。\n" +
                                 "2）选择图片：在右面板调宽高（块）、画质、适配、背板，" +
                                 "预览像素与游戏内一致。\n" +
                                 "3）起名字：模板名带命名空间（如 mapart:海报1），" +
                                 "撞名会提示换名；地图画每张自动编号（行-列）。\n" +
-                                "4）导入生成：完成后保存副本或分享，" +
-                                "别覆盖原存档（默认名已带「_地图画」）。\n" +
+                                "4）导入生成：完成页选导出格式（网易加密 / 解密 zip /" +
+                                " .mcworld，默认跟随导入格式，文件名如" +
+                                "「海报1-地图画-加密.zip」），默认另外导出保存副本；" +
+                                "也可显式选直接注入写回原存档（二次确认、注入前" +
+                                "自动 .bak 备份、失败自动恢复）。\n" +
                                 "5）进游戏用结构方块填模板名加载整面墙。" +
                                 "先在空地试加载确认朝向再正式放——生成位置错了会" +
                                 "覆盖那里的方块，游戏里没有撤销；" +
@@ -1943,10 +2615,11 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     MenuEntry("关于") {
                         showInfo("关于",
                             "地图画导入 v" + BuildConfig.VERSION_NAME + "\n\n" +
-                                "把图片拼成地图画墙，写入网易版 Minecraft " +
-                                "解密存档副本，生成结构模板，进游戏用结构方块" +
-                                "一次加载整面墙。\n\n" +
-                                "原存档不修改；相同画面地图块自动去重。")
+                                "把图片拼成地图画墙，写入 Minecraft 存档副本" +
+                                "（网易加密 / 解密 zip / .mcworld 自动识别），" +
+                                "生成结构模板，进游戏用结构方块一次加载整面墙。\n\n" +
+                                "默认另外导出、原存档不修改；直接注入带 .bak 备份；" +
+                                "相同画面地图块自动去重。")
                     }
                 ))
             }
@@ -2041,6 +2714,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 }
                 if (work.worldDir != null) {
                     val spec = listOfNotNull(
+                        saveFormatLabel(work.sourceFormat),
                         if (work.saveSize > 0) fmtBytes(work.saveSize) else null,
                         if (work.mapCount >= 0) "地图记录 ${work.mapCount} 条"
                         else null
@@ -2051,7 +2725,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     }
                 }
                 if (work.worldDir == null) {
-                    Text("导入只写副本，原存档不动 · 需解密后的 zip / .mcworld",
+                    Text("网易加密 / 解密 zip / .mcworld 自动识别 · 默认另外导出",
                         Modifier.padding(start = 28.dp),
                         color = pal.muted, fontSize = 12.sp)
                 }
@@ -2560,7 +3234,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     ) { Text("查看导入结果", color = pal.accentText) }
                 }
-                Text("保存时别覆盖原存档，默认名已带「_地图画」",
+                Text("完成页可选导出格式；默认另外导出，直接注入带 .bak 备份",
                     color = pal.muted, fontSize = 12.sp)
                 Spacer(Modifier.height(16.dp))
             }
@@ -2811,7 +3485,113 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     work.outputFile?.name?.takeIf { it.isNotBlank() }?.let {
                         InfoRow("输出文件", it)
                     }
+                    InfoRow("导入格式", saveFormatLabel(work.sourceFormat))
                     InfoRow("用法", "结构方块填模板名加载")
+                    // 导出格式三选一：默认跟随导入格式，点选即按新格式重打包
+                    Text("导出格式（默认跟随导入格式）",
+                        fontWeight = FontWeight.Bold, color = pal.text)
+                    val artBaseForName = sanitizeArtBase(
+                        work.resultArt.ifBlank {
+                            tpl.substringAfter(':', "海报1")
+                        })
+                    SaveFormat.entries.forEach { fmtOption ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (work.outputFormat == fmtOption) {
+                                        pal.selBg
+                                    } else {
+                                        pal.btnBg
+                                    })
+                                .clickable(
+                                    enabled = busy == null && !pickerOpen &&
+                                        hasOutputFile
+                                ) { repackExport(fmtOption) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = work.outputFormat == fmtOption,
+                                onClick = { repackExport(fmtOption) },
+                                enabled = busy == null && !pickerOpen &&
+                                    hasOutputFile)
+                            Column(Modifier.weight(1f)) {
+                                Text(saveFormatLabel(fmtOption),
+                                    fontWeight = FontWeight.Bold,
+                                    color = pal.text)
+                                Text(
+                                    saveFormatDesc(fmtOption) + " · " +
+                                        exportFileName(fmtOption, artBaseForName),
+                                    color = pal.muted, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                    // 写到哪里：默认另外导出，直接注入必须显式选+二次确认
+                    Text("写到哪里", fontWeight = FontWeight.Bold,
+                        color = pal.text)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (!destinationInject) pal.selBg else pal.btnBg)
+                            .clickable(enabled = busy == null) {
+                                destinationInject = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = !destinationInject,
+                            onClick = { destinationInject = false },
+                            enabled = busy == null)
+                        Column(Modifier.weight(1f)) {
+                            Text("另外导出（默认）",
+                                fontWeight = FontWeight.Bold, color = pal.text)
+                            Text("原存档不动，另存副本到所选位置",
+                                color = pal.muted, fontSize = 13.sp)
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (destinationInject) pal.selBg else pal.btnBg)
+                            .clickable(enabled = busy == null) {
+                                destinationInject = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = destinationInject,
+                            onClick = { destinationInject = true },
+                            enabled = busy == null)
+                        Column(Modifier.weight(1f)) {
+                            Text("直接注入原存档",
+                                fontWeight = FontWeight.Bold, color = pal.text)
+                            Text("写回原存档位置，注入前自动备份 .bak，需二次确认",
+                                color = pal.muted, fontSize = 13.sp)
+                        }
+                    }
+                    if (work.injected) {
+                        Text("✓ 已直接注入原存档",
+                            color = pal.accentText, fontWeight = FontWeight.Bold)
+                    }
+                    work.backupPath?.takeIf { File(it).isFile }?.let { bakPath ->
+                        Text("备份：$bakPath（保留最近一份 .bak）",
+                            color = pal.muted, fontSize = 13.sp)
+                        OutlinedButton(
+                            onClick = { requestRestore() },
+                            enabled = busy == null && !pickerOpen,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(percent = 50),
+                            border = BorderStroke(1.dp, pal.border),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = pal.text,
+                                disabledContentColor = pal.muted)
+                        ) { Text("恢复备份（.bak）", fontSize = 15.sp) }
+                    }
                     Column(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(24.dp))
@@ -2826,7 +3606,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             color = pal.warnText, fontSize = 14.sp)
                     }
                     Button(
-                        onClick = { doSave() },
+                        onClick = {
+                            if (destinationInject) requestInject() else doSave()
+                        },
                         enabled = busy == null && !pickerOpen &&
                             hasOutputFile,
                         modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -2836,8 +3618,15 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             contentColor = Color.White,
                             disabledContainerColor = pal.btnBg,
                             disabledContentColor = pal.muted)
-                    ) { Text("保存副本", fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold) }
+                    ) {
+                        Text(
+                            if (destinationInject) {
+                                "直接注入原存档…"
+                            } else {
+                                "保存副本"
+                            },
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
                     OutlinedButton(
                         onClick = { doShare() },
                         enabled = busy == null && hasOutputFile,
@@ -2848,7 +3637,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             contentColor = pal.text,
                             disabledContentColor = pal.muted)
                     ) { Text("分享副本", fontSize = 15.sp) }
-                    Text("保存时别覆盖原存档，默认名已带「_地图画」",
+                    Text(
+                        "另外导出默认名：" +
+                            (work.outputFile?.name ?: "—") +
+                            "；直接注入会先备份原文件为 .bak，失败自动恢复",
                         color = pal.muted, fontSize = 13.sp)
                 }
             },
@@ -2896,6 +3688,136 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             },
             dismissButton = {
                 TextButton(onClick = { confirmKind = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // ---------- 直接注入二次确认 ----------
+    if (showInjectConfirm) {
+        val targetLabel = work.savePath ?: work.saveName
+        val backupLabel = if (work.saveUri != null) {
+            "应用文件区 backups/${sanitizeArtBase(work.saveName)}.bak" +
+                "（系统选择器单文件授权建不了同目录备份）"
+        } else {
+            "${work.saveName}.bak（与原存档同目录）"
+        }
+        AlertDialog(
+            onDismissRequest = { showInjectConfirm = false },
+            title = { Text("直接注入原存档？") },
+            text = {
+                Text(
+                    "将把地图画写回原存档「$targetLabel」" +
+                        "（${saveFormatLabel(work.outputFormat)}），原文件会被替换。\n\n" +
+                        "注入前自动备份到 $backupLabel；先写临时文件全量校验" +
+                        "（zip/db/level.dat）再原子替换，失败自动恢复备份。" +
+                        if (work.outputFormat != work.sourceFormat) {
+                            "\n\n注意：所选格式与导入格式（" +
+                                saveFormatLabel(work.sourceFormat) +
+                                "）不同，注入后原文件内容格式会随之改变" +
+                                "（文件名不变）。"
+                        } else {
+                            ""
+                        })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showInjectConfirm = false
+                    doInject()
+                }) { Text("直接注入") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInjectConfirm = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    // ---------- 恢复备份二次确认 ----------
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            title = { Text("恢复备份？") },
+            text = {
+                Text(
+                    "将用备份 ${work.backupPath ?: ""} 覆盖原存档" +
+                        "「${work.saveName}」，注入的地图画会随之消失。" +
+                        "备份 .bak 本身保留，可再次恢复。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showRestoreConfirm = false
+                    doRestore()
+                }) { Text("恢复备份") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    // ---------- 存档来源选择（本应用对话框 / 系统选择器） ----------
+    if (showSaveSource) {
+        AlertDialog(
+            onDismissRequest = { showSaveSource = false },
+            title = { Text("打开存档") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val options = if (savePickerPref == 2) {
+                        listOf(2, 1)
+                    } else {
+                        listOf(1, 2)
+                    }
+                    options.forEach { pref ->
+                        val isSystem = pref == 2
+                        Button(
+                            onClick = {
+                                showSaveSource = false
+                                if (isSystem) openSaveSystem()
+                                else openSaveInApp()
+                            },
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RoundedCornerShape(percent = 50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (savePickerPref == pref) {
+                                    pal.accent
+                                } else {
+                                    pal.btnBg
+                                },
+                                contentColor = if (savePickerPref == pref) {
+                                    Color.White
+                                } else {
+                                    pal.text
+                                })
+                        ) {
+                            Text(
+                                (if (isSystem) {
+                                    "系统文件选择器"
+                                } else {
+                                    "本应用文件对话框"
+                                }) + if (savePickerPref == pref) {
+                                    " · 上次用的"
+                                } else {
+                                    ""
+                                },
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        "网易加密 zip / 解密 zip / .mcworld 都能选，按 db 魔数" +
+                            "自动识别；系统选择器免所有文件访问，直接注入靠" +
+                            "选文件时拿到的写回授权。",
+                        color = pal.muted, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showSaveSource = false }) {
+                    Text("取消")
+                }
             }
         )
     }

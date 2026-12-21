@@ -2142,6 +2142,374 @@ def synthetic_tests(work_root):
           % (man.next_file, man.last_sequence))
 
 
+# ================= 网易加解密往返（镜像 SaveCrypto.swift） =================
+# 核心移植自存档解密 DecryptEngine：db 文件 4 字节魔数 0x801D3001 +
+# 8 字节密钥循环 XOR，默认密钥 "88329851"，自定义密钥用 CURRENT
+# 已知明文 "MANIFEST" 反推。*.log/LOCK 加密时不加魔数（LOCK 只判魔数）。
+
+CRYPTO_MAGIC = bytes([0x80, 0x1D, 0x30, 0x01])
+CRYPTO_OLD_MAGIC = bytes([0x90, 0x1D, 0x30, 0x01])
+CRYPTO_DEFAULT_KEY = b"88329851"
+
+
+def crypto_xor(data, key):
+    return bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
+
+
+def crypto_is_manifest_name(name):
+    lower = name.lower()
+    if not lower.startswith("manifest-"):
+        return False
+    digits = lower[len("manifest-"):]
+    return bool(digits) and digits.isdigit()
+
+
+def crypto_is_magic_checked(name):
+    lower = name.lower()
+    return (lower in ("current", "lock")
+            or crypto_is_manifest_name(name)
+            or (lower.endswith(".ldb") and len(lower) > 4)
+            or (lower.endswith(".sst") and len(lower) > 4))
+
+
+def crypto_should_encrypt(name):
+    lower = name.lower()
+    return (lower == "current"
+            or crypto_is_manifest_name(name)
+            or (lower.endswith(".ldb") and len(lower) > 4)
+            or (lower.endswith(".sst") and len(lower) > 4))
+
+
+def crypto_validated_manifest_name(data):
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    body = text
+    if body.endswith("\r\n"):
+        body = body[:-2]
+    elif body.endswith("\n"):
+        body = body[:-1]
+    if crypto_is_manifest_name(body) and body.startswith("MANIFEST-"):
+        return body
+    return None
+
+
+def crypto_resolve_key(current_data):
+    if not current_data or not current_data.startswith(CRYPTO_MAGIC):
+        raise EngineException("无法识别这个存档的加密密钥")
+    payload = current_data[len(CRYPTO_MAGIC):]
+    if crypto_xor(payload, CRYPTO_DEFAULT_KEY).startswith(b"MANIFEST-"):
+        return CRYPTO_DEFAULT_KEY
+    if len(payload) < 9:
+        raise EngineException("无法识别这个存档的加密密钥")
+    derived = bytes(p ^ k for p, k in zip(payload[:8], b"MANIFEST"))
+    if not crypto_xor(payload, derived).startswith(b"MANIFEST-"):
+        raise EngineException("无法识别这个存档的加密密钥")
+    return derived
+
+
+def crypto_inspect(files, level_dat_size):
+    """files: {db 直接子文件名: bytes}。镜像 SaveCrypto.inspect。"""
+    encrypted_names = []
+    current_data = None
+    for name, data in files.items():
+        if not crypto_is_magic_checked(name):
+            continue
+        if name.lower() == "current" and len(data) > 64 * 1024:
+            raise EngineException("db/CURRENT 文件异常过大")
+        if data.startswith(CRYPTO_OLD_MAGIC):
+            raise EngineException("检测到旧版加密（AES）")
+        if data.startswith(CRYPTO_MAGIC):
+            encrypted_names.append(name)
+            if name.lower() == "current":
+                current_data = data
+    if not encrypted_names:
+        return False, None, []
+    if level_dat_size <= 0:
+        raise EngineException("没有找到完整的 level.dat")
+    if all(len(files[n]) <= len(CRYPTO_MAGIC) for n in encrypted_names):
+        return True, CRYPTO_DEFAULT_KEY, encrypted_names
+    key = crypto_resolve_key(current_data)
+    plain_current = crypto_xor(current_data[len(CRYPTO_MAGIC):], key)
+    manifest_name = crypto_validated_manifest_name(plain_current)
+    if manifest_name is None:
+        raise EngineException("db/CURRENT 指向的 MANIFEST 不合法")
+    manifest = next((files[n] for n in files
+                     if n.lower() == manifest_name.lower()), None)
+    manifest_size = 0
+    if manifest is not None:
+        manifest_size = len(manifest) - (
+            len(CRYPTO_MAGIC)
+            if any(n.lower() == manifest_name.lower()
+                   for n in encrypted_names) else 0)
+    if manifest is None or manifest_size <= 0:
+        raise EngineException("db/CURRENT 指向的 MANIFEST 不存在")
+    return True, key, encrypted_names
+
+
+def crypto_encrypt_files(files, key):
+    return {name: (CRYPTO_MAGIC + crypto_xor(data, key)
+                   if crypto_should_encrypt(name) else data)
+            for name, data in files.items()}
+
+
+def crypto_decrypt_files(files, key, encrypted_names):
+    out = {}
+    for name, data in files.items():
+        if name in encrypted_names:
+            assert data.startswith(CRYPTO_MAGIC)
+            out[name] = crypto_xor(data[len(CRYPTO_MAGIC):], key)
+        else:
+            out[name] = data
+    return out
+
+
+def crypto_tests(work_root):
+    print("[6] 网易加解密往返：默认/自定义密钥、旧魔数、混合、空正文、"
+          "三格式 zip、注入备份/回滚/恢复")
+    import io
+    import zipfile
+
+    plain = {
+        "CURRENT": b"MANIFEST-000001\n",
+        "MANIFEST-000001": bytes(range(256)) * 3,
+        "000003.ldb": bytes((i * 37 + 11) % 256 for i in range(5000)),
+        "000004.sst": b"sst-payload" * 40,
+        # .log 明文且前 4 字节恰好撞魔数：不能被判加密/XOR 损坏
+        "000005.log": CRYPTO_MAGIC + b"log-plain-payload",
+        "LOCK": b"",
+    }
+    level_size = 128
+
+    # 明文识别
+    enc, key, names = crypto_inspect(plain, level_size)
+    check(not enc and key is None and names == [],
+          "明文 db 识别为未加密（.log 撞魔数不误判）")
+
+    # 默认密钥往返
+    encrypted = crypto_encrypt_files(plain, CRYPTO_DEFAULT_KEY)
+    check(encrypted["CURRENT"].startswith(CRYPTO_MAGIC),
+          "加密后 CURRENT 带魔数头 0x801D3001")
+    check(encrypted["000005.log"] == plain["000005.log"]
+          and encrypted["LOCK"] == plain["LOCK"],
+          "加密不碰 .log / LOCK（与存档解密口径一致）")
+    enc, key, names = crypto_inspect(encrypted, level_size)
+    check(enc and key == CRYPTO_DEFAULT_KEY,
+          "默认密钥存档识别加密且密钥=88329851")
+    check(crypto_decrypt_files(encrypted, key, names) == plain,
+          "默认密钥解密往返逐字节还原")
+
+    # 自定义密钥往返（CURRENT 明文反推）
+    custom_key = b"Kotiya!!"
+    encrypted_custom = crypto_encrypt_files(plain, custom_key)
+    enc, key, names = crypto_inspect(encrypted_custom, level_size)
+    check(enc and key == custom_key,
+          "自定义密钥由 CURRENT 已知明文反推出（实际 %r）" % (key,))
+    check(crypto_decrypt_files(encrypted_custom, key, names) == plain,
+          "自定义密钥解密往返逐字节还原")
+    # 回加密用同一把自定义密钥，往返闭合
+    re_encrypted = crypto_encrypt_files(
+        crypto_decrypt_files(encrypted_custom, key, names), key)
+    check(re_encrypted == encrypted_custom,
+          "自定义密钥回加密与原加密包逐字节一致")
+
+    # 长 MANIFEST 号（payload 超 8 字节循环校验）
+    plain_long = dict(plain)
+    plain_long["CURRENT"] = b"MANIFEST-000123\n"
+    plain_long["MANIFEST-000123"] = plain_long.pop("MANIFEST-000001")
+    enc_long = crypto_encrypt_files(plain_long, custom_key)
+    enc, key, names = crypto_inspect(enc_long, level_size)
+    check(key == custom_key
+          and crypto_decrypt_files(enc_long, key, names) == plain_long,
+          "长 MANIFEST 号自定义密钥反推+往返")
+
+    # 旧版 AES 魔数明确报错
+    old = dict(encrypted)
+    old["000003.ldb"] = CRYPTO_OLD_MAGIC + old["000003.ldb"][4:]
+    try:
+        crypto_inspect(old, level_size)
+        check(False, "旧版加密应报错")
+    except EngineException as e:
+        check("旧版加密" in str(e), "旧版 AES 魔数明确报错")
+
+    # 混合状态：CURRENT 明文、ldb 加密 -> 密钥识别不了，不盲用默认密钥
+    mixed = dict(plain)
+    mixed["000003.ldb"] = encrypted["000003.ldb"]
+    try:
+        crypto_inspect(mixed, level_size)
+        check(False, "混合状态应报错")
+    except EngineException as e:
+        check("密钥" in str(e), "混合状态（CURRENT 明文）报未知密钥")
+
+    # CURRENT 正文不是 MANIFEST：默认/反推都解不出 -> 未知密钥
+    garbage = dict(encrypted)
+    garbage["CURRENT"] = CRYPTO_MAGIC + crypto_xor(
+        b"GARBAGE!!\n", CRYPTO_DEFAULT_KEY)
+    try:
+        crypto_inspect(garbage, level_size)
+        check(False, "坏 CURRENT 应报错")
+    except EngineException as e:
+        check("密钥" in str(e), "坏 CURRENT 报未知密钥不产出垃圾")
+
+    # CURRENT 指向不存在的 MANIFEST -> 明确报错
+    missing = crypto_encrypt_files(
+        {**plain, "CURRENT": b"MANIFEST-000099\n"}, CRYPTO_DEFAULT_KEY)
+    try:
+        crypto_inspect(missing, level_size)
+        check(False, "MANIFEST 缺失应报错")
+    except EngineException as e:
+        check("MANIFEST" in str(e), "CURRENT 指向缺失 MANIFEST 明确报错")
+
+    # 全空正文（只有魔数头）：默认密钥往返闭合
+    empty_enc = {name: CRYPTO_MAGIC for name in
+                 ("CURRENT", "MANIFEST-000001", "000003.ldb")}
+    enc, key, names = crypto_inspect(empty_enc, level_size)
+    check(enc and key == CRYPTO_DEFAULT_KEY
+          and crypto_decrypt_files(empty_enc, key, names)
+          == {name: b"" for name in empty_enc},
+          "全空正文加密文件默认密钥往返闭合")
+
+    # 三格式 zip 往返：加密 zip / 解密 zip / .mcworld 内容口径
+    def pack_world(db_files):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("level.dat", b"L" * level_size)
+            zf.writestr("levelname.txt", "海报1")
+            for name, data in db_files.items():
+                zf.writestr("db/" + name, data)
+        return buf.getvalue()
+
+    def unpack_db(blob):
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            return {n[3:]: zf.read(n) for n in zf.namelist()
+                    if n.startswith("db/")}
+
+    for label, db_files, expect_enc in (
+            ("网易加密 zip", encrypted_custom, True),
+            ("解密 zip", plain, False),
+            (".mcworld", plain, False)):
+        blob = pack_world(db_files)
+        got = unpack_db(blob)
+        enc, key, names = crypto_inspect(got, level_size)
+        check(enc == expect_enc, "%s 按 db 魔数识别 encrypted=%s"
+              % (label, expect_enc))
+        if expect_enc:
+            check(crypto_decrypt_files(got, key, names) == plain,
+                  "%s 解密后与明文一致" % label)
+        else:
+            check(got == plain, "%s 明文直读一致" % label)
+
+    # 直接注入镜像：备份 .bak -> 临时校验 -> 原子替换；校验失败回滚；
+    # 恢复备份写回。镜像 SaveCrypto.inject/restoreBackup 顺序。
+    inject_dir = os.path.join(work_root, "inject")
+    os.makedirs(inject_dir)
+    target = os.path.join(inject_dir, "海报1.zip")
+    original_blob = pack_world(encrypted_custom)
+    Path(target).write_bytes(original_blob)
+
+    def verify_blob(blob, expect_encrypted):
+        got = unpack_db(blob)
+        enc, _k, _n = crypto_inspect(got, level_size)
+        if enc != expect_encrypted:
+            raise EngineException("打包结果格式与预期不一致")
+        return enc
+
+    def inject(produced_blob, expect_encrypted):
+        backup = target + ".bak"
+        # 1) 临时校验，失败不碰原文件、也不覆盖旧 .bak
+        tmp_inj = os.path.join(inject_dir, ".注入中-test")
+        Path(tmp_inj).write_bytes(produced_blob)
+        try:
+            verify_blob(Path(tmp_inj).read_bytes(), expect_encrypted)
+        except Exception:
+            os.remove(tmp_inj)
+            raise
+        # 2) 备份（只留最近一份）
+        tmp_bak = os.path.join(inject_dir, ".备份中-test")
+        Path(tmp_bak).write_bytes(Path(target).read_bytes())
+        os.replace(tmp_bak, backup)
+        # 3) 原子替换
+        os.replace(tmp_inj, target)
+        return backup
+
+    new_blob = pack_world(crypto_encrypt_files(
+        {**plain, "000003.ldb": b"new-map-art" * 100}, custom_key))
+    backup = inject(new_blob, True)
+    check(Path(target).read_bytes() == new_blob,
+          "注入后原文件为新包")
+    check(Path(backup).read_bytes() == original_blob,
+          "注入前 .bak 备份为原文件（海报1.zip.bak）")
+
+    # 校验失败（坏包/格式不符）回滚：原文件保持注入后状态不被坏包覆盖
+    before = Path(target).read_bytes()
+    for bad_blob, expect_enc, label in (
+            (b"not a zip at all", True, "坏包"),
+            (pack_world(plain), True, "明文包冒充加密格式")):
+        try:
+            inject(bad_blob, expect_enc)
+            check(False, label + "注入应被校验拦下")
+        except Exception:
+            check(Path(target).read_bytes() == before,
+                  label + "校验失败不碰原文件（回滚）")
+
+    # 恢复备份：.bak 写回，.bak 保留
+    tmp_restore = os.path.join(inject_dir, ".恢复中-test")
+    Path(tmp_restore).write_bytes(Path(backup).read_bytes())
+    verify_blob(Path(tmp_restore).read_bytes(), True)
+    os.replace(tmp_restore, target)
+    check(Path(target).read_bytes() == original_blob
+          and os.path.isfile(backup),
+          "恢复备份写回原文件且 .bak 保留")
+
+    # 静态核对 Swift 侧：GPL 头、魔数/密钥、注入入口、默认另外导出、
+    # 闪退回退项不加回、版本 0.2.5 (16)
+    here = Path(__file__).resolve().parent
+    crypto_swift = (here.parent / "App" / "SaveCrypto.swift").read_text(
+        encoding="utf-8")
+    content_swift = (here.parent / "App" / "ContentView.swift").read_text(
+        encoding="utf-8")
+    zip_swift = (here.parent / "App" / "ZipArchive.swift").read_text(
+        encoding="utf-8")
+    project_yml = (here.parent / "project.yml").read_text(encoding="utf-8")
+    for needle, label in (
+            ("GPL-3.0", "SaveCrypto 文件头 GPL-3.0 声明"),
+            ("kotiyaNH/save-decrypt", "SaveCrypto 注明移植自存档解密"),
+            ("0x80, 0x1D, 0x30, 0x01", "魔数 0x801D3001"),
+            ('"88329851"', "默认密钥 88329851"),
+            ("MANIFEST", "CURRENT 已知明文反推"),
+            ("func inject(", "直接注入入口"),
+            ("func restoreBackup(", "恢复备份入口"),
+            ('+ ".bak"', ".bak 备份命名"),
+            ("replaceItemAt", "原子替换"),
+            ("verifyArchive", "注入前临时校验"),
+            ("isInAppFiles", "仅应用文件区可注入判定"),
+            ("-地图画-加密.zip", "加密导出命名"),
+            ("-地图画.mcworld", ".mcworld 导出命名")):
+        check(needle in crypto_swift, "静态: " + label)
+    for needle, label in (
+            ("writeMode: SaveWriteMode = .exportCopy", "默认另外导出"),
+            ("exportFormat = format", "导出默认跟随导入格式"),
+            ("canInject", "外部文件注入置灰判定"),
+            ("confirmExportAction", "注入二次确认"),
+            ("prepareOutput", "改格式重新打包"),
+            ("decryptInPlace", "导入自动解密"),
+            ("网易加密存档", "导入格式文案")):
+        check(needle in content_swift, "静态: " + label)
+    check("fileOverride" in zip_swift, "静态: 打包加密顶替钩子")
+    check("存档解密导出" not in zip_swift
+          and "解密后的存档" not in zip_swift,
+          "静态: 旧错误文案已更新（不再要求先解密）")
+    for banned in ("keyboardShortcut", "ViewThatFits",
+                   "Picker(selection", ".pickerStyle(.segmented)"):
+        check(banned not in content_swift
+              and banned not in crypto_swift,
+              "静态: 闪退回退项未加回 %s" % banned)
+    check('MARKETING_VERSION: "0.2.5"' in project_yml
+          and 'CURRENT_PROJECT_VERSION: "16"' in project_yml,
+          "静态: 版本 v0.2.5 build 16")
+
+
 # ================= 主流程 =================
 
 def main():
@@ -2288,6 +2656,7 @@ def main():
           "石英 dbDeltaBytes 与实测一致")
 
     synthetic_tests(work_root)
+    crypto_tests(work_root)
 
     info_after = scan_db(db)
     print("导入后 scanDb: templates=%d mapCount=%d recordCount=%d"

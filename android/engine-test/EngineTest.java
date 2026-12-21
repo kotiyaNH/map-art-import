@@ -1,4 +1,5 @@
 import ci.kz.kotiya.mapart.engine.MapArtEngine;
+import ci.kz.kotiya.mapart.engine.SaveCryptoEngine;
 
 import java.awt.Color;
 import java.awt.Font;
@@ -6,6 +7,7 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -22,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.Inflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
  * 引擎本地实测：把 prototype-db/db 复制到 /tmp 临时目录（不动本体），
@@ -171,6 +175,9 @@ public class EngineTest {
 
         // ---------- 5) 合成小库：去重/复用/取消/MANIFEST padding+分片/.log seq ----------
         syntheticTests(workRoot);
+
+        // ---------- 5b) 网易加密往返 ----------
+        cryptoTests(workRoot);
 
         // ---------- 收尾 ----------
         MapArtEngine.DbInfo infoAfter = MapArtEngine.scanDb(db, null);
@@ -920,6 +927,193 @@ public class EngineTest {
             t[i + 3] = (byte) 128;
         }
         return t;
+    }
+
+    // ---------- 网易加密往返（SaveCryptoEngine） ----------
+
+    static void writeCryptoFile(File file, byte[] data) throws IOException {
+        file.getParentFile().mkdirs();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(data);
+        }
+    }
+
+    static Map<String, byte[]> snapshotDb(File db) throws IOException {
+        Map<String, byte[]> snap = new HashMap<>();
+        File[] files = db.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile()) snap.put(f.getName(), Files.readAllBytes(f.toPath()));
+            }
+        }
+        return snap;
+    }
+
+    static boolean snapshotEquals(Map<String, byte[]> a, Map<String, byte[]> b) {
+        if (!a.keySet().equals(b.keySet())) return false;
+        for (String k : a.keySet()) {
+            if (!Arrays.equals(a.get(k), b.get(k))) return false;
+        }
+        return true;
+    }
+
+    static File makePlainWorld(File dir) throws IOException {
+        File db = new File(dir, "db");
+        writeCryptoFile(new File(db, "CURRENT"),
+                "MANIFEST-000001\n".getBytes(StandardCharsets.US_ASCII));
+        byte[] manifest = new byte[513];
+        byte[] table = new byte[4099];
+        for (int i = 0; i < manifest.length; i++) manifest[i] = (byte) (i * 31 + 7);
+        for (int i = 0; i < table.length; i++) table[i] = (byte) (i * 17 + 3);
+        writeCryptoFile(new File(db, "MANIFEST-000001"), manifest);
+        writeCryptoFile(new File(db, "000005.ldb"), table);
+        writeCryptoFile(new File(db, "000003.log"),
+                "plain-log".getBytes(StandardCharsets.US_ASCII));
+        writeCryptoFile(new File(db, "LOCK"), new byte[0]);
+        writeCryptoFile(new File(dir, "level.dat"),
+                new byte[]{8, 0, 0, 0, 1, 2, 3, 4});
+        writeCryptoFile(new File(dir, "levelname.txt"),
+                "海报1".getBytes(StandardCharsets.UTF_8));
+        return db;
+    }
+
+    static void zipDirCrypto(File root, File out) throws IOException {
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(out))) {
+            File[] top = root.listFiles();
+            if (top == null) return;
+            for (File f : top) {
+                if (f.isDirectory()) {
+                    File[] children = f.listFiles();
+                    if (children == null) continue;
+                    for (File c : children) {
+                        zos.putNextEntry(new ZipEntry(f.getName() + "/" + c.getName()));
+                        zos.write(Files.readAllBytes(c.toPath()));
+                        zos.closeEntry();
+                    }
+                } else {
+                    zos.putNextEntry(new ZipEntry(f.getName()));
+                    zos.write(Files.readAllBytes(f.toPath()));
+                    zos.closeEntry();
+                }
+            }
+        }
+    }
+
+    static void cryptoTests(File workRoot) throws Exception {
+        System.out.println("[5b] 网易加密往返（默认/自定义密钥/旧魔数/zip 校验）");
+        File world = new File(workRoot, "crypto-world");
+        File db = makePlainWorld(world);
+        Map<String, byte[]> plainSnap = snapshotDb(db);
+
+        SaveCryptoEngine.Detection plainDet = SaveCryptoEngine.detectDb(db);
+        check(!plainDet.encrypted && plainDet.encryptedCount == 0,
+                "明文 db 识别为解密存档");
+
+        // 默认密钥：加密 -> 魔数识别+密钥 -> 解密 -> 逐字节还原
+        SaveCryptoEngine.encryptDbInPlace(
+                db, SaveCryptoEngine.parseKey(null), null);
+        byte[] currentEnc = Files.readAllBytes(new File(db, "CURRENT").toPath());
+        check(currentEnc.length == plainSnap.get("CURRENT").length + 4
+                        && (currentEnc[0] & 0xFF) == 0x80 && currentEnc[1] == 0x1D
+                        && currentEnc[2] == 0x30 && currentEnc[3] == 0x01,
+                "加密 CURRENT 带 0x801D3001 魔数头");
+        check(Arrays.equals(Files.readAllBytes(new File(db, "000003.log").toPath()),
+                        plainSnap.get("000003.log")),
+                ".log 不加密（与样本一致）");
+        check(Arrays.equals(Files.readAllBytes(new File(db, "LOCK").toPath()),
+                        plainSnap.get("LOCK")),
+                "LOCK 不加密（与样本一致）");
+        SaveCryptoEngine.Detection encDet = SaveCryptoEngine.detectDb(db);
+        check(encDet.encrypted && encDet.encryptedCount == 3,
+                "加密 db 识别为网易加密（CURRENT/MANIFEST/.ldb 共 3 个）");
+        check("88329851".equals(encDet.keyText), "默认密钥识别正确");
+        File encZip = new File(workRoot, "crypto-encrypted.zip");
+        zipDirCrypto(world, encZip);
+        SaveCryptoEngine.validateWorldZip(encZip, true, true);
+        check(true, "加密 zip 全量校验通过");
+        boolean mismatchThrew = false;
+        try {
+            SaveCryptoEngine.validateWorldZip(encZip, false, false);
+        } catch (SaveCryptoEngine.EngineException e) {
+            mismatchThrew = e.getMessage().contains("不一致");
+        }
+        check(mismatchThrew, "加密 zip 按明文校验报错（格式不一致）");
+        SaveCryptoEngine.decryptDbInPlace(db, encDet, null);
+        check(snapshotEquals(snapshotDb(db), plainSnap),
+                "默认密钥解密后 db 逐字节还原");
+
+        // 自定义可打印密钥：CURRENT 明文反推
+        SaveCryptoEngine.encryptDbInPlace(
+                db, SaveCryptoEngine.parseKey("Ab3!xY9z"), null);
+        SaveCryptoEngine.Detection customDet = SaveCryptoEngine.detectDb(db);
+        check(customDet.encrypted && "Ab3!xY9z".equals(customDet.keyText),
+                "自定义密钥由 CURRENT 明文反推正确");
+        SaveCryptoEngine.decryptDbInPlace(db, customDet, null);
+        check(snapshotEquals(snapshotDb(db), plainSnap),
+                "自定义密钥解密后 db 逐字节还原");
+
+        // 自定义不可打印密钥：keyText 为 16 位十六进制且可解析回原密钥
+        byte[] rawKey = new byte[]{0x00, 0x7F, (byte) 0x80, (byte) 0xFF,
+                0x01, 0x02, 0x03, 0x04};
+        SaveCryptoEngine.encryptDbInPlace(db, rawKey, null);
+        SaveCryptoEngine.Detection hexDet = SaveCryptoEngine.detectDb(db);
+        check(hexDet.encrypted && hexDet.keyText.length() == 16
+                        && Arrays.equals(
+                                SaveCryptoEngine.parseKey(hexDet.keyText), rawKey),
+                "不可打印密钥以十六进制报告且可解析");
+        SaveCryptoEngine.decryptDbInPlace(db, hexDet, null);
+        check(snapshotEquals(snapshotDb(db), plainSnap),
+                "十六进制密钥解密后 db 逐字节还原");
+
+        // 明文 zip 校验 + 缺 level.dat 报错
+        File plainZip = new File(workRoot, "crypto-plain.mcworld");
+        zipDirCrypto(world, plainZip);
+        SaveCryptoEngine.validateWorldZip(plainZip, false, true);
+        check(true, "明文 .mcworld 全量校验通过");
+        File noLevel = new File(workRoot, "crypto-no-level.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(
+                new FileOutputStream(noLevel))) {
+            zos.putNextEntry(new ZipEntry("db/CURRENT"));
+            zos.write("MANIFEST-000001\n".getBytes(StandardCharsets.US_ASCII));
+            zos.closeEntry();
+        }
+        boolean noLevelThrew = false;
+        try {
+            SaveCryptoEngine.validateWorldZip(noLevel, null, false);
+        } catch (SaveCryptoEngine.EngineException e) {
+            noLevelThrew = e.getMessage().contains("level.dat");
+        }
+        check(noLevelThrew, "缺 level.dat 的 zip 校验报错");
+
+        // 旧版魔数：报旧版加密，不冒充损坏
+        File oldWorld = new File(workRoot, "crypto-old-world");
+        File oldDb = makePlainWorld(oldWorld);
+        byte[] oldCurrent = new byte[4 + 16];
+        System.arraycopy(SaveCryptoEngine.OLD_MAGIC, 0, oldCurrent, 0, 4);
+        writeCryptoFile(new File(oldDb, "CURRENT"), oldCurrent);
+        boolean oldThrew = false;
+        try {
+            SaveCryptoEngine.detectDb(oldDb);
+        } catch (SaveCryptoEngine.EngineException e) {
+            oldThrew = e.getMessage().contains("旧版网易加密");
+        }
+        check(oldThrew, "旧魔数 0x901D3001 报旧版加密");
+
+        // 重复加密被拒
+        SaveCryptoEngine.encryptDbInPlace(
+                db, SaveCryptoEngine.parseKey(null), null);
+        boolean reEncryptThrew = false;
+        try {
+            SaveCryptoEngine.encryptDbInPlace(
+                    db, SaveCryptoEngine.parseKey(null), null);
+        } catch (SaveCryptoEngine.EngineException e) {
+            reEncryptThrew = e.getMessage().contains("已经是加密");
+        }
+        check(reEncryptThrew, "重复加密被拒");
+        SaveCryptoEngine.decryptDbInPlace(
+                db, SaveCryptoEngine.detectDb(db), null);
+        check(snapshotEquals(snapshotDb(db), plainSnap),
+                "收尾解密后 db 逐字节还原");
     }
 
     static void syntheticTests(File workRoot) throws Exception {

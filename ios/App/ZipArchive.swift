@@ -26,7 +26,7 @@ enum ZipArchive {
     private static let maxEntries = 200_000
     // 错误分类文案（与安卓一致）：说清是哪类问题、下一步怎么办，
     // 不再一律「已损坏」。
-    static let notZipMessage = "这不是 zip/.mcworld，网易原档请先用存档解密导出 .mcworld 再导入"
+    static let notZipMessage = "这不是存档包，网易加密存档、解密 zip、.mcworld 三种都能直接选，确认选的是世界存档文件"
     static let truncatedMessage = "存档文件不完整（可能拷贝截断），重新导出一份再试"
     static let corruptMessage = "存档压缩包已损坏，重新导出一份再试"
     private static let chunkSize = 256 * 1024
@@ -135,7 +135,7 @@ enum ZipArchive {
         if candidates.count > 1 {
             throw ZipError(message: "压缩包里有多个存档，请只保留一个再选")
         }
-        throw ZipError(message: "压缩包里没找到存档数据（db 文件夹和 level.dat），确认选的是解密后的存档")
+        throw ZipError(message: "压缩包里没找到存档数据（db 文件夹和 level.dat），确认选的是世界存档（网易加密 / 解密 zip / .mcworld 都可以）")
     }
 
     // MARK: - 打包
@@ -143,9 +143,13 @@ enum ZipArchive {
     /// 把目录打包成 zip，条目名带 prefix（还原原 zip 的顶层文件夹）。
     /// 先写同目录临时文件、成功才换成正式名：失败/取消不留半截 zip，
     /// 也不会毁掉上一次打包好的导出（照安卓版）。
+    /// fileOverride：导出网易加密版时把 db 明文文件顶替成加密临时文件
+    /// 进包（参数为条目相对路径与原文件，返回顶替文件或 nil 用原文件；
+    /// 顶替文件打包后由本函数删除）。工作副本始终保持明文。
     static func zipDirectory(root: URL, prefix: String, to outFile: URL,
                              progress: ProgressHandler? = nil,
-                             isCancelled: () -> Bool = { false }) throws {
+                             isCancelled: () -> Bool = { false },
+                             fileOverride: ((String, URL) throws -> URL?)? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: outFile.deletingLastPathComponent(),
                                withIntermediateDirectories: true)
@@ -153,7 +157,8 @@ enum ZipArchive {
             .appendingPathComponent(".打包中-\(UUID().uuidString).zip")
         defer { try? fm.removeItem(at: tmpFile) }
         try writeZip(root: root, prefix: prefix, to: tmpFile,
-                     progress: progress, isCancelled: isCancelled)
+                     progress: progress, isCancelled: isCancelled,
+                     fileOverride: fileOverride)
         try? fm.removeItem(at: outFile)
         try fm.moveItem(at: tmpFile, to: outFile)
     }
@@ -194,7 +199,8 @@ enum ZipArchive {
 
     private static func writeZip(root: URL, prefix: String, to outFile: URL,
                                  progress: ProgressHandler?,
-                                 isCancelled: () -> Bool) throws {
+                                 isCancelled: () -> Bool,
+                                 fileOverride: ((String, URL) throws -> URL?)? = nil) throws {
         let fm = FileManager.default
         fm.createFile(atPath: outFile.path, contents: nil)
         let out = try FileHandle(forWritingTo: outFile)
@@ -254,7 +260,15 @@ enum ZipArchive {
         for (index, file) in files.enumerated() {
             if isCancelled() { throw ZipError(message: "已取消") }
             progress?("正在打包新存档…", Int64(index), Int64(files.count))
-            let attrs = try fm.attributesOfItem(atPath: file.url.path)
+            // 顶替文件（加密 db 临时副本）：大小/压缩/数据都按顶替文件算，
+            // 条目名仍是原相对路径；顶替文件本轮结束删除。
+            let overrideURL = file.isDirectory ? nil
+                : try fileOverride?(file.rel, file.url)
+            defer {
+                if let overrideURL { try? fm.removeItem(at: overrideURL) }
+            }
+            let sourceURL = overrideURL ?? file.url
+            let attrs = try fm.attributesOfItem(atPath: sourceURL.path)
             let size = file.isDirectory ? 0
                 : (attrs[.size] as? NSNumber)?.uint64Value ?? 0
             if size >= 0xFFFF_FFFF || offset >= 0xFFFF_FFFF {
@@ -275,7 +289,7 @@ enum ZipArchive {
             var crc: UInt32 = 0
             var compSize: UInt64 = 0
             if !file.isDirectory {
-                (crc, compSize) = try deflateFile(from: file.url, to: tmp,
+                (crc, compSize) = try deflateFile(from: sourceURL, to: tmp,
                                                   isCancelled: isCancelled)
             }
             let useStored = file.isDirectory || (size > 0 && compSize >= size)
@@ -298,7 +312,7 @@ enum ZipArchive {
             try out.write(contentsOf: header)
 
             if !file.isDirectory {
-                let payload = useStored ? file.url : tmp
+                let payload = useStored ? sourceURL : tmp
                 let payloadHandle = try FileHandle(forReadingFrom: payload)
                 while let chunk = try payloadHandle.read(upToCount: chunkSize), !chunk.isEmpty {
                     try out.write(contentsOf: chunk)
@@ -496,7 +510,7 @@ enum ZipArchive {
             }
 
             if flags & 0x0001 != 0 {
-                throw ZipError(message: "这不是 zip/.mcworld，网易原档请先用存档解密导出 .mcworld 再导入")
+                throw ZipError(message: "这个压缩包带密码，先去掉密码重新打包再选（网易加密存档不用去密码，可直接选）")
             }
             // 符号链接条目直接拒绝，防解压逃逸
             let unixMode = extAttrs >> 16

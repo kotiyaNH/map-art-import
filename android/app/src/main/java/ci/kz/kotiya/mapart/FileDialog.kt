@@ -296,7 +296,7 @@ internal fun WindowsFileDialog(
             "所有文件 (*.*)" to null
         )
         FileDialogMode.SAVE_COPY -> listOf(
-            "存档文件 (*.zip)" to setOf("zip", "mcworld"),
+            "存档文件 (*.zip;*.mcworld)" to setOf("zip", "mcworld"),
             "所有文件 (*.*)" to null
         )
     }
@@ -488,10 +488,14 @@ internal fun WindowsFileDialog(
                 inlineError = "这个文件夹写不进去（只读或无权限），换个位置保存"
                 return
             }
-            // 后缀规则：无扩展名补 .zip，有扩展名原样（不乱加、不改名）
+            // 后缀规则：无扩展名补默认名的扩展名（.mcworld 导出不被
+            // 补成 .zip），有扩展名原样（不乱加、不改名）
+            val defaultExt = request.defaultName
+                .substringAfterLast('.', "zip").lowercase(Locale.ROOT)
+                .takeIf { it == "zip" || it == "mcworld" } ?: "zip"
             val name = when {
-                !typed.contains('.') -> "$typed.zip"
-                typed.endsWith(".") -> typed + "zip"
+                !typed.contains('.') -> "$typed.$defaultExt"
+                typed.endsWith(".") -> typed + defaultExt
                 else -> typed
             }
             // 文件名按字节算上限（中文 3 字节/字）：超长保存时才失败太晚
@@ -548,7 +552,7 @@ internal fun WindowsFileDialog(
         }
         val ext = extOf(candidate.name)
         if (mode == FileDialogMode.OPEN_SAVE && ext !in SAVE_EXTS) {
-            inlineError = "请选择 .zip / .mcworld 存档文件"
+            inlineError = "请选择存档文件（网易加密 zip / 解密 zip / .mcworld）"
             return
         }
         if (mode == FileDialogMode.OPEN_IMAGE && ext !in IMAGE_EXTS) {

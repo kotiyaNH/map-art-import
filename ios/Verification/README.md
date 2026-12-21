@@ -4,7 +4,7 @@
 本机（Linux VM）无 Swift 工具链（`swift --version` 查无此命令），
 因此 Swift 代码本身**未编译、未运行**；验证分两层：
 
-## 1. Python 等价验证（已跑，477 项全过）
+## 1. Python 等价验证（已跑，529 项全过）
 
 ```
 python3 Verification/verify_port.py
@@ -29,6 +29,14 @@ python3 Verification/verify_port.py
   原有记录聚合哈希不变。合成小库覆盖去重/复用/取消/
   MANIFEST padding+分片/.log seq 基线/超长模板名/
   孤儿表与旧日志忽略（只扫 MANIFEST 存活表与当前日志）。
+- 网易加解密往返（镜像 `App/SaveCrypto.swift`，核心移植自存档解密
+  DecryptEngine）：默认密钥/自定义密钥（CURRENT 明文反推）/长
+  MANIFEST 号往返逐字节还原、.log 撞魔数不误判、LOCK/.log 不加密、
+  旧版 AES 魔数/混合状态/坏 CURRENT/MANIFEST 缺失明确报错、
+  全空正文往返、三格式（网易加密 zip/解密 zip/.mcworld）按 db
+  魔数识别、直接注入镜像（临时校验→.bak 备份→原子替换、校验失败
+  不碰原文件不覆盖旧备份、恢复备份）、静态核对 GPL-3.0 头/命名/
+  默认另外导出/导出跟随导入格式/闪退回退项未加回/版本 0.2.5 (16)。
 - 存档块压缩类型实测：type 4 共 5,736 块、type 0 共 2 块，
   无 snappy/zlib 封装块。type 4 = 原始 DEFLATE
   （Java `Deflater(9, nowrap=true)`），Apple Compression 的
