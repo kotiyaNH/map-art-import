@@ -36,6 +36,11 @@ import java.util.zip.DataFormatException;
  *
  * 格式依据：幻想市存档实测 + prototype_inject.py / prototype_structure.py /
  * prototype_structure_backed.py 原型（2026-12-20 跑通）。
+ *
+ * 背包预置方块移植自同作者 GPL 项目 MC 音乐工坊
+ * （mc-music-workshop-android 的 MusicExporter.kt 背包预置实现，
+ * 已真机验证）：字节级 patch 本地玩家记录、未知字段原样保留；
+ * 本引擎另加 .log 玩家记录、删除标记与快捷栏选中格同步。
  */
 public final class MapArtEngine {
 
@@ -49,6 +54,16 @@ public final class MapArtEngine {
         public String artName;
         /** null 时按默认带平滑石头背板处理。 */
         public Backing backing;
+        /** 背包预置方块：默认关，关闭时不写玩家记录、行为与旧版一致。 */
+        public boolean presetEnabled = false;
+        /** 预置方块 id（隐藏方块清单见 presetBlockLabel），默认结构方块。 */
+        public String presetBlockId = "minecraft:structure_block";
+        /** 预置格子 0..35（0..8 快捷栏、9..35 背包），越界时夹回范围。 */
+        public int presetSlot = 0;
+        /** 预置数量 1..64，越界时夹回范围。 */
+        public int presetCount = 1;
+        /** 结构方块预填结构名；null/空白表示跟随本次模板名。 */
+        public String presetStructureName;
     }
 
     public interface Progress {
@@ -64,6 +79,13 @@ public final class MapArtEngine {
         /** 未新建记录的格子数（块内去重 + 复用存档已有地图）；newMapCount + reusedMapCount == width*height。 */
         public int reusedMapCount;
         public String templateName;
+        /** 背包预置是否已写入玩家记录（关闭预置或跳过时为 false）。 */
+        public boolean presetApplied;
+        /**
+         * 背包预置结果报告文案：成功写明方块名与格子位置，跳过写明原因；
+         * 未开启预置时为 null，完成页不显示。
+         */
+        public String presetReport;
     }
 
     public static final class EngineException extends Exception {
@@ -198,6 +220,46 @@ public final class MapArtEngine {
         byte[] templateValue = buildTemplate(o.width, o.height, backing, cellMapIds, artName);
         byte[] templateKey = ("structuretemplate_" + templateName).getBytes(StandardCharsets.UTF_8);
         entries.add(new Entry(templateKey, templateValue));
+
+        // 背包预置：patch 扫描到的最新本地玩家记录，作为额外记录进同一张
+        // 新表。无玩家/最新为删除标记/解析失败都只跳过预置、导入照常，
+        // 不合成默认玩家（地图画导入的是用户真实存档，不能凭空造玩家）。
+        boolean presetApplied = false;
+        String presetReport = null;
+        if (o.presetEnabled) {
+            String blockId = o.presetBlockId == null ? "" : o.presetBlockId.trim();
+            int slot = Math.max(0, Math.min(35, o.presetSlot));
+            int count = Math.max(1, Math.min(64, o.presetCount));
+            String label = presetBlockLabel(blockId);
+            if (label == null) {
+                presetReport = "已跳过：不支持的方块类型「" + blockId + "」";
+            } else if (s.playerSeq < 0) {
+                presetReport = "已跳过：存档里没有本地玩家记录，进游戏先存一次档再导入";
+            } else if (s.playerType != 1 || s.playerValue == null) {
+                presetReport = "已跳过：本地玩家记录已被删除，进游戏先存一次档再导入";
+            } else {
+                byte[] patched = patchPlayerInventory(s.playerValue, blockId, slot, count,
+                        o.presetStructureName, templateName, o.width, o.height, backing);
+                if (patched == null) {
+                    presetReport = "已跳过：玩家数据解析失败，为避免损坏存档未预置（导入照常）";
+                } else {
+                    entries.add(new Entry(LOCAL_PLAYER_KEY.clone(), patched));
+                    presetApplied = true;
+                    presetReport = "已把" + label + " ×" + count + " 放进"
+                            + presetSlotLabel(slot) + "（格 " + slot + "）";
+                    if ("minecraft:structure_block".equals(blockId)) {
+                        String structName = presetStructureName(o.presetStructureName,
+                                templateName);
+                        int sx = backing == Backing.NONE ? 1 : 2;
+                        presetReport += "，结构名 " + structName + "，尺寸 "
+                                + sx + "×" + o.height + "×" + o.width
+                                + "（加载模式）";
+                    }
+                }
+            }
+        }
+        // 内部键排序：userKey 无符号字节序 map_ < structuretemplate_ <
+        // ~local_player（'~'=0x7E 最大），玩家记录排最后、seq 顺延最大。
         entries.sort((a, b) -> compareUnsigned(a.userKey, b.userKey));
 
         long seq0 = s.maxSeq + 1;
@@ -251,6 +313,8 @@ public final class MapArtEngine {
             r.newMapCount = needNew.size();
             r.reusedMapCount = reusedCells;
             r.templateName = templateName;
+            r.presetApplied = presetApplied;
+            r.presetReport = presetReport;
             return r;
         } catch (Exception ex) {
             if (!manifestAppended) {
@@ -322,7 +386,9 @@ public final class MapArtEngine {
         } else {
             templateEst = 200 + tiles.size() * 60L;
         }
-        return sum + templateEst + 160; // MANIFEST 追加估算
+        // 背包预置的玩家记录整条重写进新表（玩家 NBT 通常几 KB），粗估一并算上
+        long presetEst = o.presetEnabled ? 4096 : 0;
+        return sum + templateEst + presetEst + 160; // MANIFEST 追加估算
     }
 
     // ================= 校验与小工具 =================
@@ -480,6 +546,9 @@ public final class MapArtEngine {
 
     // ================= 扫描 =================
 
+    /** 本地玩家记录键（基岩版玩家不在 level.dat，在 LevelDB 里）。 */
+    private static final byte[] LOCAL_PLAYER_KEY =
+            "~local_player".getBytes(StandardCharsets.UTF_8);
     private static final byte[] MAP_PREFIX = "map_".getBytes(StandardCharsets.UTF_8);
     private static final byte[] TEMPLATE_PREFIX =
             "structuretemplate_".getBytes(StandardCharsets.UTF_8);
@@ -520,6 +589,13 @@ public final class MapArtEngine {
         final Map<Long, String> mapColorHash = new HashMap<>();
         ManifestInfo manifest;
         long maxExistingFileNum = 0;
+        // 最新本地玩家记录（背包预置用）：表 + .log 全扫、按 seq 取最新，
+        // 删除标记（type=0）同样参与比较——最新是删除标记就视为无玩家，
+        // 不能拿更旧的玩家记录冒充。只在 full 扫描（导入）时留值，
+        // scanDb 不留，免得白占一份玩家 NBT 内存。
+        long playerSeq = -1;
+        int playerType = -1;
+        byte[] playerValue = null;
 
         Scan(Progress progress, boolean full) {
             this.progress = progress;
@@ -549,6 +625,12 @@ public final class MapArtEngine {
                 progress(progress, "扫描存档", recordCount, -1);
             }
             boolean isPut = type == 1;
+            if (full && Arrays.equals(userKey, LOCAL_PLAYER_KEY)
+                    && seq >= playerSeq) {
+                playerSeq = seq;
+                playerType = type;
+                playerValue = isPut ? value : null;
+            }
             if (startsWith(userKey, TEMPLATE_PREFIX)) {
                 String name = new String(userKey, TEMPLATE_PREFIX.length,
                         userKey.length - TEMPLATE_PREFIX.length, StandardCharsets.UTF_8);
@@ -1405,6 +1487,12 @@ public final class MapArtEngine {
         for (int v : vals) writeIntLE(out, v);
     }
 
+    private static void nbtFloat(ByteArrayOutputStream out, String name, float v) {
+        out.write(5);
+        nbtName(out, name);
+        writeIntLE(out, Float.floatToIntBits(v));
+    }
+
     /** 地图记录：字段顺序/取值照存档实测，总长 65732 字节。 */
     private static byte[] buildMapRecord(byte[] quantizedTile, long mapId, int xCenter, int zCenter) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(65732);
@@ -1542,6 +1630,418 @@ public final class MapArtEngine {
         nbtListInt(root, "structure_world_origin", new int[]{0, 0, 0});
         root.write(0);
         return root.toByteArray();
+    }
+
+    // ================= 背包预置方块 =================
+    // 移植自 MC 音乐工坊 MusicExporter.kt 的背包预置实现（同作者 GPL
+    // 项目、已真机验证）：物品字段顺序/states/tag 照真实存档样本，
+    // 玩家 NBT 只记录 root 字段原始区间、未知字段逐字节原样拼接。
+    // 与工坊的差别：不合成默认玩家（无玩家就跳过）；选快捷栏格时
+    // 同步 SelectedInventorySlot；结构尺寸按地图画模板 size 填。
+
+    /** 物品 Block.version 样本值（真实存档背包物品抄录，照工坊）。 */
+    private static final int ITEM_BLOCK_VERSION = 18168865;
+
+    /** 可预置的隐藏方块清单：id -> 中文名，不在清单内返回 null。 */
+    private static String presetBlockLabel(String blockId) {
+        switch (blockId) {
+            case "minecraft:structure_block": return "结构方块";
+            case "minecraft:command_block": return "命令方块";
+            case "minecraft:chain_command_block": return "连锁命令方块";
+            case "minecraft:repeating_command_block": return "循环命令方块";
+            case "minecraft:barrier": return "屏障";
+            case "minecraft:light_block": return "光源方块";
+            case "minecraft:structure_void": return "结构空位";
+            case "minecraft:deny": return "拒绝方块";
+            case "minecraft:allow": return "允许方块";
+            case "minecraft:border_block": return "边界方块";
+            default: return null;
+        }
+    }
+
+    /** 格子位置文案：0..8 快捷栏第 1..9 格，9..35 背包第 1..27 格。 */
+    private static String presetSlotLabel(int slot) {
+        return slot < 9 ? "快捷栏第 " + (slot + 1) + " 格"
+                : "背包第 " + (slot - 8) + " 格";
+    }
+
+    /** 结构方块预填名：用户改过用改的（去空白），空白跟随本次模板名。 */
+    private static String presetStructureName(String custom, String templateName) {
+        String t = custom == null ? "" : custom.trim();
+        return t.isEmpty() ? templateName : t;
+    }
+
+    /**
+     * 写一个预置物品 compound 的字段与结束标记（不写类型和字段名，
+     * 供 list 元素直接使用）。字段顺序照真实存档样本（照工坊）：
+     * Block、Count、Damage、Name、Slot、WasPickedUp，结构方块 tag 在最后。
+     * 结构方块预填加载模式：data=2、structureName、尺寸与模板 size 一致
+     * （x=带背板 2/无背板 1、y=行数=height、z=列数=width）。
+     */
+    private static void writePresetItem(ByteArrayOutputStream out, String blockId,
+                                        int slot, int count, String structureName,
+                                        int width, int height, Backing backing) {
+        ByteArrayOutputStream states = new ByteArrayOutputStream();
+        switch (blockId) {
+            case "minecraft:structure_block":
+                nbtString(states, "structure_block_type", "load");
+                break;
+            case "minecraft:command_block":
+            case "minecraft:chain_command_block":
+            case "minecraft:repeating_command_block":
+                nbtByte(states, "conditional_bit", 0);
+                nbtInt(states, "facing_direction", 0);
+                break;
+            case "minecraft:light_block":
+                nbtInt(states, "block_light_level", 15);
+                break;
+            default:
+                break; // 屏障等其余方块 states 为空
+        }
+        ByteArrayOutputStream block = new ByteArrayOutputStream();
+        nbtString(block, "name", blockId);
+        nbtCompound(block, "states", states.toByteArray());
+        nbtShort(block, "val", 0);
+        nbtInt(block, "version", ITEM_BLOCK_VERSION);
+        nbtCompound(out, "Block", block.toByteArray());
+        nbtByte(out, "Count", count);
+        nbtShort(out, "Damage", 0);
+        nbtString(out, "Name", blockId);
+        nbtByte(out, "Slot", slot);
+        nbtByte(out, "WasPickedUp", 0);
+        if ("minecraft:structure_block".equals(blockId)) {
+            ByteArrayOutputStream tag = new ByteArrayOutputStream();
+            nbtByte(tag, "animationMode", 0);
+            nbtFloat(tag, "animationSeconds", 0f);
+            nbtInt(tag, "data", 2); // 2 = 加载模式
+            nbtString(tag, "dataField", "");
+            nbtByte(tag, "ignoreEntities", 0);
+            nbtFloat(tag, "integrity", 100f);
+            nbtByte(tag, "isPowered", 0);
+            nbtByte(tag, "mirror", 0);
+            nbtInt(tag, "redstoneSaveMode", 0);
+            nbtByte(tag, "removeBlocks", 0);
+            nbtByte(tag, "rotation", 0);
+            nbtLong(tag, "seed", 0);
+            nbtByte(tag, "showBoundingBox", 1);
+            nbtString(tag, "structureName", structureName);
+            nbtInt(tag, "xStructureOffset", 0);
+            nbtInt(tag, "yStructureOffset", 0);
+            nbtInt(tag, "zStructureOffset", 0);
+            nbtInt(tag, "xStructureSize", backing == Backing.NONE ? 1 : 2);
+            nbtInt(tag, "yStructureSize", height);
+            nbtInt(tag, "zStructureSize", width);
+            nbtCompound(out, "tag", tag.toByteArray());
+        }
+        out.write(0); // item compound 结束
+    }
+
+    /** 空物品 compound 字段与结束标记（补齐不足 36 格的背包 list 用）。 */
+    private static void writeEmptyItem(ByteArrayOutputStream out, int slot) {
+        nbtByte(out, "Count", 0);
+        nbtShort(out, "Damage", 0);
+        nbtString(out, "Name", "");
+        nbtByte(out, "Slot", slot);
+        nbtByte(out, "WasPickedUp", 0);
+        out.write(0);
+    }
+
+    /** root 字段的原始字节区间：start 为类型字节处，end 为 payload 之后。 */
+    private static final class RawField {
+        final String name;
+        final int type;
+        final int start;
+        final int payloadStart;
+        final int end;
+
+        RawField(String name, int type, int start, int payloadStart, int end) {
+            this.name = name;
+            this.type = type;
+            this.start = start;
+            this.payloadStart = payloadStart;
+            this.end = end;
+        }
+    }
+
+    /**
+     * 玩家 NBT 原始区间解析器（照工坊 RawPlayerParser）：只记录每个
+     * root 字段的起止偏移并跳读 payload，不建值对象，未知字段重组时
+     * 逐字节原样保留。真实存档的 scriptData 是长字符串：类型 8 但
+     * 长度为 int32 而非 short，所以解析分两种模式各试一遍（先 int32
+     * 后 short），哪种能完整走到 root 结束且正好消费全部字节就用哪种；
+     * 两种都失败则抛异常，由调用方跳过预置、导入照常。
+     */
+    private static final class RawPlayerParser {
+        private final byte[] data;
+        private final boolean scriptDataInt32;
+        private int pos = 0;
+
+        RawPlayerParser(byte[] data, boolean scriptDataInt32) {
+            this.data = data;
+            this.scriptDataInt32 = scriptDataInt32;
+        }
+
+        private EngineException fail() {
+            return new EngineException("玩家 NBT 解析失败 @ " + pos);
+        }
+
+        private void need(int count) throws EngineException {
+            if (count < 0 || pos > data.length - count) throw fail();
+        }
+
+        private int u8() throws EngineException {
+            need(1);
+            return data[pos++] & 0xFF;
+        }
+
+        private int shortLE() throws EngineException {
+            need(2);
+            int v = (data[pos] & 0xFF) | ((data[pos + 1] & 0xFF) << 8);
+            pos += 2;
+            return v;
+        }
+
+        private int intLE() throws EngineException {
+            need(4);
+            int v = readIntLE(data, pos);
+            pos += 4;
+            return v;
+        }
+
+        private void skipBytes(long count) throws EngineException {
+            if (count < 0 || count > (long) (data.length - pos)) throw fail();
+            pos += (int) count;
+        }
+
+        private String readName() throws EngineException {
+            int len = shortLE();
+            need(len);
+            String s = new String(data, pos, len, StandardCharsets.UTF_8);
+            pos += len;
+            return s;
+        }
+
+        private void skipString(String fieldName) throws EngineException {
+            if ("scriptData".equals(fieldName) && scriptDataInt32) {
+                skipBytes(intLE() & 0xFFFFFFFFL);
+            } else {
+                skipBytes(shortLE());
+            }
+        }
+
+        private void skipPayload(int type, String fieldName, int depth)
+                throws EngineException {
+            if (depth > 64) throw fail();
+            switch (type) {
+                case 1: skipBytes(1); break;
+                case 2: skipBytes(2); break;
+                case 3: case 5: skipBytes(4); break;
+                case 4: case 6: skipBytes(8); break;
+                case 7: skipBytes(intLE() & 0xFFFFFFFFL); break;
+                case 8: skipString(fieldName); break;
+                case 9: {
+                    int elemType = u8();
+                    int count = intLE();
+                    if (count < 0 || count > 1000000) throw fail();
+                    if (elemType == 0) {
+                        if (count != 0) throw fail();
+                    } else {
+                        for (int i = 0; i < count; i++) {
+                            skipPayload(elemType, null, depth + 1);
+                        }
+                    }
+                    break;
+                }
+                case 10:
+                    while (true) {
+                        int fieldType = u8();
+                        if (fieldType == 0) break;
+                        String name = readName();
+                        skipPayload(fieldType, name, depth + 1);
+                    }
+                    break;
+                case 11: skipBytes((intLE() & 0xFFFFFFFFL) * 4); break;
+                case 12: skipBytes((intLE() & 0xFFFFFFFFL) * 8); break;
+                default: throw fail();
+            }
+        }
+
+        /** 解析 root 字段区间；成功时 pos 恰在数据末尾。 */
+        List<RawField> parseRootFields() throws EngineException {
+            if (u8() != 10) throw fail();
+            readName(); // root 名（通常为空）
+            List<RawField> fields = new ArrayList<>();
+            while (true) {
+                int start = pos;
+                int type = u8();
+                if (type == 0) break;
+                String name = readName();
+                int payloadStart = pos;
+                skipPayload(type, name, 0);
+                fields.add(new RawField(name, type, start, payloadStart, pos));
+            }
+            if (pos != data.length) throw fail();
+            return fields;
+        }
+
+        /**
+         * 解析 Inventory list payload（payloadStart 处起）：返回每项
+         * compound 的原始区间 [start,end) 与它的 Slot 值（无 Slot 字段
+         * 为 Integer.MIN_VALUE）。结构不对时抛异常，调用方跳过预置。
+         */
+        List<int[]> parseInventoryItems(int payloadStart, int expectedEnd)
+                throws EngineException {
+            pos = payloadStart;
+            if (u8() != 10) throw fail(); // 元素必须是 compound
+            int count = intLE();
+            if (count < 0 || count > 1000) throw fail();
+            List<int[]> items = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                int itemStart = pos;
+                int slotValue = Integer.MIN_VALUE; // 无 Slot 字段标记
+                while (true) {
+                    int fieldType = u8();
+                    if (fieldType == 0) break;
+                    String name = readName();
+                    if ("Slot".equals(name) && fieldType == 1) {
+                        need(1);
+                        slotValue = data[pos]; // byte 有符号，格号 0..35
+                        pos += 1;
+                    } else {
+                        skipPayload(fieldType, name, 1);
+                    }
+                }
+                items.add(new int[]{itemStart, pos, slotValue});
+            }
+            if (pos != expectedEnd) throw fail();
+            return items;
+        }
+    }
+
+    /**
+     * 把预置方块写进已有玩家 NBT：其余 root 字段逐字节原样拼接，
+     * 只替换 Inventory 字段（没有该字段则在 root 结束前插入）；
+     * 背包项按 Slot 字段匹配替换、无匹配按下标、列表不足 36 格补空位。
+     * 选快捷栏格（slot&lt;9）时同步 SelectedInventorySlot（字段存在
+     * 改值、不存在插入、类型不对放弃）；选背包格时该字段原样保留。
+     * 解析任何一步失败返回 null，调用方跳过预置但导入照常。
+     */
+    private static byte[] patchPlayerInventory(byte[] playerBytes, String blockId,
+                                               int slot, int count,
+                                               String customStructureName,
+                                               String templateName,
+                                               int width, int height,
+                                               Backing backing) {
+        String structureName = presetStructureName(customStructureName, templateName);
+        // NBT 字符串 2 字节长度前缀：超长会截断写坏，宁可跳过预置
+        if (structureName.getBytes(StandardCharsets.UTF_8).length > 65535
+                || blockId.getBytes(StandardCharsets.UTF_8).length > 65535) {
+            return null;
+        }
+        for (boolean scriptDataInt32 : new boolean[]{true, false}) {
+            try {
+                RawPlayerParser parser = new RawPlayerParser(playerBytes, scriptDataInt32);
+                List<RawField> fields = parser.parseRootFields();
+                RawField inventoryField = null;
+                RawField selectedField = null;
+                for (RawField f : fields) {
+                    if ("Inventory".equals(f.name)) {
+                        // 重复字段或类型不对：抛异常换下一种解析模式，
+                        // 两种模式都这样才放弃预置。
+                        if (inventoryField != null || f.type != 9) throw parser.fail();
+                        inventoryField = f;
+                    } else if ("SelectedInventorySlot".equals(f.name) && slot < 9) {
+                        if (selectedField != null || f.type != 3) throw parser.fail();
+                        selectedField = f;
+                    }
+                }
+                List<int[]> items = inventoryField == null
+                        ? Collections.emptyList()
+                        : parser.parseInventoryItems(inventoryField.payloadStart,
+                                inventoryField.end);
+                // 替换位置：先按 Slot 字段找，找不到按下标（可能需补空位）
+                int matchIndex = -1;
+                for (int i = 0; i < items.size(); i++) {
+                    if (items.get(i)[2] == slot) { matchIndex = i; break; }
+                }
+                int replaceIndex = matchIndex >= 0 ? matchIndex : slot;
+                int newCount = Math.max(36, Math.max(items.size(), replaceIndex + 1));
+                ByteArrayOutputStream inv = new ByteArrayOutputStream(4096);
+                inv.write(9);
+                nbtName(inv, "Inventory");
+                inv.write(10);
+                writeIntLE(inv, newCount);
+                for (int i = 0; i < newCount; i++) {
+                    if (i == replaceIndex) {
+                        writePresetItem(inv, blockId, slot, count, structureName,
+                                width, height, backing);
+                    } else if (i < items.size()) {
+                        int[] range = items.get(i);
+                        inv.write(playerBytes, range[0], range[1] - range[0]);
+                    } else {
+                        writeEmptyItem(inv, i);
+                    }
+                }
+                byte[] newInventoryField = inv.toByteArray();
+
+                ByteArrayOutputStream out =
+                        new ByteArrayOutputStream(playerBytes.length + newInventoryField.length + 32);
+                int headerEnd = fields.isEmpty() ? playerBytes.length - 1
+                        : fields.get(0).start;
+                out.write(playerBytes, 0, headerEnd); // root 类型 + root 名
+                for (RawField f : fields) {
+                    if (f == inventoryField) {
+                        out.write(newInventoryField, 0, newInventoryField.length);
+                    } else if (f == selectedField) {
+                        // 只改 4 字节值，字段头（类型+名）原样保留
+                        out.write(playerBytes, f.start, f.payloadStart - f.start);
+                        writeIntLE(out, slot);
+                    } else {
+                        out.write(playerBytes, f.start, f.end - f.start);
+                    }
+                }
+                if (inventoryField == null) {
+                    out.write(newInventoryField, 0, newInventoryField.length);
+                }
+                if (slot < 9 && selectedField == null) {
+                    nbtInt(out, "SelectedInventorySlot", slot);
+                }
+                out.write(0); // root 结束
+                byte[] patched = out.toByteArray();
+                verifyPresetPatch(patched, scriptDataInt32, slot);
+                return patched;
+            } catch (Exception e) {
+                // 换一种 scriptData 长度模式再试；都失败则跳过预置
+            }
+        }
+        return null;
+    }
+
+    /**
+     * patch 结果回读自校验（同一种 scriptData 模式）：root 能完整解析、
+     * Inventory 里确有目标 Slot 的物品、快捷栏时 SelectedInventorySlot
+     * 已同步到该格。对不上抛异常，调用方换模式/跳过，不写可疑玩家记录。
+     */
+    private static void verifyPresetPatch(byte[] patched, boolean scriptDataInt32,
+                                          int slot) throws EngineException {
+        RawPlayerParser parser = new RawPlayerParser(patched, scriptDataInt32);
+        List<RawField> fields = parser.parseRootFields();
+        RawField inventoryField = null;
+        RawField selectedField = null;
+        for (RawField f : fields) {
+            if ("Inventory".equals(f.name)) inventoryField = f;
+            else if ("SelectedInventorySlot".equals(f.name)) selectedField = f;
+        }
+        if (inventoryField == null || inventoryField.type != 9) throw parser.fail();
+        List<int[]> items = parser.parseInventoryItems(
+                inventoryField.payloadStart, inventoryField.end);
+        boolean found = false;
+        for (int[] item : items) if (item[2] == slot) found = true;
+        if (!found || items.size() < 36) throw parser.fail();
+        if (slot < 9 && (selectedField == null || selectedField.type != 3
+                || readIntLE(patched, selectedField.payloadStart) != slot)) {
+            throw parser.fail();
+        }
     }
 
     // ================= NBT 解析 =================

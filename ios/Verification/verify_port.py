@@ -15,7 +15,9 @@ MapArtEngine.swift 移植的 Python 等价验证（本机无 Swift 工具链时�
    2x2/4bit 石英，独立回读校验像素/模板/中心/MANIFEST/
    原有记录聚合哈希不变；再跑合成小库（去重/复用/取消/
    MANIFEST padding+分片/.log seq 基线/超长模板名/
-   孤儿表与旧日志忽略）。
+   孤儿表与旧日志忽略）；背包预置合成库（替换格/未知字段
+   字节保留/.log 更新优先/无玩家与删除标记跳过/结构名尺寸/
+   SelectedInventorySlot/10 种隐藏方块 states）。
    压缩用 zlib level 9 原始 DEFLATE（与 Java Deflater(9, nowrap)
    同口径）；测试图与 EngineTestMain.swift 的 makeTiles 逐像素一致，
    与安卓 AWT 测试图不同，增量与安卓 26,259 只应同量级。
@@ -450,6 +452,10 @@ def nbt_string(out, name, v):
     out.append(8); nbt_name(out, name); nbt_name(out, v)
 
 
+def nbt_float(out, name, v):
+    out.append(5); nbt_name(out, name); out += struct.pack("<f", v)
+
+
 def nbt_compound(out, name, body):
     out.append(10); nbt_name(out, name); out += body; out.append(0)
 
@@ -559,6 +565,365 @@ def build_template(width, height, backing, cell_map_ids, art_name):
     nbt_list_int(root, "structure_world_origin", [0, 0, 0])
     root.append(0)
     return bytes(root)
+
+
+# ================= 背包预置方块（镜像 Swift，移植自工坊） =================
+# 与 MapArtEngine.swift 的 InventoryPreset / prepareInventoryPreset /
+# patchPlayerInventory / writeInventoryField / RawNbtScanner 逐项对应：
+# 结构尺寸 x=带背板 2/无背板 1、y=行数、z=列数；slot<9 同步
+# SelectedInventorySlot；无玩家/删除标记/解析失败跳过不合成。
+
+LOCAL_PLAYER_KEY = b"~local_player"
+
+HIDDEN_BLOCKS = [
+    ("minecraft:structure_block", "结构方块", "结"),
+    ("minecraft:command_block", "命令方块", "命"),
+    ("minecraft:chain_command_block", "连锁命令方块", "连"),
+    ("minecraft:repeating_command_block", "循环命令方块", "循"),
+    ("minecraft:barrier", "屏障", "屏"),
+    ("minecraft:light_block", "光源方块", "光"),
+    ("minecraft:structure_void", "结构空位", "空"),
+    ("minecraft:deny", "拒绝方块", "拒"),
+    ("minecraft:allow", "允许方块", "允"),
+    ("minecraft:border_block", "边界方块", "界"),
+]
+
+
+class InventoryPreset:
+    def __init__(self, enabled=False,
+                 block_id="minecraft:structure_block",
+                 slot=0, count=1, structure_name=""):
+        self.enabled = enabled
+        self.block_id = block_id
+        self.slot = slot
+        self.count = count
+        self.structure_name = structure_name
+
+
+def preset_label(block_id):
+    for bid, label, _short in HIDDEN_BLOCKS:
+        if bid == block_id:
+            return label
+    return block_id
+
+
+def preset_slot_label(slot):
+    clamped = min(35, max(0, slot))
+    if clamped < 9:
+        return "快捷栏第 %d 格（格 %d）" % (clamped + 1, clamped)
+    return "背包第 %d 格（格 %d）" % (clamped - 8, clamped)
+
+
+def preset_summary(report):
+    if not report["enabled"]:
+        return "未开启"
+    if report["applied"]:
+        text = "%s ×%d → %s" % (report["blockLabel"], report["count"],
+                                preset_slot_label(report["slot"]))
+        if report["structureName"]:
+            text += " · 结构名 " + report["structureName"]
+        return text
+    return "已跳过：" + (report["skippedReason"] or "未知原因")
+
+
+def write_empty_item_payload(out, slot):
+    nbt_byte(out, "Count", 0)
+    nbt_short(out, "Damage", 0)
+    nbt_string(out, "Name", "")
+    nbt_byte(out, "Slot", slot)
+    nbt_byte(out, "WasPickedUp", 0)
+    out.append(0)
+
+
+def write_preset_item_payload(out, block_id, slot, count,
+                              structure_name, size):
+    states = bytearray()
+    if block_id == "minecraft:structure_block":
+        nbt_string(states, "structure_block_type", "load")
+    elif block_id in ("minecraft:command_block",
+                      "minecraft:chain_command_block",
+                      "minecraft:repeating_command_block"):
+        nbt_byte(states, "conditional_bit", 0)
+        nbt_int(states, "facing_direction", 0)
+    elif block_id == "minecraft:light_block":
+        nbt_int(states, "block_light_level", 15)
+    block = bytearray()
+    nbt_string(block, "name", block_id)
+    nbt_compound(block, "states", bytes(states))
+    nbt_short(block, "val", 0)
+    nbt_int(block, "version", 18168865)
+    nbt_compound(out, "Block", bytes(block))
+    nbt_byte(out, "Count", count)
+    nbt_short(out, "Damage", 0)
+    nbt_string(out, "Name", block_id)
+    nbt_byte(out, "Slot", slot)
+    nbt_byte(out, "WasPickedUp", 0)
+    if block_id == "minecraft:structure_block":
+        tag = bytearray()
+        nbt_byte(tag, "animationMode", 0)
+        nbt_float(tag, "animationSeconds", 0)
+        nbt_int(tag, "data", 2)
+        nbt_string(tag, "dataField", "")
+        nbt_byte(tag, "ignoreEntities", 0)
+        nbt_float(tag, "integrity", 100)
+        nbt_byte(tag, "isPowered", 0)
+        nbt_byte(tag, "mirror", 0)
+        nbt_int(tag, "redstoneSaveMode", 0)
+        nbt_byte(tag, "removeBlocks", 0)
+        nbt_byte(tag, "rotation", 0)
+        nbt_long(tag, "seed", 0)
+        nbt_byte(tag, "showBoundingBox", 1)
+        nbt_string(tag, "structureName", structure_name)
+        nbt_int(tag, "xStructureOffset", 0)
+        nbt_int(tag, "xStructureSize", size[0])
+        nbt_int(tag, "yStructureOffset", 0)
+        nbt_int(tag, "yStructureSize", size[1])
+        nbt_int(tag, "zStructureOffset", 0)
+        nbt_int(tag, "zStructureSize", size[2])
+        nbt_compound(out, "tag", bytes(tag))
+    out.append(0)
+
+
+def write_inventory_field(out, block_id, slot, count,
+                          structure_name, size, existing_items):
+    out.append(9); nbt_name(out, "Inventory"); out.append(10)
+    out += struct.pack("<i", 36)
+    for s in range(36):
+        if s == slot:
+            write_preset_item_payload(out, block_id, s, count,
+                                      structure_name, size)
+        elif s in existing_items:
+            out += existing_items[s]
+        else:
+            write_empty_item_payload(out, s)
+
+
+class PresetParseFailure(Exception):
+    pass
+
+
+class RawNbtScanner:
+    """只定位字段边界、不解码值（镜像 Swift RawNbtScanner）。"""
+
+    def __init__(self, data):
+        self.data = data
+        self.pos = 0
+
+    def read_byte(self):
+        if self.pos >= len(self.data):
+            raise PresetParseFailure()
+        v = self.data[self.pos]
+        self.pos += 1
+        return v
+
+    def read_short_length(self):
+        if self.pos + 2 > len(self.data):
+            raise PresetParseFailure()
+        v = self.data[self.pos] | (self.data[self.pos + 1] << 8)
+        self.pos += 2
+        return v
+
+    def read_int32(self):
+        if self.pos + 4 > len(self.data):
+            raise PresetParseFailure()
+        v = struct.unpack_from("<i", self.data, self.pos)[0]
+        self.pos += 4
+        return v
+
+    def skip_bytes(self, count):
+        if count < 0 or self.pos + count > len(self.data):
+            raise PresetParseFailure()
+        self.pos += count
+
+    def read_name(self):
+        length = self.read_short_length()
+        if self.pos + length > len(self.data):
+            raise PresetParseFailure()
+        name = self.data[self.pos:self.pos + length].decode(
+            "utf-8", "replace")
+        self.pos += length
+        return name
+
+    def skip_payload(self, typ, field_name, depth):
+        if depth > 64:
+            raise PresetParseFailure()
+        if typ == 1:
+            self.skip_bytes(1)
+        elif typ == 2:
+            self.skip_bytes(2)
+        elif typ in (3, 5):
+            self.skip_bytes(4)
+        elif typ in (4, 6):
+            self.skip_bytes(8)
+        elif typ == 7:
+            self.skip_bytes(self.read_int32())
+        elif typ == 8:
+            # 真实存档 scriptData 是 type8 但 int32 长度（照工坊）
+            length = (self.read_int32() if field_name == "scriptData"
+                      else self.read_short_length())
+            self.skip_bytes(length)
+        elif typ == 9:
+            elem_type = self.read_byte()
+            length = self.read_int32()
+            if length < 0 or length > len(self.data):
+                raise PresetParseFailure()
+            for _ in range(length):
+                self.skip_payload(elem_type, None, depth + 1)
+        elif typ == 10:
+            while True:
+                field_type = self.read_byte()
+                if field_type == 0:
+                    break
+                name = self.read_name()
+                self.skip_payload(field_type, name, depth + 1)
+        elif typ == 11:
+            length = self.read_int32()
+            if length < 0 or length > (len(self.data) - self.pos) // 4:
+                raise PresetParseFailure()
+            self.pos += 4 * length
+        elif typ == 12:
+            length = self.read_int32()
+            if length < 0 or length > (len(self.data) - self.pos) // 8:
+                raise PresetParseFailure()
+            self.pos += 8 * length
+        else:
+            raise PresetParseFailure()
+
+    def read_compound_fields(self, depth):
+        fields = []
+        while True:
+            start = self.pos
+            typ = self.read_byte()
+            if typ == 0:
+                break
+            name = self.read_name()
+            payload_start = self.pos
+            self.skip_payload(typ, name, depth)
+            fields.append({"name": name, "type": typ, "start": start,
+                           "payloadStart": payload_start,
+                           "end": self.pos})
+        return fields
+
+
+def patch_player_inventory(data, block_id, slot, count,
+                           structure_name, size):
+    scanner = RawNbtScanner(data)
+    if scanner.read_byte() != 10:
+        raise PresetParseFailure()
+    scanner.read_name()
+    header_end = scanner.pos
+    fields = scanner.read_compound_fields(0)
+    root_end = scanner.pos
+    inventory_fields = [f for f in fields if f["name"] == "Inventory"]
+    if len(inventory_fields) > 1:
+        raise PresetParseFailure()
+    selected_fields = [f for f in fields
+                       if f["name"] == "SelectedInventorySlot"]
+    if slot < 9 and len(selected_fields) > 1:
+        raise PresetParseFailure()
+
+    existing_items = {}
+    if inventory_fields:
+        inventory = inventory_fields[0]
+        if inventory["type"] != 9:
+            raise PresetParseFailure()
+        inv = RawNbtScanner(scanner.data)
+        inv.pos = inventory["payloadStart"]
+        elem_type = inv.read_byte()
+        item_count = inv.read_int32()
+        if (item_count < 0 or item_count > 36
+                or (item_count != 0 and elem_type != 10)):
+            raise PresetParseFailure()
+        for _ in range(item_count):
+            item_start = inv.pos
+            item_fields = inv.read_compound_fields(1)
+            slot_fields = [f for f in item_fields if f["name"] == "Slot"]
+            if len(slot_fields) != 1 or slot_fields[0]["type"] != 1:
+                raise PresetParseFailure()
+            raw_slot = scanner.data[slot_fields[0]["payloadStart"]]
+            item_slot = raw_slot - 256 if raw_slot >= 128 else raw_slot
+            if not (0 <= item_slot <= 35) or item_slot in existing_items:
+                raise PresetParseFailure()
+            existing_items[item_slot] = scanner.data[item_start:inv.pos]
+        if inv.pos != inventory["end"]:
+            raise PresetParseFailure()
+
+    inventory_field = bytearray()
+    write_inventory_field(inventory_field, block_id, slot, count,
+                          structure_name, size, existing_items)
+    selected_field = bytearray()
+    nbt_int(selected_field, "SelectedInventorySlot", slot)
+
+    out = bytearray(scanner.data[:header_end])
+    for field in fields:
+        if field["name"] == "Inventory":
+            out += inventory_field
+        elif field["name"] == "SelectedInventorySlot" and slot < 9:
+            out += selected_field
+        else:
+            out += scanner.data[field["start"]:field["end"]]
+    if not inventory_fields:
+        out += inventory_field
+    if slot < 9 and not selected_fields:
+        out += selected_field
+    out.append(0)
+    if root_end < len(scanner.data):
+        out += scanner.data[root_end:]
+    return bytes(out)
+
+
+def normalize_template_name(raw):
+    t = java_trim(raw)
+    colon = t.find(":")
+    if colon < 0:
+        return t
+    return t[:colon].lower() + t[colon:]
+
+
+def prepare_inventory_preset(scan_obj, o, template_name, backing):
+    preset = o.inventory_preset
+    slot = min(35, max(0, preset.slot))
+    count = min(64, max(1, preset.count))
+    is_structure = preset.block_id == "minecraft:structure_block"
+    trimmed = java_trim(preset.structure_name)
+    structure_name = (normalize_template_name(trimmed) if trimmed
+                      else template_name)
+    report = {"enabled": preset.enabled, "applied": False,
+              "blockId": preset.block_id,
+              "blockLabel": preset_label(preset.block_id),
+              "slot": slot, "count": count,
+              "structureName": structure_name if is_structure else None,
+              "skippedReason": None}
+    if not preset.enabled:
+        report["structureName"] = None
+        report["summary"] = preset_summary(report)
+        return None, report
+
+    def skipped(reason):
+        report["skippedReason"] = reason
+        report["summary"] = preset_summary(report)
+        return None, report
+
+    if preset.block_id not in [b[0] for b in HIDDEN_BLOCKS]:
+        return skipped("方块类型不支持：" + preset.block_id)
+    if is_structure and len(structure_name.encode("utf-8")) > 65535:
+        return skipped("结构名太长了")
+    if scan_obj.local_player_seq < 0:
+        return skipped("存档里没有玩家记录（~local_player），"
+                       "先在游戏里进一次这个存档再导入")
+    if scan_obj.local_player_type != 1 or scan_obj.local_player_value is None:
+        return skipped("玩家记录已被删除（最新记录是删除标记），"
+                       "先在游戏里进一次这个存档再导入")
+    size = (1 if backing == "none" else 2, o.height, o.width)
+    try:
+        patched = patch_player_inventory(
+            scan_obj.local_player_value, preset.block_id, slot, count,
+            structure_name, size)
+    except Exception:
+        return skipped("玩家记录解析失败，已跳过预置（导入照常）")
+    report["applied"] = True
+    report["summary"] = preset_summary(report)
+    return patched, report
 
 
 class NbtCursor:
@@ -1131,21 +1496,26 @@ def pack_center(x, z):
 
 class Options:
     def __init__(self, width, height, quant_bits, template_name,
-                 art_name=None, backing=None):
+                 art_name=None, backing=None, inventory_preset=None):
         self.width = width
         self.height = height
         self.quant_bits = quant_bits
         self.template_name = template_name
         self.art_name = art_name
         self.backing = backing
+        self.inventory_preset = inventory_preset or InventoryPreset()
 
 
 class Scan:
-    def __init__(self, progress, full):
+    def __init__(self, progress, full, track_player=False):
         self.progress = progress
         self.full = full
+        self.track_player = track_player
         self.record_count = 0
         self.max_seq = 0
+        self.local_player_seq = -1
+        self.local_player_type = 0
+        self.local_player_value = None
         self.templates = {}  # name -> [seq, present]
         self.map_ids = set()
         self.present_maps = set()
@@ -1174,6 +1544,11 @@ class Scan:
             check_cancelled(self.progress)
             report_progress(self.progress, "扫描存档", self.record_count, -1)
         is_put = typ == 1
+        if (self.track_player and user_key == LOCAL_PLAYER_KEY
+                and seq >= self.local_player_seq):
+            self.local_player_seq = seq
+            self.local_player_type = typ
+            self.local_player_value = value if is_put else None
         if user_key.startswith(TEMPLATE_PREFIX):
             name = user_key[len(TEMPLATE_PREFIX):].decode("utf-8", "replace")
             st = self.templates.setdefault(name, [-1, False])
@@ -1270,12 +1645,12 @@ def file_number_of(name):
     return 0
 
 
-def scan(db_dir, progress, full):
+def scan(db_dir, progress, full, track_player=False):
     if not os.path.isdir(db_dir):
         raise EngineException("存档 db 目录不存在：" + db_dir)
     check_cancelled(progress)
     tables, logs = [], []
-    s = Scan(progress, full)
+    s = Scan(progress, full, track_player)
     for name in os.listdir(db_dir):
         path = os.path.join(db_dir, name)
         if not os.path.isfile(path):
@@ -1494,7 +1869,8 @@ def import_tiles(db_dir, tiles, o, progress=None):
             tile_unique_idx[i] = len(unique_tiles)
             unique_tiles.append(q)
             unique_hashes.append(h)
-    s = scan(db_dir, progress, True)
+    s = scan(db_dir, progress, True,
+             track_player=o.inventory_preset.enabled)
     if o.template_name in s.present_templates():
         raise EngineException("模板名已存在：" + o.template_name + "，请换一个名字")
     check_cancelled(progress)
@@ -1541,6 +1917,10 @@ def import_tiles(db_dir, tiles, o, progress=None):
                                     cell_map_ids, art_name)
     entries.append([("structuretemplate_" + o.template_name).encode("utf-8"),
                     template_value, None])
+    preset_value, preset_report = prepare_inventory_preset(
+        s, o, o.template_name, backing)
+    if preset_value is not None:
+        entries.append([LOCAL_PLAYER_KEY, preset_value, None])
     entries.sort(key=lambda e: e[0])
     seq0 = s.max_seq + 1
     if seq0 < 1 or seq0 + len(entries) >= (1 << 56):
@@ -1582,6 +1962,7 @@ def import_tiles(db_dir, tiles, o, progress=None):
                 "newMapCount": len(need_new),
                 "reusedMapCount": reused_cells,
                 "templateName": o.template_name,
+                "inventoryPreset": preset_report,
                 "_tableNumber": new_file_num,
                 "_cellMapIds": cell_map_ids}
     except BaseException as ex:
@@ -1629,7 +2010,8 @@ def estimate_delta(tiles, o):
         template_est = len(deflate_raw(tpl)) + 120
     else:
         template_est = 200 + len(tiles) * 60
-    return total + template_est + 160
+    preset_est = 4096 if o.inventory_preset.enabled else 0
+    return total + template_est + preset_est + 160
 
 
 # ================= 测试图（与 EngineTestMain.swift 一致） =================
@@ -1886,14 +2268,29 @@ def static_checks(swift_path, java_path):
                  "structure_world_origin", "block_position_data",
                  "block_indices", "block_palette", "parentMapId",
                  "mapLocked", "fullyExplored", "unlimitedTracking",
-                 "xCenter", "zCenter", "decorations", "colors"]
+                 "xCenter", "zCenter", "decorations", "colors",
+                 # 背包预置（移植自工坊 MusicExporter.swift）
+                 "~local_player", "Inventory", "SelectedInventorySlot",
+                 "minecraft:structure_block", "minecraft:command_block",
+                 "minecraft:chain_command_block",
+                 "minecraft:repeating_command_block", "minecraft:barrier",
+                 "minecraft:light_block", "minecraft:structure_void",
+                 "minecraft:deny", "minecraft:allow",
+                 "minecraft:border_block", "structure_block_type",
+                 "conditional_bit", "block_light_level", "structureName",
+                 "xStructureSize", "yStructureSize", "zStructureSize",
+                 "18168865", "scriptData", "WasPickedUp"]
     for c in constants:
         check(c in swift, "Swift 含常量/字段 " + c)
     for api in ["enum Backing", "case none", "case smoothStone", "case quartz",
                 "struct Options", "struct Result", "struct DbInfo",
                 "protocol MapArtProgress", "func scanDb", "func importTiles",
                 "func estimateDelta", "dbDeltaBytes", "newMapCount",
-                "reusedMapCount", "templateNames", "mapCount", "recordCount"]:
+                "reusedMapCount", "templateNames", "mapCount", "recordCount",
+                "struct InventoryPreset", "struct InventoryPresetReport",
+                "hiddenBlocks", "inventoryPreset", "trackPlayer",
+                "prepareInventoryPreset", "patchPlayerInventory",
+                "writeInventoryField", "RawNbtScanner"]:
         check(api in swift, "Swift 含 API " + api)
     check("import UIKit" not in swift and "import SwiftUI" not in swift,
           "Swift 无 UI 依赖")
@@ -1906,7 +2303,10 @@ def static_checks(swift_path, java_path):
     swift_prefixes = {m.split("\\(")[0] for m in swift_msgs}
     # 「导入参数为空」：Java 版 Options 可为 null；Swift 版 Options
     # 非可选、类型系统保证非空，该文案不可达，属预期差异。
-    allowed_missing = {"导入参数为空"}
+    # 「玩家 NBT 解析失败 @ 」：安卓预置解析器的内部异常文案；
+    # Swift 版照工坊用无文案的 PresetParseFailure，跳过原因写在
+    # Result.inventoryPreset 报告里，不抛 EngineException。
+    allowed_missing = {"导入参数为空", "玩家 NBT 解析失败 @ "}
     missing = [m for m in sorted(java_msgs)
                if m not in allowed_missing
                and m not in swift_msgs and m not in swift_prefixes
@@ -2140,6 +2540,512 @@ def synthetic_tests(work_root):
     check(man.next_file == 8 and man.last_sequence == 5009,
           "重试后 MANIFEST next_file=8 last_sequence=5009（实际 %d/%d）"
           % (man.next_file, man.last_sequence))
+
+
+# ================= 背包预置方块用例 =================
+
+def preset_item_payload(name, count, slot, extra=b""):
+    out = bytearray()
+    nbt_byte(out, "Count", count)
+    nbt_short(out, "Damage", 0)
+    nbt_string(out, "Name", name)
+    nbt_byte(out, "Slot", slot)
+    nbt_byte(out, "WasPickedUp", 1)
+    out += extra
+    out.append(0)
+    return bytes(out)
+
+
+def make_player_nbt(marker=None, items=None, selected=7,
+                    omit_inventory=False, omit_selected=False,
+                    unknown=False, script=False, trailing=b"",
+                    inventory_field=None, extra_fields=b""):
+    """合成玩家 NBT；返回 (bytes, unknown_field, script_field)。"""
+    fields = bytearray()
+    if marker is not None:
+        nbt_string(fields, "marker", marker)
+    unknown_field = b""
+    if unknown:
+        body = bytearray()
+        nbt_byte(body, "b", 7)
+        nbt_string(body, "s", "keep-me")
+        nbt_list_int(body, "ints", [1, -2, 3])
+        body.append(7); nbt_name(body, "bytes")
+        body += struct.pack("<i", 3) + bytes([9, 8, 7])
+        body.append(12); nbt_name(body, "longs")
+        body += struct.pack("<i", 1) + struct.pack("<q", 1234567890123)
+        body.append(6); nbt_name(body, "d")
+        body += struct.pack("<d", 1.5)
+        uf = bytearray()
+        nbt_compound(uf, "unknownField", bytes(body))
+        unknown_field = bytes(uf)
+        fields += unknown_field
+    script_field = b""
+    if script:
+        payload = b"\x00\x01script-bytes"
+        sf = bytearray()
+        sf.append(8); nbt_name(sf, "scriptData")
+        sf += struct.pack("<i", len(payload)) + payload
+        script_field = bytes(sf)
+        fields += script_field
+    if inventory_field is not None:
+        fields += inventory_field
+    elif not omit_inventory:
+        payloads = list((items or {}).values())
+        fields.append(9); nbt_name(fields, "Inventory"); fields.append(10)
+        fields += struct.pack("<i", len(payloads))
+        for payload in payloads:
+            fields += payload
+    if not omit_selected:
+        nbt_int(fields, "SelectedInventorySlot", selected)
+    fields += extra_fields
+    fields.append(9); nbt_name(fields, "Pos"); fields.append(5)
+    fields += struct.pack("<i", 3)
+    for v in (0.5, 10.0, 0.5):
+        fields += struct.pack("<f", v)
+    root = bytearray()
+    root.append(10); nbt_name(root, "")
+    root += fields
+    root.append(0)
+    root += trailing
+    return bytes(root), unknown_field, script_field
+
+
+def player_inventory(value):
+    """回读玩家 Inventory：返回 (items 解析列表, items 原始字节列表)。"""
+    scanner = RawNbtScanner(value)
+    assert scanner.read_byte() == 10
+    scanner.read_name()
+    fields = scanner.read_compound_fields(0)
+    inv = [f for f in fields if f["name"] == "Inventory"]
+    assert len(inv) == 1
+    inv_scanner = RawNbtScanner(value)
+    inv_scanner.pos = inv[0]["payloadStart"]
+    elem_type = inv_scanner.read_byte()
+    count = inv_scanner.read_int32()
+    assert elem_type == 10
+    items, raws = [], []
+    for _ in range(count):
+        start = inv_scanner.pos
+        inv_scanner.read_compound_fields(1)
+        raw = value[start:inv_scanner.pos]
+        raws.append(raw)
+        items.append(NbtCursor(raw).parse_compound_body())
+    assert inv_scanner.pos == inv[0]["end"]
+    return items, raws
+
+
+def player_selected(value):
+    scanner = RawNbtScanner(value)
+    assert scanner.read_byte() == 10
+    scanner.read_name()
+    fields = scanner.read_compound_fields(0)
+    selected = [f for f in fields
+                if f["name"] == "SelectedInventorySlot"]
+    if not selected:
+        return None
+    return struct.unpack_from("<i", value,
+                              selected[0]["payloadStart"])[0]
+
+
+def make_preset_db(work_root, name, records, log_batches=None):
+    """合成小库：000003.ldb 一张表 + 000002.log 若干 WriteBatch。
+    records: [(user_key, seq, type, value)]；
+    log_batches: [(base_seq, [(type, user_key, value_or_None)])]。"""
+    db = os.path.join(work_root, name)
+    os.makedirs(db)
+    ordered = sorted(records, key=lambda r: (r[0], -r[1], -r[2]))
+    writer = TableWriter(os.path.join(db, "000003.ldb"))
+    for user_key, seq, typ, value in ordered:
+        writer.add(internal_key(user_key, seq, typ), value)
+    table_size = writer.finish()
+    max_seq = max([r[1] for r in records] + [0])
+    log_bytes = bytearray()
+    for base_seq, batch_entries in (log_batches or []):
+        max_seq = max(max_seq, base_seq + len(batch_entries) - 1)
+        batch = bytearray(struct.pack("<q", base_seq)
+                          + struct.pack("<i", len(batch_entries)))
+        for typ, user_key, value in batch_entries:
+            batch.append(typ)
+            batch += varint_enc(len(user_key)); batch += user_key
+            if typ == 1:
+                batch += varint_enc(len(value)); batch += value
+        log_bytes += log_record(bytes(batch))
+    Path(db, "000002.log").write_bytes(bytes(log_bytes))
+    edit = bytearray()
+    edit += varint_enc(2); edit += varint_enc(2)    # log_number
+    edit += varint_enc(3); edit += varint_enc(4)    # next_file
+    edit += varint_enc(4); edit += varint_enc(max_seq)
+    edit += varint_enc(7); edit += varint_enc(0)    # new_file level 0
+    edit += varint_enc(3); edit += varint_enc(table_size)
+    edit += varint_enc(len(writer.smallest)); edit += writer.smallest
+    edit += varint_enc(len(writer.largest)); edit += writer.largest
+    Path(db, "MANIFEST-000001").write_bytes(log_record(bytes(edit)))
+    Path(db, "CURRENT").write_bytes(b"MANIFEST-000001\n")
+    return db
+
+
+def read_new_entries(db, result):
+    entries = []
+    table = os.path.join(db, "%06d.ldb" % result["_tableNumber"])
+    read_table(table, True,
+               lambda k, seq, typ, v: entries.append((k, seq, typ, v)))
+    return entries
+
+
+def preset_tests(work_root):
+    print("[7] 背包预置：替换格/未知字段保留/.log 优先/无玩家跳过/"
+          "结构名尺寸/SelectedInventorySlot")
+    apple = preset_item_payload("minecraft:apple", 3, 0)
+    tag_body = bytearray()
+    nbt_string(tag_body, "custom", "keep")
+    diamond_extra = bytearray()
+    nbt_compound(diamond_extra, "tag", bytes(tag_body))
+    diamond = preset_item_payload("minecraft:diamond", 2, 5,
+                                  bytes(diamond_extra))
+
+    # A. 替换格 0 结构方块：未知字段/scriptData/尾字节逐字节保留，
+    #    其他格原物品保留、空位补齐，Selected 同步，尺寸 2x2x3
+    player, unknown_field, script_field = make_player_nbt(
+        marker="table-player", items={0: apple, 5: diamond},
+        selected=7, unknown=True, script=True, trailing=b"\x00trail")
+    db = make_preset_db(work_root, "preset-a",
+                        [(LOCAL_PLAYER_KEY, 10, 1, player),
+                         (b"dummy", 9, 1, b"x")])
+    tiles = [solid_tile(i + 1) for i in range(6)]
+    result = import_tiles(
+        db, tiles,
+        Options(3, 2, 8, "mapart:预置墙", "预置墙", "smoothStone",
+                InventoryPreset(True, "minecraft:structure_block",
+                                0, 4, "MapArt:预置墙")))
+    report = result["inventoryPreset"]
+    check(report["applied"] and report["slot"] == 0
+          and report["count"] == 4
+          and "结构方块 ×4" in report["summary"]
+          and "快捷栏第 1 格" in report["summary"],
+          "预置报告 applied 结构方块×4 快捷栏第1格+结构名规范化: "
+          + report["summary"])
+    entries = read_new_entries(db, result)
+    keys = [e[0] for e in entries]
+    check(keys == sorted(keys),
+          "新表 internal key 按 userKey 排序（含 ~local_player）")
+    seqs = [e[1] for e in entries]
+    check(seqs == list(range(11, 11 + len(entries))),
+          "新表 seq 顺延 11..%d（实际 %s）" % (10 + len(entries), seqs))
+    check(len(entries) == 8, "新表 8 条（6 地图+模板+玩家）")
+    man, _ = manifest_info(db)
+    check(man.last_sequence == 10 + len(entries),
+          "MANIFEST last_sequence 含预置条目=%d" % man.last_sequence)
+    patched = [e[3] for e in entries if e[0] == LOCAL_PLAYER_KEY][0]
+    check(unknown_field in patched, "未知字段字节级保留")
+    check(script_field in patched, "scriptData（int32 长度）字节级保留")
+    check(patched.endswith(b"\x00trail"), "root 后尾字节保留")
+    check(b"table-player" in patched, "原有 marker 字段保留")
+    items, raws = player_inventory(patched)
+    check(len(items) == 36, "Inventory 补齐 36 格")
+    item0 = items[0]
+    check(item0["Name"] == "minecraft:structure_block"
+          and item0["Count"] == 4 and item0["Slot"] == 0,
+          "格 0 已替换为结构方块×4（原苹果被替换）")
+    check(item0["Block"]["name"] == "minecraft:structure_block"
+          and item0["Block"]["states"].get("structure_block_type")
+          == "load"
+          and item0["Block"]["val"] == 0
+          and item0["Block"]["version"] == 18168865,
+          "结构方块 Block/states=load/val/version 照工坊")
+    tag = item0["tag"]
+    check(tag["data"] == 2 and tag["structureName"] == "mapart:预置墙"
+          and tag["xStructureSize"] == 2
+          and tag["yStructureSize"] == 2
+          and tag["zStructureSize"] == 3
+          and tag["xStructureOffset"] == 0
+          and tag["showBoundingBox"] == 1
+          and tag["integrity"] == 100.0,
+          "结构 tag 加载模式 data=2 尺寸 x=2(背板) y=2(行) z=3(列)")
+    check(raws[5] == diamond and items[5]["Name"] == "minecraft:diamond",
+          "格 5 原物品原始字节保留")
+    check(all(items[i]["Name"] == "" and items[i]["Count"] == 0
+              and items[i]["Slot"] == i
+              for i in range(36) if i not in (0, 5)),
+          "其余格空位 Slot 对应")
+    check(player_selected(patched) == 0,
+          "slot<9 同步 SelectedInventorySlot 7->0")
+
+    # B. .log 更新优先于表：patch 的是 .log 里最新玩家
+    old_player, _, _ = make_player_nbt(
+        marker="old-marker",
+        items={1: preset_item_payload("minecraft:apple", 1, 1)},
+        selected=3)
+    stone = preset_item_payload("minecraft:stone", 9, 2)
+    new_player, _, _ = make_player_nbt(marker="new-marker",
+                                       items={2: stone}, selected=3)
+    db = make_preset_db(
+        work_root, "preset-b", [(LOCAL_PLAYER_KEY, 10, 1, old_player)],
+        log_batches=[(20, [(1, LOCAL_PLAYER_KEY, new_player)])])
+    result = import_tiles(
+        db, [solid_tile(31)],
+        Options(1, 1, 8, "mapart:日志墙", "日志墙", "none",
+                InventoryPreset(True, "minecraft:barrier", 10, 64)))
+    entries = read_new_entries(db, result)
+    patched = [e[3] for e in entries if e[0] == LOCAL_PLAYER_KEY][0]
+    check(result["inventoryPreset"]["applied"]
+          and b"new-marker" in patched and b"old-marker" not in patched,
+          ".log 最新玩家优先（seq20 > 表 seq10）")
+    items, raws = player_inventory(patched)
+    check(items[10]["Name"] == "minecraft:barrier"
+          and items[10]["Count"] == 64
+          and items[10]["Block"]["states"] == {}
+          and "tag" not in items[10],
+          "屏障格 10 ×64 states 空无 tag")
+    check(raws[2] == stone, ".log 玩家原物品保留")
+    check(player_selected(patched) == 3,
+          "slot>=9 不动 SelectedInventorySlot")
+    check([e[1] for e in entries] == [21, 22, 23],
+          ".log seq 基线后顺延 21..23")
+
+    # B2. 表比 .log 新：patch 表里的玩家；slot35 不插入 Selected
+    log_player, _, _ = make_player_nbt(marker="log-old", items={},
+                                       selected=1)
+    table_player, _, _ = make_player_nbt(marker="table-new", items={},
+                                         omit_selected=True)
+    db = make_preset_db(
+        work_root, "preset-b2",
+        [(LOCAL_PLAYER_KEY, 30, 1, table_player)],
+        log_batches=[(5, [(1, LOCAL_PLAYER_KEY, log_player)])])
+    result = import_tiles(
+        db, [solid_tile(32)],
+        Options(1, 1, 8, "mapart:表墙", "表墙", "none",
+                InventoryPreset(True, "minecraft:allow", 35, 1)))
+    entries = read_new_entries(db, result)
+    patched = [e[3] for e in entries if e[0] == LOCAL_PLAYER_KEY][0]
+    check(b"table-new" in patched and b"log-old" not in patched,
+          "表最新玩家优先（seq30 > .log seq5）")
+    check(player_selected(patched) is None,
+          "slot>=9 且无 Selected 时不插入")
+    items, _raws = player_inventory(patched)
+    check(items[35]["Name"] == "minecraft:allow", "背包末格 35 预置")
+
+    # C. 无玩家：跳过预置、导入照常、不合成默认玩家
+    db = make_preset_db(work_root, "preset-c", [(b"dummy", 9, 1, b"x")])
+    result = import_tiles(
+        db, [solid_tile(33)],
+        Options(1, 1, 8, "mapart:无玩家", "无玩家", "none",
+                InventoryPreset(True)))
+    report = result["inventoryPreset"]
+    check(not report["applied"] and "没有玩家记录" in report["skippedReason"]
+          and report["summary"].startswith("已跳过"),
+          "无玩家跳过并明示原因: " + report["summary"])
+    entries = read_new_entries(db, result)
+    check(all(e[0] != LOCAL_PLAYER_KEY for e in entries)
+          and any(e[0].startswith(b"structuretemplate_")
+                  for e in entries),
+          "无玩家时新表无玩家记录、模板照常写入")
+
+    # D. 删除标记最新（.log 删除 / 表内删除）视为无玩家
+    db = make_preset_db(
+        work_root, "preset-d", [(LOCAL_PLAYER_KEY, 10, 1, player)],
+        log_batches=[(20, [(0, LOCAL_PLAYER_KEY, None)])])
+    result = import_tiles(
+        db, [solid_tile(34)],
+        Options(1, 1, 8, "mapart:已删", "已删", "none",
+                InventoryPreset(True)))
+    check(not result["inventoryPreset"]["applied"]
+          and "删除标记" in result["inventoryPreset"]["skippedReason"],
+          ".log 删除标记最新跳过预置")
+    check(all(e[0] != LOCAL_PLAYER_KEY
+              for e in read_new_entries(db, result)),
+          "删除标记时不写玩家记录")
+    db = make_preset_db(
+        work_root, "preset-d2",
+        [(LOCAL_PLAYER_KEY, 30, 1, player),
+         (LOCAL_PLAYER_KEY, 31, 0, b"")],
+        log_batches=[(5, [(1, LOCAL_PLAYER_KEY, player)])])
+    result = import_tiles(
+        db, [solid_tile(35)],
+        Options(1, 1, 8, "mapart:表已删", "表已删", "none",
+                InventoryPreset(True)))
+    check(not result["inventoryPreset"]["applied"]
+          and "删除标记" in result["inventoryPreset"]["skippedReason"],
+          "表内删除标记最新（seq31）跳过预置")
+
+    # E. 玩家 NBT 解析失败：跳过、导入照常
+    broken = player[:len(player) // 2]
+    db = make_preset_db(work_root, "preset-e",
+                        [(LOCAL_PLAYER_KEY, 10, 1, broken)])
+    result = import_tiles(
+        db, [solid_tile(36)],
+        Options(1, 1, 8, "mapart:坏玩家", "坏玩家", "none",
+                InventoryPreset(True)))
+    check(not result["inventoryPreset"]["applied"]
+          and "解析失败" in result["inventoryPreset"]["skippedReason"],
+          "玩家解析失败跳过并明示")
+    check(all(e[0] != LOCAL_PLAYER_KEY
+              for e in read_new_entries(db, result)),
+          "解析失败不写玩家记录、导入照常")
+
+    # F. 无 Inventory / 无 Selected：插入两字段，命令方块 states
+    bare_player, _, _ = make_player_nbt(marker="bare",
+                                        omit_inventory=True,
+                                        omit_selected=True)
+    db = make_preset_db(work_root, "preset-f",
+                        [(LOCAL_PLAYER_KEY, 10, 1, bare_player)])
+    result = import_tiles(
+        db, [solid_tile(37)],
+        Options(1, 1, 8, "mapart:命令墙", "命令墙", "none",
+                InventoryPreset(True, "minecraft:command_block", 3, 2)))
+    entries = read_new_entries(db, result)
+    patched = [e[3] for e in entries if e[0] == LOCAL_PLAYER_KEY][0]
+    items, _raws = player_inventory(patched)
+    check(len(items) == 36
+          and items[3]["Name"] == "minecraft:command_block"
+          and items[3]["Count"] == 2
+          and items[3]["Block"]["states"].get("conditional_bit") == 0
+          and items[3]["Block"]["states"].get("facing_direction") == 0,
+          "无 Inventory 时插入 36 格，命令方块 states 照工坊")
+    check(player_selected(patched) == 3,
+          "无 Selected 且 slot<9 时插入 SelectedInventorySlot=3")
+    check(b"bare" in patched, "插入字段时原有字段保留")
+
+    # G. 结构名空跟随模板名 + 无背板尺寸 x=1；空 list 元素类型 0
+    empty_inv = bytearray()
+    empty_inv.append(9); nbt_name(empty_inv, "Inventory")
+    empty_inv.append(0); empty_inv += struct.pack("<i", 0)
+    empty_player, _, _ = make_player_nbt(
+        marker="empty-inv", inventory_field=bytes(empty_inv),
+        selected=0)
+    db = make_preset_db(work_root, "preset-g",
+                        [(LOCAL_PLAYER_KEY, 10, 1, empty_player)])
+    result = import_tiles(
+        db, [solid_tile(38), solid_tile(39)],
+        Options(2, 1, 8, "mapart:回退墙", "回退墙", "none",
+                InventoryPreset(True, "minecraft:structure_block",
+                                8, 1, "")))
+    entries = read_new_entries(db, result)
+    patched = [e[3] for e in entries if e[0] == LOCAL_PLAYER_KEY][0]
+    items, _raws = player_inventory(patched)
+    tag = items[8]["tag"]
+    check(tag["structureName"] == "mapart:回退墙"
+          and tag["xStructureSize"] == 1
+          and tag["yStructureSize"] == 1
+          and tag["zStructureSize"] == 2,
+          "结构名空用模板名，无背板尺寸 x=1 y=1 z=2")
+    check(player_selected(patched) == 8, "slot8 同步 Selected=8")
+    check(result["inventoryPreset"]["structureName"] == "mapart:回退墙",
+          "报告结构名=模板名")
+
+    # H. 默认关闭：有玩家也不写玩家记录
+    db = make_preset_db(work_root, "preset-h",
+                        [(LOCAL_PLAYER_KEY, 10, 1, player)])
+    result = import_tiles(
+        db, [solid_tile(40)],
+        Options(1, 1, 8, "mapart:关预置", "关预置", "none"))
+    check(result["inventoryPreset"]["enabled"] is False
+          and result["inventoryPreset"]["summary"] == "未开启",
+          "默认关闭报告未开启")
+    check(all(e[0] != LOCAL_PLAYER_KEY
+              for e in read_new_entries(db, result)),
+          "默认关闭不写玩家记录")
+
+    # I. 10 种隐藏方块 states/tag 全覆盖（直调 patch）
+    base_player, _, _ = make_player_nbt(items={0: apple}, selected=0)
+    for block_id, label, _short in HIDDEN_BLOCKS:
+        patched = patch_player_inventory(base_player, block_id, 9, 5,
+                                         "mapart:全", (2, 3, 4))
+        items, _raws = player_inventory(patched)
+        item = items[9]
+        states = item["Block"]["states"]
+        if block_id == "minecraft:structure_block":
+            states_ok = states.get("structure_block_type") == "load"
+            tag_ok = (item["tag"]["xStructureSize"] == 2
+                      and item["tag"]["yStructureSize"] == 3
+                      and item["tag"]["zStructureSize"] == 4)
+        elif "command_block" in block_id:
+            states_ok = (states.get("conditional_bit") == 0
+                         and states.get("facing_direction") == 0)
+            tag_ok = "tag" not in item
+        elif block_id == "minecraft:light_block":
+            states_ok = states.get("block_light_level") == 15
+            tag_ok = "tag" not in item
+        else:
+            states_ok = states == {}
+            tag_ok = "tag" not in item
+        check(item["Name"] == block_id and item["Count"] == 5
+              and item["Slot"] == 9
+              and item["Block"]["name"] == block_id
+              and states_ok and tag_ok,
+              "隐藏方块 %s（%s）states/tag 正确" % (label, block_id))
+
+    # J. prepare 夹回越界 slot/count、不支持方块跳过
+    fake_scan = Scan(None, True, True)
+    fake_scan.local_player_seq = 10
+    fake_scan.local_player_type = 1
+    fake_scan.local_player_value = base_player
+    value, report = prepare_inventory_preset(
+        fake_scan,
+        Options(1, 1, 8, "mapart:夹", "夹", "none",
+                InventoryPreset(True, "minecraft:barrier", 99, 0)),
+        "mapart:夹", "none")
+    check(report["applied"] and report["slot"] == 35
+          and report["count"] == 1 and value is not None,
+          "slot99/count0 夹回 35/1")
+    value, report = prepare_inventory_preset(
+        fake_scan,
+        Options(1, 1, 8, "mapart:夹", "夹", "none",
+                InventoryPreset(True, "minecraft:barrier", -5, 999)),
+        "mapart:夹", "none")
+    check(report["applied"] and report["slot"] == 0
+          and report["count"] == 64,
+          "slot-5/count999 夹回 0/64")
+    value, report = prepare_inventory_preset(
+        fake_scan,
+        Options(1, 1, 8, "mapart:夹", "夹", "none",
+                InventoryPreset(True, "minecraft:stone", 0, 1)),
+        "mapart:夹", "none")
+    check(value is None and not report["applied"]
+          and "不支持" in report["skippedReason"],
+          "不支持的方块类型跳过")
+
+    # K. 异常 Inventory 形态解析失败（>36/重复 Slot/缺 Slot/
+    #    重复 Selected 且 slot<9）；slot>=9 重复 Selected 原样保留
+    def expect_patch_failure(bad_player, slot, label):
+        try:
+            patch_player_inventory(bad_player, "minecraft:barrier",
+                                   slot, 1, "", (1, 1, 1))
+            check(False, label + " 应解析失败")
+        except PresetParseFailure:
+            check(True, label + " 解析失败放弃预置")
+
+    inv_field = bytearray()
+    inv_field.append(9); nbt_name(inv_field, "Inventory")
+    inv_field.append(10); inv_field += struct.pack("<i", 37)
+    for i in range(37):
+        inv_field += preset_item_payload("minecraft:stone", 1, i % 36)
+    over_player, _, _ = make_player_nbt(
+        inventory_field=bytes(inv_field), selected=0)
+    expect_patch_failure(over_player, 0, "Inventory 超过 36 格")
+    dup_player, _, _ = make_player_nbt(
+        items={0: apple, 1: preset_item_payload("minecraft:stone", 1, 0)},
+        selected=0)
+    expect_patch_failure(dup_player, 0, "Inventory 重复 Slot")
+    no_slot = bytearray()
+    nbt_byte(no_slot, "Count", 1)
+    nbt_string(no_slot, "Name", "minecraft:stone")
+    no_slot.append(0)
+    no_slot_player, _, _ = make_player_nbt(items={0: bytes(no_slot)},
+                                           selected=0)
+    expect_patch_failure(no_slot_player, 0, "Inventory 物品缺 Slot")
+    dup_selected = bytearray()
+    nbt_int(dup_selected, "SelectedInventorySlot", 4)
+    dup_sel_player, _, _ = make_player_nbt(
+        items={0: apple}, selected=2,
+        extra_fields=bytes(dup_selected))
+    expect_patch_failure(dup_sel_player, 3,
+                         "重复 SelectedInventorySlot 且 slot<9")
+    patched = patch_player_inventory(dup_sel_player,
+                                     "minecraft:barrier", 10, 1,
+                                     "", (1, 1, 1))
+    check(patched.count(b"SelectedInventorySlot") == 2,
+          "slot>=9 重复 Selected 原样保留两份")
 
 
 # ================= 网易加解密往返（镜像 SaveCrypto.swift） =================
@@ -2463,7 +3369,7 @@ def crypto_tests(work_root):
           "恢复备份写回原文件且 .bak 保留")
 
     # 静态核对 Swift 侧：GPL 头、魔数/密钥、注入入口、默认另外导出、
-    # 闪退回退项不加回、版本 0.2.5 (16)
+    # 闪退回退项不加回、版本 0.2.6 (17)
     here = Path(__file__).resolve().parent
     crypto_swift = (here.parent / "App" / "SaveCrypto.swift").read_text(
         encoding="utf-8")
@@ -2501,13 +3407,34 @@ def crypto_tests(work_root):
           and "解密后的存档" not in zip_swift,
           "静态: 旧错误文案已更新（不再要求先解密）")
     for banned in ("keyboardShortcut", "ViewThatFits",
-                   "Picker(selection", ".pickerStyle(.segmented)"):
+                   "Picker(selection", ".pickerStyle(.segmented)",
+                   "presentationSizing", ".material", "onHover"):
         check(banned not in content_swift
               and banned not in crypto_swift,
               "静态: 闪退回退项未加回 %s" % banned)
-    check('MARKETING_VERSION: "0.2.5"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "16"' in project_yml,
-          "静态: 版本 v0.2.5 build 16")
+    # 背包预置 UI 静态核对：默认关、持久化键、胶囊/36 格/警告文案、
+    # 完成页结果行都在 ContentView 里
+    for needle, label in (
+            ("presetEnabled = false", "背包预置默认关"),
+            ("mapart.presetEnabled", "预置开关持久化"),
+            ("mapart.presetBlockId", "预置方块持久化"),
+            ("mapart.presetSlot", "预置格子持久化"),
+            ("mapart.presetCount", "预置数量持久化"),
+            ("mapart.presetStructureFollowsTemplate",
+             "结构名跟随持久化"),
+            ("背包预置方块", "预置卡片标题"),
+            ("方块类型", "方块类型胶囊区"),
+            ("放进哪一格（点选，背包满也替换该格）", "36 格点选标题"),
+            ("该格原物品会被替换掉", "替换警告文案"),
+            ("生存模式需创造 / OP", "生存需创造/OP 提示"),
+            ("跟随模板名", "结构名跟随开关"),
+            ("presetSlotGrid", "36 格网格"),
+            ("inventoryPreset: preset", "导入传预置参数"),
+            ("result.inventoryPreset.summary", "完成页预置结果")):
+        check(needle in content_swift, "静态: " + label)
+    check('MARKETING_VERSION: "0.2.6"' in project_yml
+          and 'CURRENT_PROJECT_VERSION: "17"' in project_yml,
+          "静态: 版本 v0.2.6 build 17")
 
 
 # ================= 主流程 =================
@@ -2656,6 +3583,7 @@ def main():
           "石英 dbDeltaBytes 与实测一致")
 
     synthetic_tests(work_root)
+    preset_tests(work_root)
     crypto_tests(work_root)
 
     info_after = scan_db(db)

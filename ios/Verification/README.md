@@ -4,15 +4,18 @@
 本机（Linux VM）无 Swift 工具链（`swift --version` 查无此命令），
 因此 Swift 代码本身**未编译、未运行**；验证分两层：
 
-## 1. Python 等价验证（已跑，529 项全过）
+## 1. Python 等价验证（已跑，636 项全过）
 
 ```
 python3 Verification/verify_port.py
 ```
 
 - 静态核对 Swift 源码：关键常量、API 名、中文报错文案与 Java 版
-  逐项对照（唯一预期差异：「导入参数为空」在 Swift 非可选
-  `Options` 下不可达）、无 UI 依赖、括号配平、SHA-256 回退常量表。
+  逐项对照（预期差异：「导入参数为空」在 Swift 非可选 `Options`
+  下不可达；安卓预置解析器内部异常「玩家 NBT 解析失败 @ 」在
+  Swift 版照工坊用无文案 PresetParseFailure、原因写报告）、
+  无 UI 依赖、括号配平、SHA-256 回退常量表、背包预置
+  常量/API/UI 文案与持久化键、闪退回退项未加回、版本 0.2.6 (17)。
 - 原语镜像：CRC32C 已知向量、纯 Swift SHA-256/inflate 回退的
   算法镜像（对 zlib 各等级原始 DEFLATE 流、stored 流、以及
   prototype-db 真实压缩块）、stored-block 编码、zlib 封装剥头尾
@@ -29,6 +32,19 @@ python3 Verification/verify_port.py
   原有记录聚合哈希不变。合成小库覆盖去重/复用/取消/
   MANIFEST padding+分片/.log seq 基线/超长模板名/
   孤儿表与旧日志忽略（只扫 MANIFEST 存活表与当前日志）。
+- 背包预置合成库（镜像 `InventoryPreset` /
+  `prepareInventoryPreset` / `patchPlayerInventory` /
+  `RawNbtScanner`，移植自工坊 iOS MusicExporter.swift）：
+  替换格 0 结构方块（未知字段/scriptData int32 长度/尾字节
+  逐字节保留、其他格原物品原始字节保留、不足 36 补空、
+  SelectedInventorySlot 同步、结构 tag data=2 尺寸
+  x=背板 2/y=行/z=列、internal key 排序与 seq 顺延）、
+  .log 更新优先与表更新优先、背包末格、无玩家/删除标记
+  （.log 与表内）/解析失败跳过且导入照常不合成玩家、
+  无 Inventory/Selected 插入、结构名空跟随模板名与无背板
+  x=1、默认关闭不写玩家、10 种隐藏方块 states/tag、
+  slot/count 夹回、不支持方块跳过、异常 Inventory
+  （>36/重复 Slot/缺 Slot/重复 Selected）放弃预置。
 - 网易加解密往返（镜像 `App/SaveCrypto.swift`，核心移植自存档解密
   DecryptEngine）：默认密钥/自定义密钥（CURRENT 明文反推）/长
   MANIFEST 号往返逐字节还原、.log 撞魔数不误判、LOCK/.log 不加密、
@@ -36,7 +52,7 @@ python3 Verification/verify_port.py
   全空正文往返、三格式（网易加密 zip/解密 zip/.mcworld）按 db
   魔数识别、直接注入镜像（临时校验→.bak 备份→原子替换、校验失败
   不碰原文件不覆盖旧备份、恢复备份）、静态核对 GPL-3.0 头/命名/
-  默认另外导出/导出跟随导入格式/闪退回退项未加回/版本 0.2.5 (16)。
+  默认另外导出/导出跟随导入格式/闪退回退项未加回/版本 0.2.6 (17)。
 - 存档块压缩类型实测：type 4 共 5,736 块、type 0 共 2 块，
   无 snappy/zlib 封装块。type 4 = 原始 DEFLATE
   （Java `Deflater(9, nowrap=true)`），Apple Compression 的
@@ -71,3 +87,6 @@ Swift 实测增量应与 Python 镜像同量级（Compression 5 级
   行为（格式口径已查证为原始 DEFLATE）。
 - 游戏内显示（与安卓版相同，未真机验证）：结构方块加载、
   朝向、背板贴合、`mapart:` 命名空间接受度、parentMapId=-1。
+- 背包预置真机效果：预置方块进背包后能否拿出/放下加载、
+  结构方块预填尺寸与朝向、生存/创造权限表现，未真机验证；
+  Swift UI（胶囊/36 格横滚/深浅色）未编译未截图验证。

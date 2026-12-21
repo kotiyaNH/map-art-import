@@ -176,6 +176,9 @@ public class EngineTest {
         // ---------- 5) 合成小库：去重/复用/取消/MANIFEST padding+分片/.log seq ----------
         syntheticTests(workRoot);
 
+        // ---------- 5c) 背包预置方块 ----------
+        presetTests(workRoot);
+
         // ---------- 5b) 网易加密往返 ----------
         cryptoTests(workRoot);
 
@@ -1305,4 +1308,402 @@ public class EngineTest {
                 }) == -1,
                 "estimateDelta 取消返回 -1");
     }
+
+    // ================= 背包预置测试 =================
+    // 合成库：CURRENT + MANIFEST(log=2,next=3,last=100) + 000002.log
+    // 里放玩家记录 WriteBatch，导入后独立读新表校验玩家记录。
+
+    static void presetTests(File workRoot) throws Exception {
+        System.out.println("[5c] 背包预置：替换格/未知字段/.log 最新/无玩家跳过/"
+                + "结构预填/快捷栏选中格");
+
+        // A) 替换快捷栏第 1 格（原钻石被替换）、未知字段保留、结构名/尺寸
+        //    预填（2 列 x 3 行带背板 -> x=2,y=3,z=2）、SelectedInventorySlot
+        //    已存在（原 5）同步为 0
+        File dbA = makePresetDb(workRoot, "preset-a",
+                writeBatch(1000, 1, "~local_player",
+                        playerNbt(36, "keep-me-A", 5, null, false)));
+        MapArtEngine.Options oA = options(2, 3, 8, "mapart:预置A", "预置A",
+                MapArtEngine.Backing.SMOOTH_STONE);
+        oA.presetEnabled = true;
+        oA.presetBlockId = "minecraft:structure_block";
+        oA.presetSlot = 0;
+        oA.presetCount = 2;
+        oA.presetStructureName = ""; // 空白跟随模板名
+        List<byte[]> tilesA = new ArrayList<>();
+        for (int i = 0; i < 6; i++) tilesA.add(solidTile(21 + i));
+        MapArtEngine.Result rA = MapArtEngine.importTiles(dbA, tilesA, oA, null);
+        check(rA.presetApplied, "A 预置已应用");
+        check(rA.presetReport != null && rA.presetReport.contains("结构方块")
+                && rA.presetReport.contains("快捷栏第 1 格"),
+                "A 报告含方块名+格子位置: " + rA.presetReport);
+        List<RawEntry> entriesA = readTable(newestTable(dbA), true);
+        check(entriesA.size() == rA.newMapCount + 2,
+                "A 新表条目=地图+模板+玩家（实际 " + entriesA.size() + "）");
+        RawEntry playerA = findEntry(entriesA, "~local_player");
+        check(playerA != null, "A 新表含 ~local_player 记录");
+        long templateSeq = -1;
+        for (RawEntry e : entriesA) {
+            if (new String(e.userKey, StandardCharsets.UTF_8)
+                    .startsWith("structuretemplate_")) templateSeq = e.seq;
+        }
+        check(playerA.seq > templateSeq,
+                "A 玩家记录 seq 顺延在模板之后（内部键排序 ~ 最大）");
+        Map<String, Object> rootA = parseNbt(playerA.value);
+        check("keep-me-A".equals(rootA.get("UnknownMarker")),
+                "A 未知字段 UnknownMarker 原样保留");
+        check(asLong(rootA.get("UniqueID")) == 12345, "A UniqueID 原样保留");
+        check(asLong(rootA.get("SelectedInventorySlot")) == 0,
+                "A SelectedInventorySlot 已存在时同步为格 0");
+        List<Object> invA = inventoryOf(rootA);
+        check(invA.size() == 36, "A 背包仍 36 格");
+        Map<String, Object> itemA = itemAtSlot(invA, 0);
+        check(itemA != null && "minecraft:structure_block".equals(itemA.get("Name"))
+                && asLong(itemA.get("Count")) == 2,
+                "A 格 0 已替换为结构方块 x2（原钻石被替换）");
+        Map<String, Object> itemA1 = itemAtSlot(invA, 1);
+        check(itemA1 != null && "minecraft:stone".equals(itemA1.get("Name")),
+                "A 格 1 原物品保留");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tagA = (Map<String, Object>) itemA.get("tag");
+        check(tagA != null && asLong(tagA.get("data")) == 2
+                && "mapart:预置A".equals(tagA.get("structureName")),
+                "A 结构方块加载模式 data=2、结构名跟随模板名");
+        check(asLong(tagA.get("xStructureSize")) == 2
+                && asLong(tagA.get("yStructureSize")) == 3
+                && asLong(tagA.get("zStructureSize")) == 2,
+                "A 结构尺寸 x=2(带背板) y=3(行) z=2(列)");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> blockA = (Map<String, Object>) itemA.get("Block");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> statesA = blockA == null ? null
+                : (Map<String, Object>) blockA.get("states");
+        check(statesA != null && "load".equals(statesA.get("structure_block_type")),
+                "A 结构方块 states.structure_block_type=load");
+
+        // A2) scriptData int32 长度模式 + 背包格（slot>=9 不动选中格）
+        //     + 光源方块 states；字节级核对未知内容原样保留
+        String script = "hello-script-data-keep";
+        File dbA2 = makePresetDb(workRoot, "preset-a2",
+                writeBatch(1000, 1, "~local_player",
+                        playerNbt(36, "keep-me-A2", 7, script, true)));
+        MapArtEngine.Options oA2 = options(1, 1, 8, "mapart:预置A2", "预置A2",
+                MapArtEngine.Backing.NONE);
+        oA2.presetEnabled = true;
+        oA2.presetBlockId = "minecraft:light_block";
+        oA2.presetSlot = 10;
+        oA2.presetCount = 64;
+        MapArtEngine.Result rA2 = MapArtEngine.importTiles(dbA2,
+                Collections.singletonList(solidTile(31)), oA2, null);
+        check(rA2.presetApplied && rA2.presetReport.contains("光源方块")
+                && rA2.presetReport.contains("背包第 2 格"),
+                "A2 scriptData int32 玩家预置成功: " + rA2.presetReport);
+        RawEntry playerA2 = findEntry(readTable(newestTable(dbA2), true),
+                "~local_player");
+        check(playerA2 != null
+                && containsBytes(playerA2.value, script.getBytes(StandardCharsets.UTF_8))
+                && containsBytes(playerA2.value,
+                        "keep-me-A2".getBytes(StandardCharsets.UTF_8))
+                && containsBytes(playerA2.value,
+                        "minecraft:light_block".getBytes(StandardCharsets.UTF_8))
+                && containsBytes(playerA2.value,
+                        "block_light_level".getBytes(StandardCharsets.UTF_8)),
+                "A2 scriptData/未知字段字节保留、光源方块已写入");
+        check(containsBytes(playerA2.value, selectedFieldBytes(7))
+                && !containsBytes(playerA2.value, selectedFieldBytes(10)),
+                "A2 选背包格不动 SelectedInventorySlot（仍为 7）");
+
+        // B1) .log 中更新的玩家记录优先（同文件两个 batch，seq 大的胜）
+        File dbB = makePresetDb(workRoot, "preset-b",
+                writeBatch(1000, 1, "~local_player",
+                        playerNbt(36, "OLD-player", 0, null, false)),
+                writeBatch(2000, 1, "~local_player",
+                        playerNbt(36, "NEW-player", 0, null, false)));
+        MapArtEngine.Options oB = options(1, 1, 8, "mapart:预置B", "预置B",
+                MapArtEngine.Backing.NONE);
+        oB.presetEnabled = true;
+        oB.presetBlockId = "minecraft:barrier";
+        oB.presetSlot = 0;
+        oB.presetCount = 1;
+        MapArtEngine.Result rB = MapArtEngine.importTiles(dbB,
+                Collections.singletonList(solidTile(32)), oB, null);
+        RawEntry playerB = findEntry(readTable(newestTable(dbB), true),
+                "~local_player");
+        check(rB.presetApplied && playerB != null
+                && containsBytes(playerB.value,
+                        "NEW-player".getBytes(StandardCharsets.UTF_8))
+                && !containsBytes(playerB.value,
+                        "OLD-player".getBytes(StandardCharsets.UTF_8)),
+                "B1 .log 最新玩家记录优先");
+
+        // B2) 最新玩家记录为删除标记：跳过预置、导入照常、不写玩家记录
+        File dbB2 = makePresetDb(workRoot, "preset-b2",
+                writeBatch(1000, 1, "~local_player",
+                        playerNbt(36, "gone-player", 0, null, false)),
+                writeBatch(2000, 0, "~local_player", null));
+        MapArtEngine.Options oB2 = options(1, 1, 8, "mapart:预置B2", "预置B2",
+                MapArtEngine.Backing.NONE);
+        oB2.presetEnabled = true;
+        MapArtEngine.Result rB2 = MapArtEngine.importTiles(dbB2,
+                Collections.singletonList(solidTile(33)), oB2, null);
+        check(!rB2.presetApplied && rB2.presetReport != null
+                && rB2.presetReport.contains("已被删除"),
+                "B2 删除标记跳过并报告原因: " + rB2.presetReport);
+        check(findEntry(readTable(newestTable(dbB2), true), "~local_player") == null
+                && findEntry(readTable(newestTable(dbB2), true),
+                        "structuretemplate_mapart:预置B2") != null,
+                "B2 不写玩家记录、模板照常写入");
+
+        // C) 无玩家记录：跳过、不合成默认玩家；预置关时报告为 null
+        File dbC = makePresetDb(workRoot, "preset-c");
+        MapArtEngine.Options oC = options(1, 1, 8, "mapart:预置C", "预置C",
+                MapArtEngine.Backing.NONE);
+        oC.presetEnabled = true;
+        MapArtEngine.Result rC = MapArtEngine.importTiles(dbC,
+                Collections.singletonList(solidTile(34)), oC, null);
+        check(!rC.presetApplied && rC.presetReport != null
+                && rC.presetReport.contains("没有本地玩家记录"),
+                "C 无玩家跳过并报告原因: " + rC.presetReport);
+        check(findEntry(readTable(newestTable(dbC), true), "~local_player") == null,
+                "C 不合成默认玩家记录");
+        MapArtEngine.Options oC2 = options(1, 1, 8, "mapart:预置C2", "预置C2",
+                MapArtEngine.Backing.NONE);
+        MapArtEngine.Result rC2 = MapArtEngine.importTiles(dbC,
+                Collections.singletonList(solidTile(35)), oC2, null);
+        check(!rC2.presetApplied && rC2.presetReport == null,
+                "C 预置关时无报告（完成页不显示）");
+
+        // D) 无 Inventory 字段 + 无 SelectedInventorySlot：两者都插入
+        File dbD = makePresetDb(workRoot, "preset-d",
+                writeBatch(1000, 1, "~local_player",
+                        playerNbtNoInventory("keep-me-D")));
+        MapArtEngine.Options oD = options(1, 1, 8, "mapart:预置D", "预置D",
+                MapArtEngine.Backing.NONE);
+        oD.presetEnabled = true;
+        oD.presetBlockId = "minecraft:command_block";
+        oD.presetSlot = 3;
+        oD.presetCount = 1;
+        MapArtEngine.Result rD = MapArtEngine.importTiles(dbD,
+                Collections.singletonList(solidTile(36)), oD, null);
+        RawEntry playerD = findEntry(readTable(newestTable(dbD), true),
+                "~local_player");
+        Map<String, Object> rootD = parseNbt(playerD.value);
+        List<Object> invD = inventoryOf(rootD);
+        Map<String, Object> itemD = itemAtSlot(invD, 3);
+        check(rD.presetApplied && invD.size() == 36
+                && itemD != null
+                && "minecraft:command_block".equals(itemD.get("Name"))
+                && asLong(rootD.get("SelectedInventorySlot")) == 3
+                && "keep-me-D".equals(rootD.get("UnknownMarker")),
+                "D 无 Inventory/选中格字段时插入两者、未知字段保留");
+
+        // E) 背包 list 不足 36 格补空 + 自定义结构名 + 无背板 x=1
+        File dbE = makePresetDb(workRoot, "preset-e",
+                writeBatch(1000, 1, "~local_player",
+                        playerNbt(5, "keep-me-E", 0, null, false)));
+        MapArtEngine.Options oE = options(1, 1, 8, "mapart:预置E", "预置E",
+                MapArtEngine.Backing.NONE);
+        oE.presetEnabled = true;
+        oE.presetBlockId = "minecraft:structure_block";
+        oE.presetSlot = 20;
+        oE.presetCount = 1;
+        oE.presetStructureName = "custom:我的结构";
+        MapArtEngine.Result rE = MapArtEngine.importTiles(dbE,
+                Collections.singletonList(solidTile(37)), oE, null);
+        RawEntry playerE = findEntry(readTable(newestTable(dbE), true),
+                "~local_player");
+        Map<String, Object> rootE = parseNbt(playerE.value);
+        List<Object> invE = inventoryOf(rootE);
+        Map<String, Object> itemE = itemAtSlot(invE, 20);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tagE = itemE == null ? null
+                : (Map<String, Object>) itemE.get("tag");
+        Map<String, Object> itemE5 = itemAtSlot(invE, 5);
+        check(rE.presetApplied && invE.size() == 36
+                && itemE != null
+                && "minecraft:structure_block".equals(itemE.get("Name"))
+                && tagE != null && "custom:我的结构".equals(tagE.get("structureName"))
+                && asLong(tagE.get("xStructureSize")) == 1
+                && asLong(tagE.get("yStructureSize")) == 1
+                && asLong(tagE.get("zStructureSize")) == 1
+                && itemE5 != null && "".equals(itemE5.get("Name")),
+                "E 不足 36 格补空、自定义结构名、无背板尺寸 x=1");
+
+        // F) 玩家数据损坏：跳过预置、导入照常
+        File dbF = makePresetDb(workRoot, "preset-f",
+                writeBatch(1000, 1, "~local_player",
+                        new byte[]{10, 0, 0, 99, 1, 2, 3}));
+        MapArtEngine.Options oF = options(1, 1, 8, "mapart:预置F", "预置F",
+                MapArtEngine.Backing.NONE);
+        oF.presetEnabled = true;
+        MapArtEngine.Result rF = MapArtEngine.importTiles(dbF,
+                Collections.singletonList(solidTile(38)), oF, null);
+        check(!rF.presetApplied && rF.presetReport != null
+                && rF.presetReport.contains("解析失败")
+                && findEntry(readTable(newestTable(dbF), true),
+                        "~local_player") == null
+                && findEntry(readTable(newestTable(dbF), true),
+                        "structuretemplate_mapart:预置F") != null,
+                "F 玩家数据损坏跳过预置、导入照常: " + rF.presetReport);
+    }
+
+    /** 合成预置测试库：MANIFEST(log=2,next=3,last=100) + .log batches。 */
+    static File makePresetDb(File workRoot, String name, byte[]... batches)
+            throws Exception {
+        File db = new File(workRoot, name);
+        if (!db.mkdirs()) throw new IOException("无法建预置测试库目录 " + name);
+        Files.write(new File(db, "CURRENT").toPath(),
+                "MANIFEST-000001\n".getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream edit = new ByteArrayOutputStream();
+        edit.write(varintEnc(2)); edit.write(varintEnc(2));
+        edit.write(varintEnc(3)); edit.write(varintEnc(3));
+        edit.write(varintEnc(4)); edit.write(varintEnc(100));
+        Files.write(new File(db, "MANIFEST-000001").toPath(),
+                logRecord(edit.toByteArray()));
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        for (byte[] batch : batches) log.write(logRecord(batch));
+        Files.write(new File(db, "000002.log").toPath(), log.toByteArray());
+        return db;
+    }
+
+    /** 单条目 WriteBatch：seq + count=1 + type/key(/value)。 */
+    static byte[] writeBatch(long seq, int type, String key, byte[] value)
+            throws Exception {
+        ByteArrayOutputStream batch = new ByteArrayOutputStream();
+        for (int i = 0; i < 8; i++) batch.write((int) (seq >> (8 * i)) & 0xFF);
+        for (int i = 0; i < 4; i++) batch.write((1 >> (8 * i)) & 0xFF);
+        byte[] k = key.getBytes(StandardCharsets.UTF_8);
+        batch.write(type);
+        batch.write(varintEnc(k.length)); batch.write(k);
+        if (type == 1) {
+            batch.write(varintEnc(value.length)); batch.write(value);
+        }
+        return batch.toByteArray();
+    }
+
+    static RawEntry findEntry(List<RawEntry> entries, String key) {
+        for (RawEntry e : entries) {
+            if (key.equals(new String(e.userKey, StandardCharsets.UTF_8))) return e;
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<Object> inventoryOf(Map<String, Object> root) {
+        Object inv = root.get("Inventory");
+        return inv instanceof List ? (List<Object>) inv : Collections.emptyList();
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> itemAtSlot(List<Object> inventory, int slot) {
+        for (Object o : inventory) {
+            Map<String, Object> item = (Map<String, Object>) o;
+            if (asLong(item.get("Slot")) == slot) return item;
+        }
+        return null;
+    }
+
+    static boolean containsBytes(byte[] hay, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= hay.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (hay[i + j] != needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** SelectedInventorySlot 字段的完整字节（类型+名+int 值）。 */
+    static byte[] selectedFieldBytes(int value) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        fInt(out, "SelectedInventorySlot", value);
+        return out.toByteArray();
+    }
+
+    // ---- 测试用 NBT 小端写入 ----
+    static void putName(ByteArrayOutputStream out, String name) throws Exception {
+        byte[] b = name.getBytes(StandardCharsets.UTF_8);
+        out.write(b.length & 0xFF);
+        out.write((b.length >> 8) & 0xFF);
+        out.write(b);
+    }
+
+    static void fByte(ByteArrayOutputStream out, String name, int v) throws Exception {
+        out.write(1); putName(out, name); out.write(v & 0xFF);
+    }
+
+    static void fInt(ByteArrayOutputStream out, String name, int v) throws Exception {
+        out.write(3); putName(out, name);
+        for (int i = 0; i < 4; i++) out.write((v >> (8 * i)) & 0xFF);
+    }
+
+    static void fLong(ByteArrayOutputStream out, String name, long v) throws Exception {
+        out.write(4); putName(out, name);
+        for (int i = 0; i < 8; i++) out.write((int) (v >> (8 * i)) & 0xFF);
+    }
+
+    static void fString(ByteArrayOutputStream out, String name, String v)
+            throws Exception {
+        out.write(8); putName(out, name); putName(out, v);
+    }
+
+    /** 背包物品 compound 体：格 0 放钻石（验替换），其余石头。 */
+    static byte[] itemBody(int slot) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        fString(out, "Name", slot == 0 ? "minecraft:diamond" : "minecraft:stone");
+        fByte(out, "Count", slot == 0 ? 3 : 1);
+        fByte(out, "Slot", slot);
+        out.write(0);
+        return out.toByteArray();
+    }
+
+    /**
+     * 合成玩家 NBT：UniqueID + 未知标记字段 + 可选 scriptData +
+     * Inventory(itemCount 格) + 可选 SelectedInventorySlot + Pos。
+     * selected<0 表示无该字段；script 为 null 表示无 scriptData。
+     */
+    static byte[] playerNbt(int itemCount, String marker, int selected,
+                            String script, boolean scriptInt32) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(10); putName(out, "");
+        fLong(out, "UniqueID", 12345);
+        fString(out, "UnknownMarker", marker);
+        if (script != null) {
+            out.write(8); putName(out, "scriptData");
+            byte[] b = script.getBytes(StandardCharsets.UTF_8);
+            if (scriptInt32) {
+                for (int i = 0; i < 4; i++) out.write((b.length >> (8 * i)) & 0xFF);
+            } else {
+                out.write(b.length & 0xFF);
+                out.write((b.length >> 8) & 0xFF);
+            }
+            out.write(b);
+        }
+        out.write(9); putName(out, "Inventory");
+        out.write(10);
+        for (int i = 0; i < 4; i++) out.write((itemCount >> (8 * i)) & 0xFF);
+        for (int i = 0; i < itemCount; i++) out.write(itemBody(i));
+        if (selected >= 0) fInt(out, "SelectedInventorySlot", selected);
+        out.write(9); putName(out, "Pos");
+        out.write(5);
+        for (int i = 0; i < 4; i++) out.write((3 >> (8 * i)) & 0xFF);
+        for (float f : new float[]{0.5f, 64f, 0.5f}) {
+            int bits = Float.floatToIntBits(f);
+            for (int i = 0; i < 4; i++) out.write((bits >> (8 * i)) & 0xFF);
+        }
+        out.write(0);
+        return out.toByteArray();
+    }
+
+    /** 无 Inventory、无 SelectedInventorySlot 的玩家 NBT。 */
+    static byte[] playerNbtNoInventory(String marker) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(10); putName(out, "");
+        fLong(out, "UniqueID", 12345);
+        fString(out, "UnknownMarker", marker);
+        out.write(0);
+        return out.toByteArray();
+    }
+
 }

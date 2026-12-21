@@ -18,7 +18,8 @@
 - 三屏流程：选存档（三种格式，解压到副本、加密的在副本里解密）+ 选图片
   （相册 / 文件）→ 设置拼图（宽高 1–16、画质 原图/均衡/省体积、适配
   裁剪/留边/拉伸、边色、背板 平滑石头/石英块/无、模板名与地图画名可中文、
-  预计增量实时算）→ 导入完成（复制模板名、选导出格式与写到哪里、
+  背包预置方块（默认关，见下）、预计增量实时算）→ 导入完成（复制模板名、
+  选导出格式与写到哪里、
   保存 / 分享 / 直接注入）。
 - 界面：iOS 26 原生风（实色分层：栏 systemBackground 纯实色+发丝描边、
   按钮 secondarySystemBackground 胶囊，两层色差分开；v0.2.1 闪退修复后
@@ -34,11 +35,26 @@
   （Documents：导入的存档、导入的图片、导出）+ 临时区。外部存档/图片
   经系统选择器导入一次后副本存入应用文件区，导出落在 Documents/导出；
   沙盒限制不能浏览整个设备。
-- 引擎：`App/MapArtEngine.swift`（扫描 / 去重 / 量化 / 写 SSTable + 结构模板）。
+- 背包预置方块（与 MC 音乐工坊同款，移植自其 iOS
+  `MusicExporter.swift` 背包预置实现）：设置区卡片默认关，开启后选
+  10 种隐藏方块（结构/命令/连锁/循环/屏障/光源/结构空位/拒绝/
+  允许/边界）胶囊、数量 1–64、36 格点选（上 27 背包 + 下 9 快捷栏，
+  44pt 格横向滚动），导入时把方块替换塞进玩家背包指定格（该格原
+  物品被替换）；结构方块结构名默认跟随本次模板名（可改、跟随状态
+  持久化），预填加载模式与尺寸（厚=带背板 2/无背板 1、行、列），
+  进游戏拿出来放下就能加载。引擎按 seq 取 `~local_player` 最新
+  记录（表 + .log）字节级 patch（未知字段原样保留、无 Inventory
+  插入、不足 36 补空、快捷栏格同步 SelectedInventorySlot），patch
+  记录进同一张新 SSTable；无玩家/删除标记/解析失败跳过预置、导入
+  照常（不合成默认玩家），完成页显示预置结果或跳过原因。生存模式
+  需创造 / OP 才能使用这些方块。开关/方块/格子/数量/结构名跟随
+  全部持久化。
+- 引擎：`App/MapArtEngine.swift`（扫描 / 去重 / 量化 / 写 SSTable +
+  结构模板 + 背包预置 patch）。
 - zip 解压 / 打包：`App/ZipArchive.swift`，无第三方库，中央目录解析 +
   Compression 框架流式 inflate/deflate，CRC32 校验，路径穿越防护。
 - 工程：XcodeGen（`project.yml`），包名 `ci.kz.kotiya.mapart`，最低 iOS 26，
-  版本 0.2.5 (16)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
+  版本 0.2.6 (17)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
 - 构建：`.github/workflows/ios.yml`（仓库根目录），macos + Xcode 26，未签名 IPA
   （需自签名安装），产物名 `map-art-import-ios`。
 - 图标：`scripts/make_icon.py` 生成（深绿底 + 展示框地图画 + 网格线）。

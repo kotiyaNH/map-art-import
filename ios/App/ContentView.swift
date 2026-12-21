@@ -461,6 +461,39 @@ final class MapArtModel: ObservableObject {
     @Published var templateName = "mapart:海报1" { didSet { persistSettings() } }
     @Published var artName = "海报1" { didSet { persistSettings() } }
 
+    // 背包预置方块（与 MC 音乐工坊同款，默认关）：导入时把隐藏
+    // 方块替换塞进玩家背包指定格。开关/方块/格子/数量/结构名
+    // 是否跟随模板名都持久化；结构名跟随时默认填本次模板名，
+    // 手改输入框自动切到不跟随，重新打开「跟随模板名」恢复。
+    @Published var presetEnabled = false { didSet { persistSettings() } }
+    @Published var presetBlockId = "minecraft:structure_block" {
+        didSet { persistSettings() }
+    }
+    @Published var presetSlot = 0 { didSet { persistSettings() } }
+    @Published var presetCount = 1 { didSet { persistSettings() } }
+    @Published var presetStructureName = "" {
+        didSet { persistSettings() }
+    }
+    @Published var presetStructureFollowsTemplate = true {
+        didSet { persistSettings() }
+    }
+
+    /// 结构名实际值：跟随时是本次模板名，不跟随时是手填值
+    /// （手填为空时引擎兜底用模板名，这里显示空方便改）。
+    var effectivePresetStructureName: String {
+        presetStructureFollowsTemplate
+            ? normalizedTemplateName : presetStructureName
+    }
+
+    /// 传给引擎的预置参数快照（结构名跟随时传空，引擎用模板名）。
+    var inventoryPresetOptions: MapArtEngine.InventoryPreset {
+        MapArtEngine.InventoryPreset(
+            enabled: presetEnabled, blockId: presetBlockId,
+            slot: presetSlot, count: presetCount,
+            structureName: presetStructureFollowsTemplate
+                ? "" : presetStructureName)
+    }
+
     private var backingIndex: Int {
         switch backing {
         case .smoothStone: return 0
@@ -479,11 +512,33 @@ final class MapArtModel: ObservableObject {
         defaults.set(backingIndex, forKey: "mapart.backing")
         defaults.set(templateName, forKey: "mapart.templateName")
         defaults.set(artName, forKey: "mapart.artName")
+        defaults.set(presetEnabled, forKey: "mapart.presetEnabled")
+        defaults.set(presetBlockId, forKey: "mapart.presetBlockId")
+        defaults.set(presetSlot, forKey: "mapart.presetSlot")
+        defaults.set(presetCount, forKey: "mapart.presetCount")
+        defaults.set(presetStructureName,
+                     forKey: "mapart.presetStructureName")
+        defaults.set(presetStructureFollowsTemplate,
+                     forKey: "mapart.presetStructureFollowsTemplate")
     }
 
     /// 读回上次设置，逐项夹回合法范围（默认值被改坏也不崩、不越界）。
     private func loadPersistedSettings() {
         let defaults = UserDefaults.standard
+        // 预置项先全部读进局部变量再赋值：赋值触发的 persistSettings
+        // 会整表回写，不能让还没读的项被默认值覆盖。
+        let savedPresetEnabled =
+            defaults.object(forKey: "mapart.presetEnabled") as? Bool
+        let savedPresetBlockId =
+            defaults.string(forKey: "mapart.presetBlockId")
+        let savedPresetSlot =
+            defaults.object(forKey: "mapart.presetSlot") as? Int
+        let savedPresetCount =
+            defaults.object(forKey: "mapart.presetCount") as? Int
+        let savedPresetStructureName =
+            defaults.string(forKey: "mapart.presetStructureName")
+        let savedPresetFollows = defaults.object(
+            forKey: "mapart.presetStructureFollowsTemplate") as? Bool
         if defaults.object(forKey: "mapart.gridW") != nil {
             gridW = min(16, max(1, defaults.integer(forKey: "mapart.gridW")))
         }
@@ -513,6 +568,27 @@ final class MapArtModel: ObservableObject {
         }
         if let name = defaults.string(forKey: "mapart.artName"), name.count <= 128 {
             artName = name
+        }
+        if let savedPresetEnabled {
+            presetEnabled = savedPresetEnabled
+        }
+        if let savedPresetBlockId,
+           MapArtEngine.InventoryPreset.hiddenBlocks.contains(
+               where: { $0.id == savedPresetBlockId }) {
+            presetBlockId = savedPresetBlockId
+        }
+        if let savedPresetSlot {
+            presetSlot = min(35, max(0, savedPresetSlot))
+        }
+        if let savedPresetCount {
+            presetCount = min(64, max(1, savedPresetCount))
+        }
+        if let savedPresetStructureName,
+           savedPresetStructureName.count <= 256 {
+            presetStructureName = savedPresetStructureName
+        }
+        if let savedPresetFollows {
+            presetStructureFollowsTemplate = savedPresetFollows
         }
     }
     @Published var processedImage: UIImage?
@@ -552,7 +628,7 @@ final class MapArtModel: ObservableObject {
     /// 版本号读 Bundle（project.yml MARKETING_VERSION），界面不写死。
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-            as? String ?? "0.2.5"
+            as? String ?? "0.2.6"
     }
 
     var canProceed: Bool { worldRoot != nil && sourceImage != nil && busyMessage == nil }
@@ -625,6 +701,47 @@ final class MapArtModel: ObservableObject {
         return nil // 空名允许，引擎会用模板名冒号后的部分
     }
 
+    /// 预置结构名校验：只在开启预置+结构方块+手填时查（跟随时
+    /// 就是模板名，模板名校验已覆盖）；手填为空允许，引擎兜底
+    /// 用模板名。规则与模板名一致，填错进游戏加载不到。
+    var presetStructureNameError: String? {
+        guard presetEnabled,
+              presetBlockId == "minecraft:structure_block",
+              !presetStructureFollowsTemplate else { return nil }
+        let trimmed = presetStructureName.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        if trimmed.contains("：") {
+            return "结构名冒号要用英文冒号 :，比如 mapart:海报1"
+        }
+        if trimmed.unicodeScalars.count > 128 {
+            return "结构名太长了，控制在 128 个字以内"
+        }
+        let parts = trimmed.split(separator: ":",
+                                  omittingEmptySubsequences: false)
+        if parts.count != 2 {
+            return "结构名要带命名空间，比如 mapart:海报1"
+        }
+        let namespace = String(parts[0])
+        let name = String(parts[1])
+        if namespace.isEmpty || name.isEmpty {
+            return "结构名冒号前后都不能为空，比如 mapart:海报1"
+        }
+        if !namespace.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber
+            || $0 == "_" || $0 == "-" || $0 == ".") }) {
+            return "结构名冒号前只能用英文字母、数字和 _ . -"
+        }
+        if name.contains(where: { $0.isWhitespace
+            || "\\:*?\"<>|".contains($0) })
+            || Self.hasControlScalar(name) {
+            return "结构名不能有空格和 \\ : * ? \" < > | 这些符号"
+        }
+        if name.hasPrefix("/") || name.hasSuffix("/") || name.contains("//") {
+            return "结构名里的斜杠位置不对"
+        }
+        return nil
+    }
+
     var templateNameTaken: Bool {
         let target = normalizedTemplateName
         return templateNames.contains { existing in
@@ -651,9 +768,13 @@ final class MapArtModel: ObservableObject {
     /// 当前设置对应的导入标识：pending 打包恢复靠它判断设置改没改。
     /// 拼图由源图代际+宽高+适配+边色唯一决定，不用比图片对象本身。
     var currentImportKey: String {
+        // 背包预置也进标识：引擎已写入但打包失败时改了预置，
+        // 不能只重新打包冒充新设置（预置没写进副本）。
         [normalizedTemplateName, effectiveArtName,
          "\(gridW)", "\(gridH)", "\(quantBits)", "\(backing)",
-         "\(adapt.rawValue)", "\(borderChoice)", "\(sourceGeneration)"]
+         "\(adapt.rawValue)", "\(borderChoice)", "\(sourceGeneration)",
+         "\(presetEnabled)", presetBlockId, "\(presetSlot)",
+         "\(presetCount)", effectivePresetStructureName]
             .joined(separator: "|")
     }
 
@@ -1134,6 +1255,7 @@ final class MapArtModel: ObservableObject {
         previewReady = false
         let w = gridW, h = gridH, adapt = adapt, border = borderChoice
         let quant = quantBits, backing = backing
+        let preset = inventoryPresetOptions
         // 估算用真实模板名/画名（长中文名会让模板记录变大，
         // 用占位名会低估；改名本身不触发重算，误差只剩名字长度差）。
         let tplName = normalizedTemplateName, art = effectiveArtName
@@ -1157,7 +1279,8 @@ final class MapArtModel: ObservableObject {
                 if tiles.count != w * h { return nil }
                 let options = MapArtEngine.Options(
                     width: w, height: h, quantBits: quant,
-                    templateName: tplName, artName: art, backing: backing)
+                    templateName: tplName, artName: art, backing: backing,
+                    inventoryPreset: preset)
                 let delta = MapArtEngine.estimateDelta(tiles: tiles, options: options)
                 // 预览显示量化后的像素（与写入存档一致，切画质预览跟着变）；
                 // processedCG 仍保留未量化拼图，导入时引擎自己量化，不双重量化。
@@ -1218,7 +1341,8 @@ final class MapArtModel: ObservableObject {
             errorMessage = "预览还在计算，等一下再导入"
             return
         }
-        if let nameError = templateNameError ?? artNameError {
+        if let nameError = templateNameError ?? artNameError
+            ?? presetStructureNameError {
             errorMessage = nameError
             return
         }
@@ -1243,6 +1367,7 @@ final class MapArtModel: ObservableObject {
         let adapter = makeProgress()
         let w = gridW, h = gridH, quant = quantBits, backing = backing
         let art = effectiveArtName
+        let preset = inventoryPresetOptions
         // 打包整个解压目录（照安卓）：存档根之外的兄弟文件/文件夹也保留，
         // 不能只打存档根把 zip 里其他文件丢掉。workDir 缺失时才退回根+前缀。
         let zipRoot = workDir ?? root
@@ -1289,7 +1414,8 @@ final class MapArtModel: ObservableObject {
                         }
                         let options = MapArtEngine.Options(
                             width: w, height: h, quantBits: quant,
-                            templateName: normalizedTemplate, artName: art, backing: backing)
+                            templateName: normalizedTemplate, artName: art,
+                            backing: backing, inventoryPreset: preset)
                         result = try MapArtEngine.importTiles(
                             dbDir: root.appendingPathComponent("db"),
                             tiles: tiles, options: options, progress: adapter)
@@ -1578,11 +1704,12 @@ final class MapArtModel: ObservableObject {
         busyMessage == nil && !rotating && worldRoot != nil
             && processedCG != nil && previewReady
             && templateNameError == nil && artNameError == nil
+            && presetStructureNameError == nil
             && (!templateNameTaken || pendingMatches)
     }
 
-    /// 编辑菜单「重置拼图设置」：尺寸/画质/适配/边色/背板/双命名回默认，
-    /// 已选存档和图片不动。
+    /// 编辑菜单「重置拼图设置」：尺寸/画质/适配/边色/背板/双命名/
+    /// 背包预置回默认，已选存档和图片不动。
     func resetSettings() {
         guard busyMessage == nil else { return }
         gridW = 4
@@ -1593,6 +1720,12 @@ final class MapArtModel: ObservableObject {
         backing = .smoothStone
         templateName = "mapart:海报1"
         artName = "海报1"
+        presetEnabled = false
+        presetBlockId = "minecraft:structure_block"
+        presetSlot = 0
+        presetCount = 1
+        presetStructureName = ""
+        presetStructureFollowsTemplate = true
         refreshPreview()
     }
 
@@ -1910,6 +2043,8 @@ struct ContentView: View {
         .onChange(of: model.adapt) { _, _ in model.refreshPreview() }
         .onChange(of: model.borderChoice) { _, _ in model.refreshPreview() }
         .onChange(of: model.backing) { _, _ in model.refreshPreview() }
+        // 预置开关影响预计增量（多一条玩家记录），重算估算
+        .onChange(of: model.presetEnabled) { _, _ in model.refreshPreview() }
     }
 
     private var alertTitle: String { confirmingClear ? "清空当前项目？" : "出问题了" }
@@ -2486,6 +2621,9 @@ struct ContentView: View {
                               + (model.adapt == .fit
                                  ? " · 边色\(borderLabel(model.borderChoice))" : ""))
                     treeChild("背板  \(backingLabel(model.backing))")
+                    treeChild(model.presetEnabled
+                              ? "背包预置  \(MapArtEngine.InventoryPreset.label(for: model.presetBlockId)) · 格 \(model.presetSlot) ×\(model.presetCount)"
+                              : "背包预置  关")
                     treeGroupTitle("命名")
                     treeChild("模板  \(model.normalizedTemplateName)")
                     treeChild("画名  \(model.effectiveArtName) \(numberingRange(w: model.gridW, h: model.gridH))")
@@ -2954,6 +3092,7 @@ struct ContentView: View {
                 if let nameError = model.artNameError {
                     panelNote(nameError, color: dangerText)
                 }
+                presetSection
                 propertyRow("预计增量") {
                     readOnlyField(model.sourceImage == nil ? "—"
                                   : model.estimate < 0 ? "计算中…"
@@ -2966,6 +3105,11 @@ struct ContentView: View {
                 if let result = model.result {
                     panelNote("地图记录：新建 \(result.newMapCount) 条 · 复用 \(result.reusedMapCount) 条",
                               color: secondaryText)
+                    if result.inventoryPreset.enabled {
+                        panelNote("背包预置：\(result.inventoryPreset.summary)",
+                                  color: result.inventoryPreset.applied
+                                      ? secondaryText : amberText)
+                    }
                 }
                 if let missing = missingHint {
                     Text(missing)
@@ -3012,6 +3156,233 @@ struct ContentView: View {
         .background(panelBg)
         .animation(.spring(response: 0.35, dampingFraction: 0.88),
                    value: model.adapt)
+    }
+
+    // MARK: 背包预置方块（设置区卡片，预览同款：胶囊选方块 +
+    // 36 格点选；组件写法与本页现有行一致，不引入已回退的
+    // 闪退嫌疑组件）
+
+    /// 胶囊短名（预览口径）：连锁/循环去掉「方块」才不截断。
+    private func presetCapsuleLabel(
+        _ block: MapArtEngine.InventoryPreset.HiddenBlock) -> String {
+        switch block.id {
+        case "minecraft:chain_command_block": return "连锁命令"
+        case "minecraft:repeating_command_block": return "循环命令"
+        default: return block.label
+        }
+    }
+
+    private var presetBlockRows:
+        [[MapArtEngine.InventoryPreset.HiddenBlock]] {
+        let blocks = MapArtEngine.InventoryPreset.hiddenBlocks
+        return stride(from: 0, to: blocks.count, by: 3).map {
+            Array(blocks[$0..<min($0 + 3, blocks.count)])
+        }
+    }
+
+    /// 结构名输入框绑定：跟随时显示本次模板名，手改即切不跟随。
+    private var presetStructureBinding: Binding<String> {
+        Binding(
+            get: { model.effectivePresetStructureName },
+            set: { newValue in
+                model.presetStructureFollowsTemplate = false
+                model.presetStructureName = String(newValue.prefix(256))
+            })
+    }
+
+    private var presetSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("背包预置方块")
+                        .font(.subheadline.weight(.semibold))
+                    Text("开启后导入时写入玩家背包，默认关")
+                        .font(.caption)
+                        .foregroundStyle(secondaryText)
+                }
+                Spacer(minLength: 0)
+                Toggle("背包预置方块", isOn: $model.presetEnabled)
+                    .labelsHidden()
+                    .frame(minWidth: 51, minHeight: 44)
+                    .accessibilityLabel("背包预置方块开关")
+            }
+            if model.presetEnabled {
+                presetEnabledBody
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(toolbarButtonBg,
+                    in: RoundedRectangle(cornerRadius: 16,
+                                         style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(borderColor, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private var presetEnabledBody: some View {
+        Text("方块类型")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(secondaryText)
+        VStack(spacing: 6) {
+            ForEach(Array(presetBlockRows.enumerated()),
+                    id: \.offset) { _, row in
+                HStack(spacing: 6) {
+                    ForEach(row, id: \.id) { block in
+                        Button {
+                            Haptics.selection()
+                            model.presetBlockId = block.id
+                        } label: {
+                            Text(presetCapsuleLabel(block))
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(ProButtonStyle(
+                            background: model.presetBlockId == block.id
+                                ? primaryBg : fieldBg,
+                            foreground: model.presetBlockId == block.id
+                                ? .white : .primary,
+                            border: borderColor, horizontalPadding: 4))
+                        .accessibilityLabel(
+                            "\(block.label)（\(block.id)）")
+                        .accessibilityAddTraits(
+                            model.presetBlockId == block.id
+                                ? .isSelected : [])
+                    }
+                    ForEach(0..<(3 - row.count), id: \.self) { _ in
+                        Color.clear
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }
+            }
+        }
+        if model.presetBlockId == "minecraft:structure_block" {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("结构名（默认填本次模板名）")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(secondaryText)
+                TextField("mapart:海报1", text: presetStructureBinding)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.done)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(fieldBg,
+                                in: RoundedRectangle(cornerRadius: 12,
+                                                     style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12,
+                                              style: .continuous)
+                        .stroke(borderColor, lineWidth: 1))
+                HStack(spacing: 10) {
+                    Text("跟随模板名")
+                        .font(.footnote)
+                        .foregroundStyle(secondaryText)
+                    Spacer(minLength: 0)
+                    Toggle("跟随模板名",
+                           isOn: $model.presetStructureFollowsTemplate)
+                        .labelsHidden()
+                        .frame(minWidth: 51, minHeight: 44)
+                        .accessibilityLabel("结构名跟随模板名开关")
+                }
+                if let nameError = model.presetStructureNameError {
+                    Text(nameError)
+                        .font(.caption)
+                        .foregroundStyle(dangerText)
+                }
+                Text("预填加载模式，尺寸 \(model.backing == .none ? 1 : 2)×\(model.gridH)×\(model.gridW)（厚×行×列，含背板时厚 2），放下就能加载整面墙。")
+                    .font(.caption)
+                    .foregroundStyle(secondaryText)
+            }
+        }
+        propertyRow("数量") {
+            compactStepper(value: $model.presetCount, label: "数量",
+                           maxValue: 64, unit: "个")
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            Text("放进哪一格（点选，背包满也替换该格）")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(secondaryText)
+            Text("上 27 格是背包，下 9 格是快捷栏；格子可左右滑动。")
+                .font(.caption)
+                .foregroundStyle(secondaryText)
+            presetSlotGrid
+        }
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(MapArtEngine.InventoryPreset.slotLabel(model.presetSlot)) · 该格原物品会被替换掉")
+                .font(.footnote.weight(.semibold))
+            Text("生存模式需创造 / OP 才能使用这些方块。存档没有玩家记录时会跳过预置，导入照常。")
+                .font(.caption)
+        }
+        .foregroundStyle(amberText)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(amberBg,
+                    in: RoundedRectangle(cornerRadius: 12,
+                                         style: .continuous))
+    }
+
+    /// 36 格点选：每格 44×44pt 命中区，9 列在窄面板里横向
+    /// 滚动（不把格子压到 44pt 以下），选中格绿色显方块简称。
+    private var presetSlotGrid: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 6) {
+                    presetSlotRow(Array(9..<18))
+                    presetSlotRow(Array(18..<27))
+                    presetSlotRow(Array(27..<36))
+                    Divider().overlay(borderColor)
+                    presetSlotRow(Array(0..<9))
+                }
+                .padding(.vertical, 2)
+            }
+            .onAppear {
+                proxy.scrollTo(model.presetSlot, anchor: .center)
+            }
+            .onChange(of: model.presetSlot) { _, slot in
+                proxy.scrollTo(slot, anchor: .center)
+            }
+        }
+    }
+
+    private func presetSlotRow(_ slots: [Int]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(slots, id: \.self) { slot in
+                Button {
+                    Haptics.selection()
+                    model.presetSlot = slot
+                } label: {
+                    Text(model.presetSlot == slot
+                         ? MapArtEngine.InventoryPreset.shortLabel(
+                            for: model.presetBlockId)
+                         : "\(slot)")
+                        .font(model.presetSlot == slot
+                              ? .subheadline.weight(.bold)
+                              : .footnote)
+                        .foregroundStyle(model.presetSlot == slot
+                                         ? Color.white : secondaryText)
+                        .frame(width: 44, height: 44)
+                        .background(model.presetSlot == slot
+                                    ? primaryBg : fieldBg,
+                                    in: RoundedRectangle(cornerRadius: 10,
+                                                         style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10,
+                                                  style: .continuous)
+                            .stroke(borderColor, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 10,
+                                                       style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .id(slot)
+                .accessibilityLabel(
+                    MapArtEngine.InventoryPreset.slotLabel(slot))
+                .accessibilityAddTraits(model.presetSlot == slot
+                                        ? .isSelected : [])
+            }
+        }
     }
 
     private var missingHint: String? {
@@ -3112,7 +3483,9 @@ struct ContentView: View {
     }
 
     /// 宽/高步进：− 数值 ＋，1…16，到界禁用（44pt 命中，比系统 Stepper 好按）。
-    private func compactStepper(value: Binding<Int>, label: String) -> some View {
+    private func compactStepper(value: Binding<Int>, label: String,
+                                maxValue: Int = 16,
+                                unit: String = "块") -> some View {
         HStack(spacing: 6) {
             Button {
                 Haptics.selection()
@@ -3120,7 +3493,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "minus")
                     .font(.subheadline.weight(.semibold))
-                    .frame(width: 42, height: 44)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(ProButtonStyle(background: fieldBg,
                                         foreground: .primary,
@@ -3132,20 +3505,20 @@ struct ContentView: View {
                 .font(.headline)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(fieldBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityLabel("\(label) \(value.wrappedValue) 块")
+                .accessibilityLabel("\(label) \(value.wrappedValue) \(unit)")
             Button {
                 Haptics.selection()
-                value.wrappedValue = min(16, value.wrappedValue + 1)
+                value.wrappedValue = min(maxValue, value.wrappedValue + 1)
             } label: {
                 Image(systemName: "plus")
                     .font(.subheadline.weight(.semibold))
-                    .frame(width: 42, height: 44)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(ProButtonStyle(background: fieldBg,
                                         foreground: .primary,
                                         border: borderColor,
                                         horizontalPadding: 0))
-            .disabled(value.wrappedValue >= 16)
+            .disabled(value.wrappedValue >= maxValue)
             .accessibilityLabel("\(label)增加")
         }
     }
@@ -3242,8 +3615,8 @@ struct ContentView: View {
         """
         1. 打开存档：网易加密存档、解密 zip、国际版 .mcworld 三种都能直接选，按 db 魔数自动识别，网易加密的自动解密（不用先用存档解密）。「打开存档」是应用文件区浏览器（导入过的存档都在里面）；第一次导入外部存档用「文件 → 从文件 App 打开存档」。导入只写副本，导入的副本会存进应用文件区方便下次打开。
         2. 选择图片：应用文件区、相册或文件都可以；图存反了用「旋转 90°」。
-        3. 右面板调宽/高（各 1…16 块）、画质、适配、背板，填模板名和地图画名。预览就是游戏内像素（最近邻渲染），点预览或左面板图层格可以选块，捏合缩放画布。
-        4. 点「导入生成」，完成页选导出格式（网易加密版 / 解密 zip / 国际版 .mcworld，默认跟随导入格式）和写到哪里：默认另外导出（原存档不动，保存到应用文件区「导出」或文件 App，或分享）；从应用文件区打开的存档可直接注入写回原文件（二次确认，注入前自动备份 .bak、校验后原子替换、失败回滚，完成页可恢复备份），外部打开的存档只能另外导出。进游戏用结构方块填模板名加载整面墙。
+        3. 右面板调宽/高（各 1…16 块）、画质、适配、背板，填模板名和地图画名。预览就是游戏内像素（最近邻渲染），点预览或左面板图层格可以选块，捏合缩放画布。需要的话打开「背包预置方块」（默认关）：选隐藏方块、数量和放进背包哪一格，导入时替换塞进玩家背包（该格原物品会被替换掉）；选结构方块时结构名默认跟随本次模板名、预填加载模式和尺寸，进游戏拿出来放下就能加载。存档没有玩家记录时会跳过预置，导入照常，完成页会写明。
+        4. 点「导入生成」，完成页选导出格式（网易加密版 / 解密 zip / 国际版 .mcworld，默认跟随导入格式）和写到哪里：默认另外导出（原存档不动，保存到应用文件区「导出」或文件 App，或分享）；从应用文件区打开的存档可直接注入写回原文件（二次确认，注入前自动备份 .bak、校验后原子替换、失败回滚，完成页可恢复备份），外部打开的存档只能另外导出。进游戏用结构方块填模板名加载整面墙（开了背包预置且成功时，背包里已经有预填好的结构方块）。
 
         文件浏览器：iOS 沙盒限制，只能浏览应用自己的文件区（应用文件区 / 导入的存档 / 导入的图片 / 导出 / 临时区），不能像电脑那样浏览整个设备；外部文件先经系统选择器导入一次，之后都在应用文件区里。
 
@@ -3358,6 +3731,10 @@ struct ContentView: View {
                                     : "+\(fmtBytes(result.dbDeltaBytes))")
                             infoRow("地图记录",
                                     "新建 \(result.newMapCount) 条 · 复用 \(result.reusedMapCount) 条")
+                            if result.inventoryPreset.enabled {
+                                infoRow("背包预置",
+                                        result.inventoryPreset.summary)
+                            }
                         } else {
                             infoRow("体积增量", "—")
                         }

@@ -28,7 +28,9 @@
 //  写入方式：新增一张压缩 SSTable（level 0，含新地图记录 + 结构模板
 //  记录）+ 向 MANIFEST 追加一条 VersionEdit。先写表并自校验（回读
 //  CRC、像素、模板字段），校验通过后才追加 MANIFEST；失败/取消删除
-//  新表、MANIFEST 截回原长度，不留半成品。
+//  新表、MANIFEST 截回原长度，不留半成品。背包预置开启时同一张表
+//  多一条 patch 后的 ~local_player 记录（移植自 MC 音乐工坊 iOS
+//  MusicExporter.swift，见 InventoryPreset 处说明）。
 //
 //  格式依据：幻想市存档实测 + prototype_inject.py /
 //  prototype_structure.py / prototype_structure_backed.py 原型
@@ -61,6 +63,113 @@ public enum MapArtEngine {
         case quartz
     }
 
+    /// 背包预置方块：导入时把隐藏方块替换塞进玩家背包指定格。
+    /// 默认关闭；关闭时写入条目与加此功能前完全一致。
+    /// 移植自 MC 音乐工坊 iOS `MusicExporter.swift` 的
+    /// `InventoryPreset` / `hiddenBlocks`（同仓已验证实现），
+    /// 差异：地图画版不合成默认玩家——存档没有玩家记录、
+    /// 最新记录是删除标记或玩家 NBT 解析失败时跳过预置，
+    /// 导入照常完成，结果在 `Result.inventoryPreset` 明示。
+    public struct InventoryPreset {
+        public var enabled: Bool
+        public var blockId: String
+        /// 背包格 0...35（0...8 快捷栏，9...35 背包），越界时夹回。
+        public var slot: Int
+        /// 数量 1...64，越界时夹回。
+        public var count: Int
+        /// 结构方块预填的结构名；空则用本次模板名。
+        public var structureName: String
+
+        public init(enabled: Bool = false,
+                    blockId: String = "minecraft:structure_block",
+                    slot: Int = 0, count: Int = 1,
+                    structureName: String = "") {
+            self.enabled = enabled
+            self.blockId = blockId
+            self.slot = slot
+            self.count = count
+            self.structureName = structureName
+        }
+
+        public struct HiddenBlock {
+            public var id: String
+            public var label: String
+            /// 格子选中时显示的一字简称。
+            public var shortLabel: String
+        }
+
+        /// 隐藏方块清单（id + 中文名），与工坊一致。
+        public static let hiddenBlocks: [HiddenBlock] = [
+            HiddenBlock(id: "minecraft:structure_block",
+                        label: "结构方块", shortLabel: "结"),
+            HiddenBlock(id: "minecraft:command_block",
+                        label: "命令方块", shortLabel: "命"),
+            HiddenBlock(id: "minecraft:chain_command_block",
+                        label: "连锁命令方块", shortLabel: "连"),
+            HiddenBlock(id: "minecraft:repeating_command_block",
+                        label: "循环命令方块", shortLabel: "循"),
+            HiddenBlock(id: "minecraft:barrier",
+                        label: "屏障", shortLabel: "屏"),
+            HiddenBlock(id: "minecraft:light_block",
+                        label: "光源方块", shortLabel: "光"),
+            HiddenBlock(id: "minecraft:structure_void",
+                        label: "结构空位", shortLabel: "空"),
+            HiddenBlock(id: "minecraft:deny",
+                        label: "拒绝方块", shortLabel: "拒"),
+            HiddenBlock(id: "minecraft:allow",
+                        label: "允许方块", shortLabel: "允"),
+            HiddenBlock(id: "minecraft:border_block",
+                        label: "边界方块", shortLabel: "界"),
+        ]
+
+        public static func label(for blockId: String) -> String {
+            hiddenBlocks.first { $0.id == blockId }?.label ?? blockId
+        }
+
+        public static func shortLabel(for blockId: String) -> String {
+            hiddenBlocks.first { $0.id == blockId }?.shortLabel ?? "?"
+        }
+
+        /// 格子的人话描述：快捷栏第 1 格（格 0）/ 背包第 1 格（格 9）。
+        public static func slotLabel(_ slot: Int) -> String {
+            let clamped = min(35, max(0, slot))
+            if clamped < 9 {
+                return "快捷栏第 \(clamped + 1) 格（格 \(clamped)）"
+            }
+            return "背包第 \(clamped - 8) 格（格 \(clamped)）"
+        }
+    }
+
+    /// 背包预置结果报告：未开启 / 已写入 / 已跳过（带原因）。
+    public struct InventoryPresetReport {
+        public var enabled: Bool
+        public var applied: Bool
+        public var blockId: String
+        public var blockLabel: String
+        /// 实际使用的格子（已夹回 0...35）。
+        public var slot: Int
+        /// 实际使用的数量（已夹回 1...64）。
+        public var count: Int
+        /// 结构方块实际预填的结构名；非结构方块或未开启为 nil。
+        public var structureName: String?
+        /// 跳过原因；已写入或未开启为 nil。
+        public var skippedReason: String?
+
+        /// 完成页一行文案。
+        public var summary: String {
+            if !enabled { return "未开启" }
+            if applied {
+                var text = blockLabel + " ×\(count) → "
+                    + InventoryPreset.slotLabel(slot)
+                if let structureName = structureName {
+                    text += " · 结构名 " + structureName
+                }
+                return text
+            }
+            return "已跳过：" + (skippedReason ?? "未知原因")
+        }
+    }
+
     public struct Options {
         public var width: Int
         public var height: Int
@@ -70,16 +179,20 @@ public enum MapArtEngine {
         public var artName: String?
         /// nil 时按默认带平滑石头背板处理（与 Java 版一致）。
         public var backing: Backing?
+        /// 背包预置方块（默认关）。
+        public var inventoryPreset: InventoryPreset
 
         public init(width: Int, height: Int, quantBits: Int = 5,
                     templateName: String, artName: String? = nil,
-                    backing: Backing? = nil) {
+                    backing: Backing? = nil,
+                    inventoryPreset: InventoryPreset = InventoryPreset()) {
             self.width = width
             self.height = height
             self.quantBits = quantBits
             self.templateName = templateName
             self.artName = artName
             self.backing = backing
+            self.inventoryPreset = inventoryPreset
         }
     }
 
@@ -94,6 +207,8 @@ public enum MapArtEngine {
         /// newMapCount + reusedMapCount == width * height。
         public var reusedMapCount: Int
         public var templateName: String
+        /// 背包预置结果（未开启时 enabled=false）。
+        public var inventoryPreset: InventoryPresetReport
     }
 
     public struct EngineException: Error, CustomStringConvertible, LocalizedError {
@@ -162,8 +277,10 @@ public enum MapArtEngine {
             }
         }
 
-        // 全量扫描：模板名 / 已有 mapId 与 map_uuid 引用 / 中心 / 已有地图颜色哈希 / seq
-        let s = try scan(dbDir: dbDir, progress: p, full: true)
+        // 全量扫描：模板名 / 已有 mapId 与 map_uuid 引用 / 中心 / 已有地图颜色哈希 / seq；
+        // 背包预置开启时顺带按 seq 追 ~local_player 最新记录（表 + .log）
+        let s = try scan(dbDir: dbDir, progress: p, full: true,
+                         trackPlayer: o.inventoryPreset.enabled)
         // 撞名按规范化名比：存档里已有 MapArt:x 时再导 mapart:x 是同一个模板。
         for existing in s.presentTemplates()
         where normalizeTemplateName(existing) == templateName {
@@ -235,6 +352,16 @@ public enum MapArtEngine {
                                           artName: artName)
         let templateKey = Array(("structuretemplate_" + templateName).utf8)
         entries.append(Entry(userKey: templateKey, value: templateValue))
+        // 背包预置：patch 最新玩家记录（无玩家/删除标记/解析失败则跳过，
+        // 报告带原因，导入照常；不合成默认玩家）。patch 记录进同一张
+        // 新 SSTable，seq 顺延；条目按 userKey 排序即 internal key
+        // 排序（userKey 互不相同，seq/type 不参与比较）。
+        let preset = prepareInventoryPreset(scan: s, options: o,
+                                            templateName: templateName,
+                                            backing: backing)
+        if let playerValue = preset.playerValue {
+            entries.append(Entry(userKey: localPlayerKey, value: playerValue))
+        }
         entries.sort { compareUnsigned($0.userKey, $1.userKey) < 0 }
 
         let seq0 = s.maxSeq + 1
@@ -295,7 +422,8 @@ public enum MapArtEngine {
             return Result(dbDeltaBytes: tableSize + appended,
                           newMapCount: needNew.count,
                           reusedMapCount: reusedCells,
-                          templateName: templateName)
+                          templateName: templateName,
+                          inventoryPreset: preset.report)
         } catch {
             if !manifestAppended {
                 // 回滚：删新表，MANIFEST 若被部分追加则截回原长度
@@ -348,7 +476,10 @@ public enum MapArtEngine {
         } else {
             templateEst = 200 + Int64(tiles.count) * 60
         }
-        return sum + templateEst + 160 // MANIFEST 追加估算
+        // 背包预置开启时新表多一条 patch 后的玩家记录：原玩家 NBT
+        // 大小未知（纯计算不扫盘），按压缩后约 4KB 粗估。
+        let presetEst: Int64 = o.inventoryPreset.enabled ? 4096 : 0
+        return sum + templateEst + presetEst + 160 // MANIFEST 追加估算
     }
 
     // ================= 校验与小工具 =================
@@ -694,8 +825,15 @@ public enum MapArtEngine {
     private final class Scan {
         let progress: (any Progress)?
         let full: Bool
+        /// 背包预置开启时追 ~local_player 最新记录（表 + .log 按 seq）。
+        let trackPlayer: Bool
         var recordCount: Int64 = 0
         var maxSeq: Int64 = 0
+        /// ~local_player 最新记录：seq / type（1=put，其余视为删除）/ 值。
+        /// localPlayerSeq < 0 表示从未出现。
+        var localPlayerSeq: Int64 = -1
+        var localPlayerType: Int = 0
+        var localPlayerValue: [UInt8]? = nil
         var templates: [String: TemplateState] = [:]
         var mapIds = Set<Int64>()            // 所有出现过的 map_ id（含已删）
         var presentMaps = Set<Int64>()
@@ -708,9 +846,11 @@ public enum MapArtEngine {
         var manifest: ManifestInfo!
         var maxExistingFileNum: Int64 = 0
 
-        init(progress: (any Progress)?, full: Bool) {
+        init(progress: (any Progress)?, full: Bool,
+             trackPlayer: Bool = false) {
             self.progress = progress
             self.full = full
+            self.trackPlayer = trackPlayer
         }
 
         func presentTemplates() -> Set<String> {
@@ -739,6 +879,14 @@ public enum MapArtEngine {
                                       done: recordCount, total: -1)
             }
             let isPut = type == 1
+            // 玩家记录按 seq 取最新（表先扫、.log 后扫，同 seq 后到者胜）；
+            // 最新是删除标记时 value 清空，预置按无玩家跳过。
+            if trackPlayer && userKey == MapArtEngine.localPlayerKey
+                && seq >= localPlayerSeq {
+                localPlayerSeq = seq
+                localPlayerType = type
+                localPlayerValue = isPut ? value : nil
+            }
             if MapArtEngine.startsWith(userKey, MapArtEngine.templatePrefix) {
                 let name = String(decoding: userKey[MapArtEngine.templatePrefix.count...],
                                   as: UTF8.self)
@@ -849,7 +997,8 @@ public enum MapArtEngine {
     }
 
     private static func scan(dbDir: URL, progress p: (any Progress)?,
-                             full: Bool) throws -> Scan {
+                             full: Bool,
+                             trackPlayer: Bool = false) throws -> Scan {
         if !isDirectory(dbDir) {
             throw MapArtEngine.EngineException("存档 db 目录不存在：" + dbDir.path)
         }
@@ -862,7 +1011,7 @@ public enum MapArtEngine {
         }
         var tables: [URL] = []
         var logs: [URL] = []
-        let s = Scan(progress: p, full: full)
+        let s = Scan(progress: p, full: full, trackPlayer: trackPlayer)
         for name in names {
             let f = dbDir.appendingPathComponent(name)
             if !isRegularFile(f) { continue }
@@ -1612,6 +1761,12 @@ public enum MapArtEngine {
         nbtName(&out, v)
     }
 
+    private static func nbtFloat(_ out: inout [UInt8], _ name: String, _ v: Float) {
+        out.append(5)
+        nbtName(&out, name)
+        writeIntLE(&out, Int32(bitPattern: v.bitPattern))
+    }
+
     private static func nbtCompound(_ out: inout [UInt8], _ name: String,
                                     _ body: [UInt8]) {
         out.append(10)
@@ -2057,6 +2212,395 @@ public enum MapArtEngine {
         }
         _ = try c.name()
         return try c.parseCompoundBody()
+    }
+
+    // ================= 背包预置方块（~local_player） =================
+    // 移植自 MC 音乐工坊 iOS MusicExporter.swift 的
+    // patchPlayerInventory / writeInventoryList / RawNbtScanner
+    // （约 584–1000 行，同仓已验证实现），适配地图画：
+    // 结构尺寸 x=带背板 2/无背板 1、y=行数（height）、z=列数
+    // （width）；slot<9 时同步 SelectedInventorySlot（工坊注入
+    // 路径未同步，地图画按规格补上）；无玩家/删除标记/解析
+    // 失败跳过预置、不合成默认玩家（工坊新鲜存档会合成）。
+
+    /// Bedrock 玩家记录键：值为小端 NBT root compound。
+    private static let localPlayerKey = Array("~local_player".utf8)
+
+    /// 组装预置结果：成功带 patch 后玩家记录，跳过带原因。
+    private static func prepareInventoryPreset(
+        scan s: Scan, options o: Options, templateName: String,
+        backing: Backing
+    ) -> (playerValue: [UInt8]?, report: InventoryPresetReport) {
+        let preset = o.inventoryPreset
+        let slot = min(35, max(0, preset.slot))
+        let count = min(64, max(1, preset.count))
+        let isStructure = preset.blockId == "minecraft:structure_block"
+        let trimmedName = javaTrim(preset.structureName)
+        // 结构名命名空间同样转小写（游戏按小写命名空间找模板，
+        // 与模板名规范化同口径）；模板名本身已规范化。
+        let structureName = trimmedName.isEmpty
+            ? templateName : normalizeTemplateName(trimmedName)
+        var report = InventoryPresetReport(
+            enabled: preset.enabled, applied: false,
+            blockId: preset.blockId,
+            blockLabel: InventoryPreset.label(for: preset.blockId),
+            slot: slot, count: count,
+            structureName: isStructure ? structureName : nil,
+            skippedReason: nil)
+        if !preset.enabled {
+            report.structureName = nil
+            return (nil, report)
+        }
+        func skipped(_ reason: String)
+            -> (playerValue: [UInt8]?, report: InventoryPresetReport) {
+            report.skippedReason = reason
+            return (nil, report)
+        }
+        if !InventoryPreset.hiddenBlocks.contains(where: { $0.id == preset.blockId }) {
+            return skipped("方块类型不支持：" + preset.blockId)
+        }
+        if isStructure && structureName.utf8.count > 65535 {
+            return skipped("结构名太长了")
+        }
+        if s.localPlayerSeq < 0 {
+            return skipped("存档里没有玩家记录（~local_player），"
+                           + "先在游戏里进一次这个存档再导入")
+        }
+        if s.localPlayerType != 1 || s.localPlayerValue == nil {
+            return skipped("玩家记录已被删除（最新记录是删除标记），"
+                           + "先在游戏里进一次这个存档再导入")
+        }
+        let size = (backing == .none ? 1 : 2, o.height, o.width)
+        do {
+            let patched = try patchPlayerInventory(
+                s.localPlayerValue!, blockId: preset.blockId,
+                slot: slot, count: count,
+                structureName: structureName, size: size)
+            report.applied = true
+            return (patched, report)
+        } catch {
+            return skipped("玩家记录解析失败，已跳过预置（导入照常）")
+        }
+    }
+
+    /// 空物品 compound 载荷（字段 + 结束符）。
+    private static func writeEmptyItemPayload(_ out: inout [UInt8], slot: Int) {
+        nbtByte(&out, "Count", 0)
+        nbtShort(&out, "Damage", 0)
+        nbtString(&out, "Name", "")
+        nbtByte(&out, "Slot", slot)
+        nbtByte(&out, "WasPickedUp", 0)
+        out.append(0)
+    }
+
+    /// 预置物品 compound 载荷（字段 + 结束符），states/tag 照工坊。
+    private static func writePresetItemPayload(
+        _ out: inout [UInt8], blockId: String, slot: Int, count: Int,
+        structureName: String, size: (Int, Int, Int)
+    ) {
+        var states: [UInt8] = []
+        switch blockId {
+        case "minecraft:structure_block":
+            nbtString(&states, "structure_block_type", "load")
+        case "minecraft:command_block", "minecraft:chain_command_block",
+             "minecraft:repeating_command_block":
+            nbtByte(&states, "conditional_bit", 0)
+            nbtInt(&states, "facing_direction", 0)
+        case "minecraft:light_block":
+            nbtInt(&states, "block_light_level", 15)
+        default:
+            break
+        }
+        var block: [UInt8] = []
+        nbtString(&block, "name", blockId)
+        nbtCompound(&block, "states", states)
+        nbtShort(&block, "val", 0)
+        nbtInt(&block, "version", 18168865)
+        nbtCompound(&out, "Block", block)
+        nbtByte(&out, "Count", count)
+        nbtShort(&out, "Damage", 0)
+        nbtString(&out, "Name", blockId)
+        nbtByte(&out, "Slot", slot)
+        nbtByte(&out, "WasPickedUp", 0)
+        if blockId == "minecraft:structure_block" {
+            // 预填加载模式（data=2）：放下即带结构名与尺寸，
+            // 进游戏拿出来放下就能加载整面墙。
+            var tag: [UInt8] = []
+            nbtByte(&tag, "animationMode", 0)
+            nbtFloat(&tag, "animationSeconds", 0)
+            nbtInt(&tag, "data", 2)
+            nbtString(&tag, "dataField", "")
+            nbtByte(&tag, "ignoreEntities", 0)
+            nbtFloat(&tag, "integrity", 100)
+            nbtByte(&tag, "isPowered", 0)
+            nbtByte(&tag, "mirror", 0)
+            nbtInt(&tag, "redstoneSaveMode", 0)
+            nbtByte(&tag, "removeBlocks", 0)
+            nbtByte(&tag, "rotation", 0)
+            nbtLong(&tag, "seed", 0)
+            nbtByte(&tag, "showBoundingBox", 1)
+            nbtString(&tag, "structureName", structureName)
+            nbtInt(&tag, "xStructureOffset", 0)
+            nbtInt(&tag, "xStructureSize", Int32(size.0))
+            nbtInt(&tag, "yStructureOffset", 0)
+            nbtInt(&tag, "yStructureSize", Int32(size.1))
+            nbtInt(&tag, "zStructureOffset", 0)
+            nbtInt(&tag, "zStructureSize", Int32(size.2))
+            nbtCompound(&out, "tag", tag)
+        }
+        out.append(0)
+    }
+
+    /// Inventory 列表字段：36 格，指定格放预置物品，其余格优先
+    /// 原样保留已有物品原始字节，没有则写空位（list 不足 36 补空）。
+    private static func writeInventoryField(
+        _ out: inout [UInt8], blockId: String, slot: Int, count: Int,
+        structureName: String, size: (Int, Int, Int),
+        existingItems: [Int: [UInt8]]
+    ) {
+        out.append(9)
+        nbtName(&out, "Inventory")
+        out.append(10)
+        writeIntLE(&out, 36)
+        for s in 0..<36 {
+            if s == slot {
+                writePresetItemPayload(&out, blockId: blockId, slot: s,
+                                       count: count,
+                                       structureName: structureName,
+                                       size: size)
+            } else if let raw = existingItems[s] {
+                out.append(contentsOf: raw)
+            } else {
+                writeEmptyItemPayload(&out, slot: s)
+            }
+        }
+    }
+
+    /// 原始字节跨度扫描器：只定位字段边界、不解码值，patch 时
+    /// 逐字段原样拼接，未知字段字节级保留。任何越界/未知类型
+    /// 都抛错放弃预置（照工坊 RawNbtScanner）。
+    private struct PresetParseFailure: Error {}
+
+    private struct RawField {
+        var name: String
+        var type: Int
+        var start: Int
+        var payloadStart: Int
+        var end: Int
+    }
+
+    private struct RawNbtScanner {
+        let data: [UInt8]
+        var pos = 0
+
+        mutating func readByte() throws -> Int {
+            guard pos < data.count else { throw PresetParseFailure() }
+            defer { pos += 1 }
+            return Int(data[pos])
+        }
+
+        mutating func readShortLength() throws -> Int {
+            guard pos + 2 <= data.count else { throw PresetParseFailure() }
+            let value = Int(data[pos]) | (Int(data[pos + 1]) << 8)
+            pos += 2
+            return value
+        }
+
+        mutating func readInt32() throws -> Int {
+            guard pos + 4 <= data.count else { throw PresetParseFailure() }
+            var value: UInt32 = 0
+            for i in 0..<4 {
+                value |= UInt32(data[pos + i]) << UInt32(8 * i)
+            }
+            pos += 4
+            return Int(Int32(bitPattern: value))
+        }
+
+        mutating func skipBytes(_ count: Int) throws {
+            guard count >= 0, pos + count <= data.count else {
+                throw PresetParseFailure()
+            }
+            pos += count
+        }
+
+        mutating func readName() throws -> String {
+            let length = try readShortLength()
+            guard pos + length <= data.count else {
+                throw PresetParseFailure()
+            }
+            let name = String(decoding: data[pos..<(pos + length)],
+                              as: UTF8.self)
+            pos += length
+            return name
+        }
+
+        mutating func skipPayload(_ type: Int, fieldName: String?,
+                                  depth: Int) throws {
+            guard depth <= 64 else { throw PresetParseFailure() }
+            switch type {
+            case 1:
+                try skipBytes(1)
+            case 2:
+                try skipBytes(2)
+            case 3, 5:
+                try skipBytes(4)
+            case 4, 6:
+                try skipBytes(8)
+            case 7:
+                try skipBytes(try readInt32())
+            case 8:
+                // 真实存档 scriptData 是 type8 但 int32 长度，
+                // 其余字符串是 short 长度（照工坊）
+                let length = fieldName == "scriptData"
+                    ? try readInt32() : try readShortLength()
+                try skipBytes(length)
+            case 9:
+                let elemType = try readByte()
+                let length = try readInt32()
+                guard length >= 0, length <= data.count else {
+                    throw PresetParseFailure()
+                }
+                for _ in 0..<length {
+                    try skipPayload(elemType, fieldName: nil,
+                                    depth: depth + 1)
+                }
+            case 10:
+                while true {
+                    let fieldType = try readByte()
+                    if fieldType == 0 { break }
+                    let name = try readName()
+                    try skipPayload(fieldType, fieldName: name,
+                                    depth: depth + 1)
+                }
+            case 11:
+                let length = try readInt32()
+                guard length >= 0, length <= (data.count - pos) / 4 else {
+                    throw PresetParseFailure()
+                }
+                pos += 4 * length
+            case 12:
+                let length = try readInt32()
+                guard length >= 0, length <= (data.count - pos) / 8 else {
+                    throw PresetParseFailure()
+                }
+                pos += 8 * length
+            default:
+                throw PresetParseFailure()
+            }
+        }
+
+        /// 读 compound 载荷的字段跨度（pos 停在结束符之后）。
+        mutating func readCompoundFields(depth: Int) throws -> [RawField] {
+            var fields: [RawField] = []
+            while true {
+                let start = pos
+                let type = try readByte()
+                if type == 0 { break }
+                let name = try readName()
+                let payloadStart = pos
+                try skipPayload(type, fieldName: name, depth: depth)
+                fields.append(RawField(name: name, type: type,
+                                       start: start,
+                                       payloadStart: payloadStart,
+                                       end: pos))
+            }
+            return fields
+        }
+    }
+
+    /// 替换已有玩家 NBT 的 Inventory 指定格，其余字段原始字节
+    /// 原样保留；无 Inventory 字段则插入，list 不足 36 补空；
+    /// slot<9 时同步 SelectedInventorySlot（无则插入，类型
+    /// 不对则整字段替换）；slot>=9 时该字段原样保留。
+    /// 解析失败抛 PresetParseFailure，调用方跳过预置。
+    private static func patchPlayerInventory(
+        _ data: [UInt8], blockId: String, slot: Int, count: Int,
+        structureName: String, size: (Int, Int, Int)
+    ) throws -> [UInt8] {
+        var scanner = RawNbtScanner(data: data)
+        guard try scanner.readByte() == 10 else {
+            throw PresetParseFailure()
+        }
+        _ = try scanner.readName()
+        let headerEnd = scanner.pos
+        let fields = try scanner.readCompoundFields(depth: 0)
+        let rootEnd = scanner.pos
+        let inventoryFields = fields.filter { $0.name == "Inventory" }
+        guard inventoryFields.count <= 1 else {
+            throw PresetParseFailure()
+        }
+        let selectedFields = fields.filter {
+            $0.name == "SelectedInventorySlot"
+        }
+        if slot < 9 {
+            guard selectedFields.count <= 1 else {
+                throw PresetParseFailure()
+            }
+        }
+
+        var existingItems: [Int: [UInt8]] = [:]
+        if let inventory = inventoryFields.first {
+            guard inventory.type == 9 else { throw PresetParseFailure() }
+            var invScanner = RawNbtScanner(data: scanner.data)
+            invScanner.pos = inventory.payloadStart
+            let elemType = try invScanner.readByte()
+            let itemCount = try invScanner.readInt32()
+            // 空 list 的元素类型各存档写法不一（0/10 都有），
+            // 整字段会被重写，不因它放弃；非空必须是 compound。
+            guard itemCount >= 0, itemCount <= 36,
+                  itemCount == 0 || elemType == 10 else {
+                throw PresetParseFailure()
+            }
+            for _ in 0..<itemCount {
+                let itemStart = invScanner.pos
+                let itemFields = try invScanner.readCompoundFields(depth: 1)
+                let slotFields = itemFields.filter { $0.name == "Slot" }
+                guard slotFields.count == 1, slotFields[0].type == 1 else {
+                    throw PresetParseFailure()
+                }
+                let itemSlot = Int(Int8(
+                    bitPattern: scanner.data[slotFields[0].payloadStart]))
+                guard (0...35).contains(itemSlot),
+                      existingItems[itemSlot] == nil else {
+                    throw PresetParseFailure()
+                }
+                existingItems[itemSlot] =
+                    Array(scanner.data[itemStart..<invScanner.pos])
+            }
+            guard invScanner.pos == inventory.end else {
+                throw PresetParseFailure()
+            }
+        }
+
+        var inventoryField: [UInt8] = []
+        writeInventoryField(&inventoryField, blockId: blockId, slot: slot,
+                            count: count, structureName: structureName,
+                            size: size, existingItems: existingItems)
+        var selectedField: [UInt8] = []
+        nbtInt(&selectedField, "SelectedInventorySlot", Int32(slot))
+
+        var out: [UInt8] = []
+        out.append(contentsOf: scanner.data[0..<headerEnd])
+        for field in fields {
+            if field.name == "Inventory" {
+                out.append(contentsOf: inventoryField)
+            } else if field.name == "SelectedInventorySlot" && slot < 9 {
+                out.append(contentsOf: selectedField)
+            } else {
+                out.append(contentsOf: scanner.data[field.start..<field.end])
+            }
+        }
+        if inventoryFields.isEmpty {
+            out.append(contentsOf: inventoryField)
+        }
+        if slot < 9 && selectedFields.isEmpty {
+            out.append(contentsOf: selectedField)
+        }
+        out.append(0)
+        if rootEnd < scanner.data.count {
+            out.append(contentsOf: scanner.data[rootEnd..<scanner.data.count])
+        }
+        return out
     }
 
     // ================= 自校验 =================

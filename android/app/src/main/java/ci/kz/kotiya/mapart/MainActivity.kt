@@ -236,7 +236,9 @@ private val WorkStateSaver = Saver<WorkState, ArrayList<String>>(
             w.saveUri ?: "",
             if (w.saveUriWritable) "1" else "0",
             w.backupPath ?: "",
-            if (w.injected) "1" else "0"
+            if (w.injected) "1" else "0",
+            w.result?.presetReport ?: "",
+            if (w.result?.presetApplied == true) "1" else "0"
         )
     },
     restore = { list ->
@@ -264,6 +266,9 @@ private val WorkStateSaver = Saver<WorkState, ArrayList<String>>(
             r.newMapCount = str(8).toIntOrNull() ?: 0
             r.reusedMapCount = str(9).toIntOrNull() ?: 0
             r.templateName = str(10)
+            // 背包预置报告（旧版 saver 无此两项，getOrElse 兜底不显示）
+            r.presetReport = str(23).takeIf { it.isNotEmpty() }
+            r.presetApplied = str(24) == "1"
             w.result = r
         }
         w.resultTemplate = str(10)
@@ -964,6 +969,55 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     var borderChoice by rememberSaveable { mutableIntStateOf(0) } // 0 平均色 1 黑 2 白
     var templateName by rememberSaveable { mutableStateOf("mapart:海报1") }
     var artName by rememberSaveable { mutableStateOf("海报1") }
+    // 背包预置方块（与 MC 音乐工坊同款）：开关默认关，开关/方块类型/
+    // 格子/数量/结构名是否跟随都走 SharedPreferences 冷启动保留。
+    // 结构名跟随=显示并使用本次模板名；用户改过（follow=false）用改的，
+    // 改空则引擎仍按模板名填。
+    var presetEnabled by remember {
+        mutableStateOf(mapArtPrefs(ctx).getBoolean("preset_enabled", false))
+    }
+    var presetBlockId by remember {
+        mutableStateOf(
+            mapArtPrefs(ctx).getString("preset_block", null)
+                ?.takeIf { id -> PRESET_BLOCKS.any { it.first == id } }
+                ?: "minecraft:structure_block")
+    }
+    var presetSlot by remember {
+        mutableIntStateOf(mapArtPrefs(ctx).getInt("preset_slot", 0).coerceIn(0, 35))
+    }
+    var presetCount by remember {
+        mutableIntStateOf(mapArtPrefs(ctx).getInt("preset_count", 1).coerceIn(1, 64))
+    }
+    var presetStructureFollow by remember {
+        mutableStateOf(mapArtPrefs(ctx).getBoolean("preset_structure_follow", true))
+    }
+    var presetStructureName by remember {
+        mutableStateOf(mapArtPrefs(ctx).getString("preset_structure_name", "") ?: "")
+    }
+    fun setPresetEnabled(v: Boolean) {
+        presetEnabled = v
+        mapArtPrefs(ctx).edit().putBoolean("preset_enabled", v).apply()
+    }
+    fun setPresetBlockId(v: String) {
+        presetBlockId = v
+        mapArtPrefs(ctx).edit().putString("preset_block", v).apply()
+    }
+    fun setPresetSlot(v: Int) {
+        presetSlot = v.coerceIn(0, 35)
+        mapArtPrefs(ctx).edit().putInt("preset_slot", presetSlot).apply()
+    }
+    fun setPresetCount(v: Int) {
+        presetCount = v.coerceIn(1, 64)
+        mapArtPrefs(ctx).edit().putInt("preset_count", presetCount).apply()
+    }
+    fun setPresetStructure(v: String, follow: Boolean) {
+        presetStructureName = v
+        presetStructureFollow = follow
+        mapArtPrefs(ctx).edit()
+            .putString("preset_structure_name", v)
+            .putBoolean("preset_structure_follow", follow)
+            .apply()
+    }
     var estimate by remember { mutableLongStateOf(-1L) }
     // 估算失败态：与「计算中」分开，失败后不再假装还在算
     var estimateFailed by remember { mutableStateOf(false) }
@@ -1018,12 +1072,24 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     val effectiveArt = artName.trim().ifBlank {
         normalizedTemplate.substringAfter(':', normalizedTemplate)
     }
+    // 预置结构方块的有效结构名：跟随时=本次模板名，改过用改的（改空回模板名）
+    val effectivePresetStructure = if (presetStructureFollow) normalizedTemplate
+        else presetStructureName.trim().ifBlank { normalizedTemplate }
+    val presetStructureError = if (presetEnabled &&
+        presetBlockId == "minecraft:structure_block" &&
+        !presetStructureFollow && presetStructureName.isNotBlank()) {
+        templateNameError(presetStructureName)?.replace("模板名", "结构名")
+    } else null
     // importKey 用 processedKey（含图片代次/宽高/适配/边色）而非 Bitmap 身份：
     // 打包失败后改设置再改回来，processed 是新 Bitmap 但 processedKey 相同，
     // pending 仍能认出来只重新打包；用身份哈希则认不出、还被撞名挡死。
     val importKey = listOf(
         normalizedTemplate, effectiveArt, gridW, gridH, quantBits,
-        backing.name, processedKey ?: ""
+        backing.name, processedKey ?: "",
+        // 预置参数进 key：打包失败后改了预置再点导入，不能拿没预置/
+        // 旧预置的 pending 冒充当前设置只重新打包
+        if (presetEnabled) "preset|$presetBlockId|$presetSlot|$presetCount|" +
+            effectivePresetStructure else "preset-off"
     ).joinToString("|")
     val pendingMatches = work.pendingResult != null && work.pendingKey == importKey
 
@@ -1512,12 +1578,18 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val unzipped = work.unzippedDir ?: return
         val p = processed ?: return
         if (!previewMatches || templateError != null || artError != null) return
+        if (presetStructureError != null) return
         if (templateTaken && !pendingMatches) return
         // 点击这一刻把设置全部定格，后台只用定格值；画质定格值只可能是 8/5/4
         val w = gridW; val h = gridH
         val q = if (quantBits == 8 || quantBits == 4) quantBits else 5
         val bk = backing
         val tpl = normalizedTemplate; val art = effectiveArt
+        val presetOn = presetEnabled
+        val presetBlock = presetBlockId
+        val presetSlotSnapshot = presetSlot
+        val presetCountSnapshot = presetCount
+        val presetStructureSnapshot = effectivePresetStructure
         val key = importKey
         // 完成页预计增量用导入这一刻的快照，之后改设置不回改完成页数字；
         // 当时没算出来（-1/失败）就记 -1，完成页只显示实际
@@ -1543,6 +1615,11 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         val o = MapArtEngine.Options()
                         o.width = w; o.height = h; o.quantBits = q
                         o.templateName = tpl; o.artName = art; o.backing = bk
+                        o.presetEnabled = presetOn
+                        o.presetBlockId = presetBlock
+                        o.presetSlot = presetSlotSnapshot
+                        o.presetCount = presetCountSnapshot
+                        o.presetStructureName = presetStructureSnapshot
                         val imported = MapArtEngine.importTiles(
                             File(root, "db"), tiles, o, progress(op))
                         work.pendingResult = imported
@@ -1888,6 +1965,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     val importReady = busy == null && !rotating && !pickerOpen &&
         work.worldDir != null &&
         previewMatches && templateError == null && artError == null &&
+        presetStructureError == null &&
         (!templateTaken || pendingMatches)
     // 导出文件真在才算有输出：进程恢复后文件可能已被清，
     // 只看路径非空会让保存/分享按钮亮着、点了才报错
@@ -1900,6 +1978,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         templateTaken && !pendingMatches -> "模板名撞名，换个名字"
         templateError != null -> templateError
         artError != null -> artError
+        presetStructureError != null -> presetStructureError
         else -> null
     }
     val quantLabel = when (quantBits) {
@@ -2263,6 +2342,12 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         borderChoice = 0
         templateName = "mapart:海报1"
         artName = "海报1"
+        // 背包预置回默认（关/结构方块/快捷栏第 1 格/数量 1/结构名跟随）
+        setPresetEnabled(false)
+        setPresetBlockId("minecraft:structure_block")
+        setPresetSlot(0)
+        setPresetCount(1)
+        setPresetStructure("", follow = true)
         if (image != null) recommendedSize() else { gridW = 4; gridH = 4 }
         zoom = 1f; panX = 0f; panY = 0f
         selRow = -1; selCol = -1
@@ -2598,7 +2683,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                 "2）选择图片：在右面板调宽高（块）、画质、适配、背板，" +
                                 "预览像素与游戏内一致。\n" +
                                 "3）起名字：模板名带命名空间（如 mapart:海报1），" +
-                                "撞名会提示换名；地图画每张自动编号（行-列）。\n" +
+                                "撞名会提示换名；地图画每张自动编号（行-列）。" +
+                                "右面板可开「背包预置方块」，导入时把结构方块等" +
+                                "隐藏方块放进背包指定格（替换该格原物品），" +
+                                "进游戏拿出放下即可加载。\n" +
                                 "4）导入生成：完成页选导出格式（网易加密 / 解密 zip /" +
                                 " .mcworld，默认跟随导入格式，文件名如" +
                                 "「海报1-地图画-加密.zip」），默认另外导出保存副本；" +
@@ -2757,6 +2845,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 TreeChild(pal, "适配  $adaptLabel" +
                     if (adapt == Adapt.FIT) "（边色 $borderLabel）" else "")
                 TreeChild(pal, "背板  ${backingLabel(backing)}")
+                TreeChild(pal, if (presetEnabled)
+                    "背包预置  ${presetBlockLabel(presetBlockId)} · " +
+                        presetSlotLabel(presetSlot)
+                    else "背包预置  关")
                 Spacer(Modifier.height(6.dp))
                 TreeRow(pal, "✎", "命名", selected = false, muted = false) {
                     if (wide || medium) showRight = true
@@ -3189,6 +3281,144 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     if (gridW == 1 && gridH == 1) "只有一张，编号 1-1"
                     else "每张自动编号 1-1…$gridH-$gridW（行-列）",
                     color = pal.muted, fontSize = 13.sp)
+                HLine(pal)
+                // 背包预置方块（预览同款）：开关默认关，开启后展开方块类型
+                // 胶囊、结构名/数量、36 格点选。深浅走 pal 调色板。
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("背包预置方块", color = pal.text, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("开启后导入时写入玩家背包，默认关",
+                            color = pal.muted, fontSize = 13.sp)
+                    }
+                    Switch(
+                        checked = presetEnabled,
+                        onCheckedChange = { setPresetEnabled(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = pal.accent,
+                            checkedThumbColor = Color.White,
+                            uncheckedTrackColor = pal.btnBg,
+                            uncheckedThumbColor = pal.muted,
+                            uncheckedBorderColor = pal.border))
+                }
+                if (presetEnabled) {
+                    Text("方块类型", color = pal.muted, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold)
+                    PRESET_BLOCKS.chunked(3).forEach { rowBlocks ->
+                        Row(Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowBlocks.forEach { block ->
+                                val sel = block.first == presetBlockId
+                                Box(
+                                    Modifier.weight(1f).height(44.dp)
+                                        .clip(RoundedCornerShape(percent = 50))
+                                        .hoverHighlight(
+                                            if (sel) pal.accent else pal.btnBg,
+                                            if (sel) pal.accent else pal.selBg)
+                                        .semantics {
+                                            this.selected = sel
+                                            contentDescription = block.second
+                                        }
+                                        .clickable(role = Role.RadioButton) {
+                                            setPresetBlockId(block.first)
+                                        }
+                                        .padding(horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(block.second, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 14.sp,
+                                        color = if (sel) Color.White else pal.text,
+                                        fontWeight = if (sel) FontWeight.Bold
+                                            else FontWeight.Normal)
+                                }
+                            }
+                            repeat(3 - rowBlocks.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    if (presetBlockId == "minecraft:structure_block") {
+                        OutlinedTextField(
+                            value = if (presetStructureFollow) normalizedTemplate
+                                else presetStructureName,
+                            onValueChange = { setPresetStructure(it.take(256), follow = false) },
+                            label = { Text("结构名（默认填本次模板名）") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(percent = 50),
+                            isError = presetStructureError != null,
+                            colors = proFieldColors(pal))
+                        when {
+                            presetStructureError != null -> Text(
+                                presetStructureError,
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 13.sp)
+                            presetStructureFollow -> Text(
+                                "已预设为加载模式并填好尺寸，跟随本次模板名；改了就用改的",
+                                color = pal.muted, fontSize = 13.sp)
+                            else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("用上面填的结构名（留空跟随模板名）",
+                                    color = pal.muted, fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    setPresetStructure("", follow = true)
+                                }) {
+                                    Text("恢复跟随", color = pal.accentText)
+                                }
+                            }
+                        }
+                    }
+                    StepperRowPro(pal, "数量", presetCount,
+                        minValue = 1, maxValue = 64) {
+                        setPresetCount(it)
+                    }
+                    Text("放进哪一格（点选，背包满也替换该格）",
+                        color = pal.muted, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold)
+                    // 36 格：上 27 背包（9..35）+ 下 9 快捷栏（0..8），
+                    // 与游戏背包同布局；选中格绿底显方块简称。
+                    val presetShort = PRESET_BLOCKS
+                        .firstOrNull { it.first == presetBlockId }?.third ?: "结"
+                    listOf(9..17, 18..26, 27..35, 0..8).forEachIndexed { rowIdx, slots ->
+                        if (rowIdx == 3) Spacer(Modifier.height(4.dp))
+                        Row(Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            slots.forEach { slot ->
+                                val sel = slot == presetSlot
+                                Box(
+                                    Modifier.weight(1f).height(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .hoverHighlight(
+                                            if (sel) pal.accent else pal.btnBg,
+                                            if (sel) pal.accent else pal.selBg)
+                                        .semantics {
+                                            this.selected = sel
+                                            contentDescription =
+                                                presetSlotLabel(slot) + "（格 $slot）"
+                                        }
+                                        .clickable(role = Role.RadioButton) {
+                                            setPresetSlot(slot)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(if (sel) presetShort else "$slot",
+                                        maxLines = 1,
+                                        fontSize = if (sel) 15.sp else 13.sp,
+                                        color = if (sel) Color.White else pal.muted,
+                                        fontWeight = if (sel) FontWeight.Bold
+                                            else FontWeight.Normal)
+                                }
+                            }
+                        }
+                    }
+                    Text("${presetSlotLabel(presetSlot)}（格 $presetSlot）· " +
+                        "该格原物品会被替换丢失",
+                        color = pal.warnText, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text("生存模式下隐藏方块需要创造 / OP 才能拿出使用；" +
+                        "存档没有玩家记录时会自动跳过预置、导入照常。",
+                        color = pal.muted, fontSize = 13.sp)
+                }
                 PropValueRow(pal, "预计增量",
                     if (backing == MapArtEngine.Backing.NONE)
                         "$estimateText（无背板）" else "$estimateText（含背板）")
@@ -3481,6 +3711,11 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     if (r != null) {
                         InfoRow("地图记录",
                             "新建 ${r.newMapCount} 条 · 复用 ${r.reusedMapCount} 条")
+                    }
+                    // 背包预置结果：成功写方块名+格子位置，跳过写原因；
+                    // 没开启预置时 presetReport 为 null、不显示这一行
+                    r?.presetReport?.takeIf { it.isNotBlank() }?.let { report ->
+                        InfoRow("背包预置", report)
                     }
                     work.outputFile?.name?.takeIf { it.isNotBlank() }?.let {
                         InfoRow("输出文件", it)
@@ -3948,6 +4183,27 @@ private fun backingLabel(b: MapArtEngine.Backing): String = when (b) {
     MapArtEngine.Backing.NONE -> "无"
 }
 
+/** 背包预置隐藏方块清单（与 MC 音乐工坊一致）：id / 胶囊名 / 格子简称。 */
+private val PRESET_BLOCKS: List<Triple<String, String, String>> = listOf(
+    Triple("minecraft:structure_block", "结构方块", "结"),
+    Triple("minecraft:command_block", "命令方块", "命"),
+    Triple("minecraft:chain_command_block", "连锁命令", "连"),
+    Triple("minecraft:repeating_command_block", "循环命令", "循"),
+    Triple("minecraft:barrier", "屏障", "障"),
+    Triple("minecraft:light_block", "光源方块", "光"),
+    Triple("minecraft:structure_void", "结构空位", "空"),
+    Triple("minecraft:deny", "拒绝方块", "拒"),
+    Triple("minecraft:allow", "允许方块", "允"),
+    Triple("minecraft:border_block", "边界方块", "界")
+)
+
+private fun presetBlockLabel(blockId: String): String =
+    PRESET_BLOCKS.firstOrNull { it.first == blockId }?.second ?: blockId
+
+/** 格子位置文案：0..8 快捷栏第 1..9 格，9..35 背包第 1..27 格。 */
+private fun presetSlotLabel(slot: Int): String =
+    if (slot < 9) "快捷栏第 ${slot + 1} 格" else "背包第 ${slot - 8} 格"
+
 /** iOS 同步配色：浅纯白底/深纯黑底、栏实色、面板 grouped 灰、发丝描边。
  *  muted 用 iOS 次级标签色（深 #98989F / 浅 #6C6C70），面板底上可读。 */
 internal class ProPalette(
@@ -4167,13 +4423,14 @@ private fun PropValueRow(pal: ProPalette, label: String, value: String) {
 
 @Composable
 private fun StepperRowPro(
-    pal: ProPalette, label: String, value: Int, onChange: (Int) -> Unit
+    pal: ProPalette, label: String, value: Int,
+    minValue: Int = 1, maxValue: Int = 16, onChange: (Int) -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = pal.muted, fontSize = 14.sp,
             modifier = Modifier.width(76.dp))
         OutlinedButton(
-            onClick = { onChange(value - 1) }, enabled = value > 1,
+            onClick = { onChange(value - 1) }, enabled = value > minValue,
             modifier = Modifier.size(width = 52.dp, height = 44.dp),
             contentPadding = PaddingValues(0.dp),
             shape = RoundedCornerShape(12.dp),
@@ -4192,7 +4449,7 @@ private fun StepperRowPro(
                 fontWeight = FontWeight.Bold)
         }
         OutlinedButton(
-            onClick = { onChange(value + 1) }, enabled = value < 16,
+            onClick = { onChange(value + 1) }, enabled = value < maxValue,
             modifier = Modifier.size(width = 52.dp, height = 44.dp),
             contentPadding = PaddingValues(0.dp),
             shape = RoundedCornerShape(12.dp),
