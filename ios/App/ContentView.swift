@@ -1250,7 +1250,7 @@ final class MapArtModel: ObservableObject {
         // 导出格式默认跟随导入格式：海报1-地图画-加密.zip /
         // 海报1-地图画.zip / 海报1-地图画.mcworld。
         let format = exportFormat
-        let key = cryptoKey
+        let cryptoKeySnapshot = cryptoKey
         let outName = format.outputFileName(
             base: Self.sanitizeFileBase(saveName))
         // 旧导出即将被清掉，不留失效路径/旧完成页状态。
@@ -1303,7 +1303,7 @@ final class MapArtModel: ObservableObject {
                     do {
                         out = try Self.packOutput(
                             zipRoot: zipRoot, prefix: prefix,
-                            worldRoot: root, format: format, key: key,
+                            worldRoot: root, format: format, key: cryptoKeySnapshot,
                             outName: outName, adapter: adapter)
                     } catch {
                         // 引擎已经写入副本了：单独标记并带回结果留 pending。

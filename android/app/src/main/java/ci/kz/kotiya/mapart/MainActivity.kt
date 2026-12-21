@@ -1660,39 +1660,33 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
     }
 
-    fun doInject() {
-        if (busy != null) return
-        val out = work.outputFile ?: return
-        val format = work.outputFormat
-        val savePathSnapshot = work.savePath
-        val saveUriSnapshot = work.saveUri
-        val saveNameSnapshot = work.saveName
-        // 注入中途不能取消：备份/替换/恢复必须一口气走完
-        val op = beginOp(canCancel = false)
-        busy = "正在直接注入原存档…"
-        scope.launch {
-            try {
-                val backup = withContext(Dispatchers.IO) {
-                    if (saveUriSnapshot != null) {
-                        injectToUri(out, Uri.parse(saveUriSnapshot),
-                            format, saveNameSnapshot)
-                    } else {
-                        injectToFile(out, File(savePathSnapshot!!), format)
-                    }
+    fun writeUriContent(uri: Uri, source: File) {
+        val os = ctx.contentResolver.openOutputStream(uri, "wt")
+            ?: throw IllegalStateException(
+                "原存档写不进去（授权可能已失效），重新用系统选择器选一次并允许写入，" +
+                    "或改用另外导出")
+        os.use { out ->
+            FileInputStream(source).use { ins -> ins.copyTo(out) }
+            out.flush()
+        }
+    }
+
+    /** 把 Uri 内容读回缓存临时文件做全量校验（zip CRC/db/level.dat）。 */
+    fun validateUriContent(uri: Uri, format: SaveFormat?) {
+        val dir = File(ctx.cacheDir, "inject-check").apply { mkdirs() }
+        val tmp = File(dir, ".校验中-${System.currentTimeMillis()}.tmp")
+        try {
+            val input = ctx.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("写回后读不回原存档校验")
+            input.use { ins ->
+                BufferedOutputStream(FileOutputStream(tmp)).use { os ->
+                    ins.copyTo(os)
                 }
-                work.backupPath = backup.absolutePath
-                work.injected = true
-                notice = "已直接注入原存档「$saveNameSnapshot」" +
-                    "（${saveFormatLabel(format)}）。原文件备份在 " +
-                    "${backup.absolutePath}，完成页可恢复备份"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SecurityException) {
-                error = "没有权限写回原存档：去授权「所有文件访问」，" +
-                    "或重新用系统选择器选这个文件并允许写入，或改用另外导出"
-            } catch (e: Exception) {
-                error = friendlyError(e, "直接注入失败")
-            } finally { endOp(op) }
+            }
+            SaveCryptoEngine.validateWorldZip(
+                tmp, format?.let { it == SaveFormat.NETEASE }, true)
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -1761,33 +1755,39 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
     }
 
-    fun writeUriContent(uri: Uri, source: File) {
-        val os = ctx.contentResolver.openOutputStream(uri, "wt")
-            ?: throw IllegalStateException(
-                "原存档写不进去（授权可能已失效），重新用系统选择器选一次并允许写入，" +
-                    "或改用另外导出")
-        os.use { out ->
-            FileInputStream(source).use { ins -> ins.copyTo(out) }
-            out.flush()
-        }
-    }
-
-    /** 把 Uri 内容读回缓存临时文件做全量校验（zip CRC/db/level.dat）。 */
-    fun validateUriContent(uri: Uri, format: SaveFormat?) {
-        val dir = File(ctx.cacheDir, "inject-check").apply { mkdirs() }
-        val tmp = File(dir, ".校验中-${System.currentTimeMillis()}.tmp")
-        try {
-            val input = ctx.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("写回后读不回原存档校验")
-            input.use { ins ->
-                BufferedOutputStream(FileOutputStream(tmp)).use { os ->
-                    ins.copyTo(os)
+    fun doInject() {
+        if (busy != null) return
+        val out = work.outputFile ?: return
+        val format = work.outputFormat
+        val savePathSnapshot = work.savePath
+        val saveUriSnapshot = work.saveUri
+        val saveNameSnapshot = work.saveName
+        // 注入中途不能取消：备份/替换/恢复必须一口气走完
+        val op = beginOp(canCancel = false)
+        busy = "正在直接注入原存档…"
+        scope.launch {
+            try {
+                val backup = withContext(Dispatchers.IO) {
+                    if (saveUriSnapshot != null) {
+                        injectToUri(out, Uri.parse(saveUriSnapshot),
+                            format, saveNameSnapshot)
+                    } else {
+                        injectToFile(out, File(savePathSnapshot!!), format)
+                    }
                 }
-            }
-            SaveCryptoEngine.validateWorldZip(
-                tmp, format?.let { it == SaveFormat.NETEASE }, true)
-        } finally {
-            tmp.delete()
+                work.backupPath = backup.absolutePath
+                work.injected = true
+                notice = "已直接注入原存档「$saveNameSnapshot」" +
+                    "（${saveFormatLabel(format)}）。原文件备份在 " +
+                    "${backup.absolutePath}，完成页可恢复备份"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                error = "没有权限写回原存档：去授权「所有文件访问」，" +
+                    "或重新用系统选择器选这个文件并允许写入，或改用另外导出"
+            } catch (e: Exception) {
+                error = friendlyError(e, "直接注入失败")
+            } finally { endOp(op) }
         }
     }
 
