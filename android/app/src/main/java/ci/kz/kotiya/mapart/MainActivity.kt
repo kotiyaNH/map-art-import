@@ -229,7 +229,7 @@ private val WorkStateSaver = Saver<WorkState, ArrayList<String>>(
 private fun friendlyError(e: Throwable, fallback: String): String = when (e) {
     is MapArtEngine.EngineException, is IllegalStateException ->
         e.message ?: fallback
-    is ZipException -> "这个文件不是有效的存档压缩包，或已经损坏"
+    is ZipException -> "存档压缩包已损坏，重新导出一份再试"
     is SecurityException -> "没有权限访问这个文件，去授权「所有文件访问」再试"
     is IOException ->
         if (e.message?.contains("No space", ignoreCase = true) == true)
@@ -318,14 +318,28 @@ private fun unzipWorld(
     val sizeLimit = if (usable > 256L * 1024 * 1024) usable - 256L * 1024 * 1024 else usable
     var totalWritten = 0L
     if (!source.isFile) throw IllegalStateException("打不开这个存档文件（可能已被移动或删除）")
+    // 记下大小/修改时间，解压完复核：文件在读取途中被改/没拷完
+    // 单独报，不冒充存档损坏。
+    val sizeBefore = source.length()
+    val modifiedBefore = source.lastModified()
+    // 先看文件头：不是 PK 开头根本不是 zip（网易原档/选错文件），
+    // 与「是 zip 但截断/损坏」分开报（与 iOS 一致）。
+    FileInputStream(source).use { head ->
+        val b = ByteArray(2)
+        val n = head.read(b)
+        if (n < 2 || b[0] != 0x50.toByte() || b[1] != 0x4B.toByte()) {
+            throw IllegalStateException("这不是 zip/.mcworld，网易原档请先用存档解密导出 .mcworld 再导入")
+        }
+    }
     val input = FileInputStream(source)
+    try {
     ZipInputStream(BufferedInputStream(input)).use { zis ->
         var e: ZipEntry? = zis.nextEntry
         var count = 0
         val buf = ByteArray(64 * 1024)
         while (e != null) {
             if (cancelled.get()) throw IllegalStateException("已取消")
-            if (++count > 200_000) throw IllegalStateException("存档文件数量异常，已停止")
+            if (++count > 200_000) throw IllegalStateException("存档文件数量太多了（超过 20 万个），暂时处理不了")
             // 个别工具用反斜杠做分隔符，统一成 / 再检查
             val entryName = e.name.replace('\\', '/')
             val out = File(dest, entryName)
@@ -354,8 +368,23 @@ private fun unzipWorld(
             e = zis.nextEntry
         }
         if (count == 0) {
-            throw IllegalStateException("这个文件不是有效的存档压缩包，或已经损坏")
+            // 头是 PK 却读不出条目：文件没拷全/导出中断。
+            throw IllegalStateException("存档文件不完整（可能拷贝截断），重新导出一份再试")
         }
+        if (source.length() != sizeBefore ||
+            source.lastModified() != modifiedBefore) {
+            throw IllegalStateException("存档拷贝不完整，重新选择这个存档再试")
+        }
+    }
+    } catch (e: ZipException) {
+        val m = (e.message ?: "").lowercase(Locale.ROOT)
+        throw IllegalStateException(when {
+            "encrypt" in m || "password" in m -> "这不是 zip/.mcworld，网易原档请先用存档解密导出 .mcworld 再导入"
+            "unsupported compression" in m || "unknown compression" in m ->
+                "这个压缩包用了不支持的压缩方式，重新导出为 zip/.mcworld 再试"
+            "eof" in m || "truncated" in m || "unexpected end" in m -> "存档文件不完整（可能拷贝截断），重新导出一份再试"
+            else -> "存档压缩包已损坏，重新导出一份再试"
+        })
     }
 }
 
@@ -383,7 +412,7 @@ private fun locateWorldRoot(dest: File): File {
         candidates.size > 1 ->
             throw IllegalStateException("压缩包里有多个存档，请只保留一个再选")
         else -> throw IllegalStateException(
-            "没找到存档的 db 文件夹和 level.dat，请确认选的是解密后的存档 zip / .mcworld")
+            "压缩包里没找到存档数据（db 文件夹和 level.dat），确认选的是解密后的存档")
     }
 }
 

@@ -24,6 +24,11 @@ enum ZipArchive {
     typealias ProgressHandler = (_ stage: String, _ done: Int64, _ total: Int64) -> Void
 
     private static let maxEntries = 200_000
+    // 错误分类文案（与安卓一致）：说清是哪类问题、下一步怎么办，
+    // 不再一律「已损坏」。
+    static let notZipMessage = "这不是 zip/.mcworld，网易原档请先用存档解密导出 .mcworld 再导入"
+    static let truncatedMessage = "存档文件不完整（可能拷贝截断），重新导出一份再试"
+    static let corruptMessage = "存档压缩包已损坏，重新导出一份再试"
     private static let chunkSize = 256 * 1024
 
     // MARK: - 解压
@@ -39,7 +44,7 @@ enum ZipArchive {
         // 先校验中央目录与剩余空间，再动 dest：选错文件时不毁掉已有副本。
         let entries = try readCentralDirectory(handle: handle, fileSize: fileSize)
         if entries.count > maxEntries {
-            throw ZipError(message: "存档文件数量异常，已停止")
+            throw ZipError(message: "存档文件数量太多了（超过 20 万个），暂时处理不了")
         }
         var totalSize: UInt64 = 0
         for entry in entries {
@@ -104,21 +109,33 @@ enum ZipArchive {
             return hasDb && fm.fileExists(
                 atPath: url.appendingPathComponent("level.dat").path)
         }
-        if isWorld(dest) { return (dest, "") }
-        let subs = (try? fm.contentsOfDirectory(at: dest,
-                                                includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        // 与安卓一致：套一到三层文件夹都认，找到存档根不再往里找
+        // （存档内部的备份世界不算第二个）；多个候选报错不瞎选。
         var candidates: [(root: URL, prefix: String)] = []
-        for sub in subs {
-            let isDir = (try? sub.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-            if isDir && isWorld(sub) {
-                candidates.append((sub, sub.lastPathComponent + "/"))
+        var visited = 0
+        func walk(_ dir: URL, _ depth: Int, _ prefix: String) {
+            if isWorld(dir) {
+                candidates.append((dir, prefix))
+                return
+            }
+            if depth >= 3 || visited > 10_000 { return }
+            visited += 1
+            let subs = (try? fm.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+            for sub in subs {
+                let isDir = (try? sub.resourceValues(
+                    forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+                if isDir {
+                    walk(sub, depth + 1, prefix + sub.lastPathComponent + "/")
+                }
             }
         }
+        walk(dest, 0, "")
         if candidates.count == 1 { return candidates[0] }
         if candidates.count > 1 {
             throw ZipError(message: "压缩包里有多个存档，请只保留一个再选")
         }
-        throw ZipError(message: "没找到存档的 db 文件夹和 level.dat，请确认选的是解密后的存档 zip / .mcworld")
+        throw ZipError(message: "压缩包里没找到存档数据（db 文件夹和 level.dat），确认选的是解密后的存档")
     }
 
     // MARK: - 打包
@@ -355,7 +372,14 @@ enum ZipArchive {
     }
 
     private static func readCentralDirectory(handle: FileHandle, fileSize: UInt64) throws -> [Entry] {
-        if fileSize < 22 { throw ZipError(message: "这个文件不是有效的存档压缩包") }
+        // 先看文件头：不是 PK 开头根本不是 zip（网易原档/选错文件），
+        // 与「是 zip 但截断」分开报，别一律说损坏。
+        try handle.seek(toOffset: 0)
+        let head = (try? handle.read(upToCount: 4)) ?? nil
+        let isPK = head != nil && head!.count >= 2
+            && head![0] == 0x50 && head![1] == 0x4B
+        if !isPK { throw ZipError(message: notZipMessage) }
+        if fileSize < 22 { throw ZipError(message: truncatedMessage) }
         let tailLen = min(fileSize, UInt64(22 + 65_535))
         try handle.seek(toOffset: fileSize - tailLen)
         guard let tail = try handle.read(upToCount: Int(tailLen)), tail.count == Int(tailLen) else {
@@ -373,37 +397,59 @@ enum ZipArchive {
             i -= 1
         }
         guard let eocd = eocdPos else {
-            throw ZipError(message: "这个文件不是有效的存档压缩包")
+            // 头是 PK 却找不到结尾目录：文件没拷全/导出中断。
+            throw ZipError(message: truncatedMessage)
         }
         var totalEntries = UInt64(tail.u16(at: eocd + 10))
+        var cdSize = UInt64(tail.u32(at: eocd + 12))
         var cdOffset = UInt64(tail.u32(at: eocd + 16))
+        let eocdAbs = fileSize - tailLen + UInt64(eocd)
 
         // Zip64：EOCD 前面有 locator 时读 Zip64 EOCD
         if totalEntries == 0xFFFF || cdOffset == 0xFFFF_FFFF {
             let locatorPos = eocd - 20
             guard locatorPos >= 0, tail.u32(at: locatorPos) == 0x0706_4b50 else {
-                throw ZipError(message: "这个存档压缩包格式不支持")
+                throw ZipError(message: "存档压缩包已损坏，重新导出一份再试")
             }
             let zip64Offset = tail.u64(at: locatorPos + 8)
             try handle.seek(toOffset: zip64Offset)
             guard let z64 = try handle.read(upToCount: 56), z64.count == 56,
                   z64.u32(at: 0) == 0x0606_4b50 else {
-                throw ZipError(message: "这个存档压缩包格式不支持")
+                throw ZipError(message: "存档压缩包已损坏，重新导出一份再试")
             }
             totalEntries = z64.u64(at: 32)
+            cdSize = z64.u64(at: 40)
             cdOffset = z64.u64(at: 48)
         }
         if totalEntries > UInt64(maxEntries) {
-            throw ZipError(message: "存档文件数量异常，已停止")
+            throw ZipError(message: "存档文件数量太多了（超过 20 万个），暂时处理不了")
         }
 
+        // 前缀数据兼容：有些打包工具在 zip 前拼了数据，中央目录/本地头
+        // 偏移整体差一个常数。按 EOCD 位置反推实际目录起点校正，
+        // 校正后签名对不上才是真损坏。
+        var shift: Int64 = 0
+        if cdSize > 0, eocdAbs >= cdSize {
+            let expected = eocdAbs - cdSize
+            if expected != cdOffset {
+                // Zip64 时目录与 EOCD 之间隔着 locator+记录（76 字节），
+                // expected 会偏小；只在校正点确有中央目录签名时才采用。
+                try handle.seek(toOffset: expected)
+                let probe = (try? handle.read(upToCount: 4)) ?? nil
+                if probe != nil && probe!.count == 4
+                    && probe!.u32(at: 0) == 0x0201_4b50 {
+                    shift = Int64(expected) - Int64(cdOffset)
+                    cdOffset = expected
+                }
+            }
+        }
         try handle.seek(toOffset: cdOffset)
         var entries: [Entry] = []
         entries.reserveCapacity(Int(totalEntries))
         for _ in 0..<totalEntries {
             guard let fixed = try handle.read(upToCount: 46), fixed.count == 46,
                   fixed.u32(at: 0) == 0x0201_4b50 else {
-                throw ZipError(message: "存档压缩包已损坏")
+                throw ZipError(message: corruptMessage)
             }
             let flags = fixed.u16(at: 8)
             let method = fixed.u16(at: 10)
@@ -418,7 +464,7 @@ enum ZipArchive {
 
             guard let nameData = try handle.read(upToCount: nameLen), nameData.count == nameLen,
                   let extra = try handle.read(upToCount: extraLen), extra.count == extraLen else {
-                throw ZipError(message: "存档压缩包已损坏")
+                throw ZipError(message: corruptMessage)
             }
             if commentLen > 0 {
                 _ = try handle.read(upToCount: commentLen)
@@ -430,14 +476,14 @@ enum ZipArchive {
                 let tag = extra.u16(at: p)
                 let len = Int(extra.u16(at: p + 2))
                 guard p + 4 + len <= extra.count else {
-                    throw ZipError(message: "存档压缩包已损坏")
+                    throw ZipError(message: corruptMessage)
                 }
                 if tag == 0x0001 {
                     var q = p + 4
                     let end = p + 4 + len
                     func zip64Value() throws -> UInt64 {
                         guard q + 8 <= end else {
-                            throw ZipError(message: "存档压缩包已损坏")
+                            throw ZipError(message: corruptMessage)
                         }
                         defer { q += 8 }
                         return extra.u64(at: q)
@@ -450,7 +496,7 @@ enum ZipArchive {
             }
 
             if flags & 0x0001 != 0 {
-                throw ZipError(message: "这个存档压缩包带密码，解不开")
+                throw ZipError(message: "这不是 zip/.mcworld，网易原档请先用存档解密导出 .mcworld 再导入")
             }
             // 符号链接条目直接拒绝，防解压逃逸
             let unixMode = extAttrs >> 16
@@ -461,7 +507,7 @@ enum ZipArchive {
                 ?? String(bytes: nameData, encoding: .isoLatin1) ?? ""
             entries.append(Entry(name: name, method: method, crc: crc,
                                  compSize: compSize, size: size,
-                                 localOffset: localOffset,
+                                 localOffset: UInt64(max(0, Int64(localOffset) + shift)),
                                  isDirectory: name.hasSuffix("/")))
         }
         return entries
@@ -472,7 +518,7 @@ enum ZipArchive {
         try handle.seek(toOffset: entry.localOffset)
         guard let fixed = try handle.read(upToCount: 30), fixed.count == 30,
               fixed.u32(at: 0) == 0x0403_4b50 else {
-            throw ZipError(message: "存档压缩包已损坏")
+            throw ZipError(message: corruptMessage)
         }
         let nameLen = Int(fixed.u16(at: 26))
         let extraLen = Int(fixed.u16(at: 28))
@@ -490,7 +536,7 @@ enum ZipArchive {
             if remaining == 0 { return nil }
             let want = Int(min(UInt64(chunkSize), remaining))
             guard let data = try handle.read(upToCount: want), !data.isEmpty else {
-                throw ZipError(message: "存档压缩包已损坏")
+                throw ZipError(message: corruptMessage)
             }
             remaining -= UInt64(data.count)
             return data
@@ -504,7 +550,7 @@ enum ZipArchive {
                 written += UInt64(data.count)
                 // 头里声明的大小是上限：超了就是损坏/膨胀包，别写满磁盘。
                 if written > entry.size {
-                    throw ZipError(message: "存档压缩包已损坏（校验对不上）")
+                    throw ZipError(message: corruptMessage)
                 }
                 try out.write(contentsOf: data)
             }
@@ -513,16 +559,16 @@ enum ZipArchive {
                 crc.update(data)
                 written += UInt64(data.count)
                 if written > entry.size {
-                    throw ZipError(message: "存档压缩包已损坏（校验对不上）")
+                    throw ZipError(message: corruptMessage)
                 }
                 try out.write(contentsOf: data)
             }
         default:
-            throw ZipError(message: "这个存档压缩包用了不支持的压缩方式")
+            throw ZipError(message: "这个压缩包用了不支持的压缩方式，重新导出为 zip/.mcworld 再试")
         }
 
         if written != entry.size || crc.value != entry.crc {
-            throw ZipError(message: "存档压缩包已损坏（校验对不上）")
+            throw ZipError(message: corruptMessage)
         }
     }
 
@@ -585,12 +631,12 @@ enum ZipArchive {
             case COMPRESSION_STATUS_OK:
                 if consumed == 0 && producedTotal == 0 {
                     // 没吃输入也没出输出还报 OK：继续循环只会空转。
-                    throw ZipError(message: "存档压缩包已损坏")
+                    throw ZipError(message: corruptMessage)
                 }
             case COMPRESSION_STATUS_END:
                 return
             default:
-                throw ZipError(message: "存档压缩包已损坏（解压失败）")
+                throw ZipError(message: corruptMessage)
             }
         }
     }

@@ -69,7 +69,12 @@ enum AppFiles {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try? handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
+        // 读出错返回 nil，不能拿半截内容的哈希去比对误判同一文件。
+        while true {
+            let chunk: Data?
+            do { chunk = try handle.read(upToCount: 256 * 1024) }
+            catch { return nil }
+            guard let chunk, !chunk.isEmpty else { break }
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
@@ -98,7 +103,16 @@ enum AppFiles {
                 ext.isEmpty ? "\(base) (\(suffix))" : "\(base) (\(suffix)).\(ext)")
             suffix += 1
         }
-        try? fm.copyItem(at: source, to: dest)
+        // 先拷临时名、校验大小一致才落正式名：拷贝中断不留截断副本
+        // 在文件区里，下次从文件区打开又报损坏。
+        let tmp = directory.appendingPathComponent(
+            ".拷贝中-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        guard (try? fm.copyItem(at: source, to: tmp)) != nil else { return }
+        let copiedSize = (try? tmp.resourceValues(
+            forKeys: [.fileSizeKey]))?.fileSize
+        if let sourceSize, copiedSize != sourceSize { return }
+        try? fm.moveItem(at: tmp, to: dest)
     }
 
     /// 相册图片没有文件名：按数据头判格式存进「导入的图片」。
@@ -820,7 +834,16 @@ final class MapArtModel: ObservableObject {
                     try FileManager.default.createDirectory(
                         at: dir, withIntermediateDirectories: true)
                     let copy = dir.appendingPathComponent(url.lastPathComponent)
+                    let sourceSize = (try? url.resourceValues(
+                        forKeys: [.fileSizeKey]))?.fileSize
                     try FileManager.default.copyItem(at: url, to: copy)
+                    // 拷贝后校验大小再进解压校验：拷贝截断单独报，
+                    // 不冒充存档损坏。
+                    let copiedSize = (try? copy.resourceValues(
+                        forKeys: [.fileSizeKey]))?.fileSize
+                    if let sourceSize, copiedSize != sourceSize {
+                        throw ZipArchive.ZipError(message: "存档拷贝不完整，重新选择这个存档再试")
+                    }
                     return copy
                 }.value
                 endBusy(owner)
@@ -928,7 +951,16 @@ final class MapArtModel: ObservableObject {
                     try FileManager.default.createDirectory(
                         at: dir, withIntermediateDirectories: true)
                     let copy = dir.appendingPathComponent(url.lastPathComponent)
+                    let sourceSize = (try? url.resourceValues(
+                        forKeys: [.fileSizeKey]))?.fileSize
                     try FileManager.default.copyItem(at: url, to: copy)
+                    // 拷贝后校验大小再进解压校验：拷贝截断单独报，
+                    // 不冒充存档损坏。
+                    let copiedSize = (try? copy.resourceValues(
+                        forKeys: [.fileSizeKey]))?.fileSize
+                    if let sourceSize, copiedSize != sourceSize {
+                        throw ZipArchive.ZipError(message: "图片拷贝不完整，重新选择这张图片再试")
+                    }
                     return copy
                 }.value
                 endBusy(owner)
