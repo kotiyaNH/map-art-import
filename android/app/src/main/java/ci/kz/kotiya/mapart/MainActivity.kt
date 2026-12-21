@@ -11,9 +11,14 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -695,6 +700,12 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     var imageGen by rememberSaveable { mutableIntStateOf(0) }
     // 文件对话框已打开（含最小化）：防叠开、防忙碌中叠操作
     var pickerOpen by remember { mutableStateOf(false) }
+    // 图片选择方式：0 未选过 / 1 本应用文件对话框 / 2 系统图片选择器，
+    // SharedPreferences 记住上次选择，来源弹窗里标「上次用的」并排前面
+    var imagePickerPref by remember {
+        mutableIntStateOf(mapArtPrefs(ctx).getInt("image_picker", 0).coerceIn(0, 2))
+    }
+    var showImageSource by remember { mutableStateOf(false) }
     var fileDialog by remember { mutableStateOf<FileDialogRequest?>(null) }
     var dialogMinimized by remember { mutableStateOf(false) }
     // 预览查看改画布缩放/平移（见 UI 状态 zoom/panX/panY），不再用滚动
@@ -940,7 +951,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
     }
 
-    fun openImageFile(file: File) {
+    fun openImageFile(file: File, displayName: String = file.name) {
         if (busy != null) return
         val op = beginOp(canCancel = true)
         busy = "正在读取图片…"
@@ -954,7 +965,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     imageGen++
                     imagePathString = file.absolutePath
                     imageRotation = 0
-                    val name = file.name.ifBlank { "图片" }
+                    val name = displayName.ifBlank { "图片" }
                     imageName = name
                     imageLabel = "$name · ${bmp.width}×${bmp.height}"
                     // 换了新图：旧图的实际增量/完成页结果作废，不再冒充新图的
@@ -1414,10 +1425,126 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         FileDialogRequest(
             FileDialogMode.OPEN_SAVE,
             lastDirFor(ctx, FileDialogMode.OPEN_SAVE).absolutePath))
-    fun openImage() = openFileDialog(
-        FileDialogRequest(
-            FileDialogMode.OPEN_IMAGE,
-            lastDirFor(ctx, FileDialogMode.OPEN_IMAGE).absolutePath))
+    fun rememberImagePicker(pref: Int) {
+        imagePickerPref = pref
+        mapArtPrefs(ctx).edit().putInt("image_picker", pref).apply()
+    }
+
+    fun openImageInApp() {
+        rememberImagePicker(1)
+        openFileDialog(
+            FileDialogRequest(
+                FileDialogMode.OPEN_IMAGE,
+                lastDirFor(ctx, FileDialogMode.OPEN_IMAGE).absolutePath))
+    }
+
+    /** 系统选择器选回的 Uri：先完整拷贝到应用缓存再走原解码链路
+     *  （EXIF 旋转/大图采样/HEIC 都在 decodeBitmap 里），拷贝校验大小，
+     *  不完整不冒充图片损坏。取消选择不进这里、不报错。 */
+    fun openSystemImage(uri: Uri) {
+        if (busy != null) return
+        val op = beginOp(canCancel = true)
+        busy = "正在读取图片…"
+        scope.launch {
+            try {
+                val (copied, displayName) = withContext(Dispatchers.IO) {
+                    var name = "图片"
+                    var expectedSize = -1L
+                    ctx.contentResolver.query(uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME,
+                            OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val ni = c.getColumnIndex(
+                                OpenableColumns.DISPLAY_NAME)
+                            if (ni >= 0 && !c.isNull(ni)) {
+                                name = c.getString(ni)?.ifBlank { "图片" }
+                                    ?: "图片"
+                            }
+                            val si = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (si >= 0 && !c.isNull(si)) {
+                                expectedSize = c.getLong(si)
+                            }
+                        }
+                    }
+                    val dir = File(ctx.cacheDir, "system-images")
+                    if (!dir.isDirectory) dir.mkdirs()
+                    // 清掉历次系统选图残留，只留当前这张（恢复路径指向它）
+                    dir.listFiles()?.forEach { it.delete() }
+                    val safeName = name.replace(Regex("[\\/:*?\"<>|]"), "_")
+                        .ifBlank { "图片" }
+                    val stamp = System.currentTimeMillis()
+                    val tmp = File(dir, ".拷贝中-$stamp.tmp")
+                    val dest = File(dir, "$stamp-$safeName")
+                    try {
+                        val input = ctx.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException(
+                                "这张图片打不开，重新选一张试试")
+                        input.use { ins ->
+                            BufferedOutputStream(FileOutputStream(tmp)).use { os ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    if (cancelled.get()) {
+                                        throw IllegalStateException("已取消")
+                                    }
+                                    val n = ins.read(buf)
+                                    if (n < 0) break
+                                    os.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        if (expectedSize > 0 && tmp.length() != expectedSize) {
+                            throw IllegalStateException(
+                                "图片拷贝不完整，重新选一次试试")
+                        }
+                        if (!tmp.renameTo(dest)) {
+                            tmp.copyTo(dest, overwrite = true)
+                            tmp.delete()
+                        }
+                    } catch (e: Exception) {
+                        tmp.delete()
+                        throw e
+                    }
+                    dest to name
+                }
+                endOp(op)
+                if (!cancelled.get()) openImageFile(copied, displayName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!cancelled.get() && !isCancelError(e)) {
+                    error = friendlyError(e, "图片读取失败")
+                }
+            } finally { endOp(op) }
+        }
+    }
+
+    // 系统图片选择器（Photo Picker，免权限；旧系统由 activity 库
+    // 自动回退系统文件选择）。pickerOpen 挡叠开，取消只复位不报错。
+    val systemImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()) { uri ->
+        pickerOpen = false
+        if (uri != null) openSystemImage(uri)
+    }
+
+    fun openImageSystem() {
+        if (busy != null || pickerOpen) return
+        rememberImagePicker(2)
+        pickerOpen = true
+        try {
+            systemImageLauncher.launch(
+                PickVisualMediaRequest(
+                    ActivityResultContracts.PickVisualMedia.ImageOnly))
+        } catch (e: Exception) {
+            pickerOpen = false
+            error = "这台设备打不开系统图片选择器，用「本应用文件对话框」选图"
+        }
+    }
+
+    /** 点「选择图片」先选来源：本应用对话框 / 系统选择器，上次用的排前面。 */
+    fun openImage() {
+        if (busy != null || pickerOpen) return
+        showImageSource = true
+    }
 
     fun doSave() {
         val out = work.outputFile
@@ -1676,6 +1803,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 ProMenu("文件", pal, listOf(
                     MenuEntry("打开存档…（Ctrl+O）", enabled = canPick) { openSave() },
                     MenuEntry("选择图片…", enabled = canPick) { openImage() },
+                    MenuEntry("系统选择图片…", enabled = canPick) {
+                        openImageSystem()
+                    },
                     MenuEntry("保存副本…（Ctrl+S）", enabled = hasOutput) { doSave() },
                     MenuEntry("分享…", enabled = hasOutput) { doShare() },
                     MenuEntry(""),
@@ -2766,6 +2896,68 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             },
             dismissButton = {
                 TextButton(onClick = { confirmKind = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // ---------- 图片来源选择（本应用对话框 / 系统选择器） ----------
+    if (showImageSource) {
+        AlertDialog(
+            onDismissRequest = { showImageSource = false },
+            title = { Text("选择图片") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val options = if (imagePickerPref == 2) {
+                        listOf(2, 1)
+                    } else {
+                        listOf(1, 2)
+                    }
+                    options.forEach { pref ->
+                        val isSystem = pref == 2
+                        Button(
+                            onClick = {
+                                showImageSource = false
+                                if (isSystem) openImageSystem()
+                                else openImageInApp()
+                            },
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RoundedCornerShape(percent = 50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (imagePickerPref == pref) {
+                                    pal.accent
+                                } else {
+                                    pal.btnBg
+                                },
+                                contentColor = if (imagePickerPref == pref) {
+                                    Color.White
+                                } else {
+                                    pal.text
+                                })
+                        ) {
+                            Text(
+                                (if (isSystem) {
+                                    "系统图片选择器（相册）"
+                                } else {
+                                    "本应用文件对话框"
+                                }) + if (imagePickerPref == pref) {
+                                    " · 上次用的"
+                                } else {
+                                    ""
+                                },
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text("系统选择器免授权、直接从相册选；" +
+                        "本应用对话框可浏览任意文件夹里的图片。",
+                        color = pal.muted, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showImageSource = false }) {
+                    Text("取消")
+                }
             }
         )
     }
