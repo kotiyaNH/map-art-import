@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 状态栏/导航栏透明（edge-to-edge，内容安全区由 Compose insets 让出）；
+         图标明暗首帧靠这里、运行时由 App() 按主题翻。
+         平台父主题是深色 Theme.Material，默认白色状态栏图标，
+         浅色界面不覆盖 windowLightStatusBar 就会白图标落在近白底上看不见。
+         windowBackground 与 Material3 默认背景对齐，防首帧黑闪。 -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FFFBFE</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

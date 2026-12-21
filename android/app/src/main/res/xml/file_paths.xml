@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 导出在 filesDir/exports（cache 会被系统清理）；cache-path 保留给旧版本恢复的导出路径 -->
+    <files-path name="exports" path="exports/" />
+    <cache-path name="cache_exports" path="exports/" />
+</paths>

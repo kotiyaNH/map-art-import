@@ -1,0 +1,3004 @@
+package ci.kz.kotiya.mapart
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.media.ExifInterface
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import ci.kz.kotiya.mapart.engine.MapArtEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipEntry
+import java.util.zip.ZipException
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+class MainActivity : ComponentActivity() {
+    // 平板外接键盘快捷键桥：Compose 侧注册处理函数（见 MainScreen），
+    // Activity 在 dispatchKeyEvent 最前面拦截 Ctrl 组合键。只拦截
+    // Ctrl+O/S/R/Enter，普通打字（含输入框）全部放行不影响。
+    var shortcutHandler: ((android.view.KeyEvent) -> Boolean)? = null
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (shortcutHandler?.invoke(event) == true) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // targetSdk 37 在 Android 15+ 被系统强制 edge-to-edge（内容画到
+        // 状态栏/导航栏底下、栏透明），旧系统默认不画。统一显式开启，
+        // 再由布局的 safeContent insets 把内容让出安全区（见 BoxWithConstraints），
+        // 图标明暗由 App() 按深浅主题设置。缺任何一环都会出现
+        // 「状态栏看不见」（深色平台主题的白色图标落在浅色背景上）或标题被状态栏压住。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (savedInstanceState == null) {
+            // 全新启动（非进程被杀恢复）：上次留下的解压副本/导出已无状态引用，
+            // 先同步列出清单再后台删——清单外的文件（本次新选的存档）不会被误删。
+            // 有 savedInstanceState 时副本还要恢复，绝不能清。
+            val stale = listOf(
+                File(filesDir, "work"), File(filesDir, "exports"), File(cacheDir, "exports")
+            ).flatMap { it.listFiles()?.toList() ?: emptyList() }
+            if (stale.isNotEmpty()) {
+                Thread { stale.forEach { it.deleteRecursively() } }.start()
+            }
+        }
+        setContent { App() }
+    }
+}
+
+private enum class Adapt { CROP, FIT, STRETCH }
+
+private val AdaptSaver = Saver<Adapt, Int>(
+    save = { it.ordinal },
+    restore = { Adapt.entries.getOrElse(it) { Adapt.CROP } }
+)
+
+private val BackingSaver = Saver<MapArtEngine.Backing, Int>(
+    save = { it.ordinal },
+    restore = {
+        MapArtEngine.Backing.values().getOrElse(it) { MapArtEngine.Backing.SMOOTH_STONE }
+    }
+)
+
+private class WorkState {
+    var unzippedDir: File? = null    // 解压目录（副本，打包时整目录打包，保留顶层文件夹与额外文件）
+    var worldDir: File? = null       // 解压目录里的存档根（含 db / level.dat）
+    var savePath: String? = null     // 原存档绝对路径，保存时防覆盖
+    var restoredLegacySave: Boolean = false // 旧版 content:// 恢复标记（不进 saver）
+    var saveName: String = ""
+    var saveSize: Long = 0
+    var mapCount: Int = -1
+    var outputFile: File? = null
+    var result: MapArtEngine.Result? = null
+    // 完成页快照：显示导入那一刻的设置，不跟之后改的设置走
+    var resultTemplate: String = ""
+    var resultArt: String = ""
+    var resultGridW: Int = 0
+    var resultGridH: Int = 0
+    var resultBacking: MapArtEngine.Backing = MapArtEngine.Backing.SMOOTH_STONE
+    // 引擎已写入副本、但打包失败时留着：再点导入只重新打包，不重复写模板
+    var pendingResult: MapArtEngine.Result? = null
+    var pendingKey: String? = null
+}
+
+/** WorkState 的进程被杀恢复：只存路径/字符串/数字。pending 不存——
+ * 进程被杀时引擎写没写完无法确认，恢复成 pending 会把没写模板的副本
+ * 当已写入打包；宁可撞名提示后让用户重选原存档。 */
+private val WorkStateSaver = Saver<WorkState, ArrayList<String>>(
+    save = { w ->
+        arrayListOf(
+            w.unzippedDir?.absolutePath ?: "",
+            w.worldDir?.absolutePath ?: "",
+            w.savePath ?: "",
+            w.saveName,
+            w.saveSize.toString(),
+            w.mapCount.toString(),
+            w.outputFile?.absolutePath ?: "",
+            w.result?.dbDeltaBytes?.toString() ?: "",
+            w.result?.newMapCount?.toString() ?: "",
+            w.result?.reusedMapCount?.toString() ?: "",
+            w.resultTemplate,
+            w.resultArt,
+            w.resultGridW.toString(),
+            w.resultGridH.toString(),
+            w.resultBacking.ordinal.toString()
+        )
+    },
+    restore = { list ->
+        fun str(i: Int) = list.getOrElse(i) { "" }
+        val w = WorkState()
+        w.unzippedDir = str(0).takeIf { it.isNotEmpty() }?.let { File(it) }
+        w.worldDir = str(1).takeIf { it.isNotEmpty() }?.let { File(it) }
+        // 旧版存的是 SAF content:// 字符串，新版文件对话框用不了：
+        // 标记后在恢复逻辑里清空存档状态提示重选，不崩
+        val savedPath = str(2)
+        if (savedPath.startsWith("content://") ||
+            savedPath.startsWith("file://")) {
+            w.savePath = null
+            w.restoredLegacySave = true
+        } else {
+            w.savePath = savedPath.takeIf { it.isNotEmpty() }
+        }
+        w.saveName = str(3)
+        w.saveSize = str(4).toLongOrNull() ?: 0
+        w.mapCount = str(5).toIntOrNull() ?: -1
+        w.outputFile = str(6).takeIf { it.isNotEmpty() }?.let { File(it) }
+        if (str(7).isNotEmpty()) {
+            val r = MapArtEngine.Result()
+            r.dbDeltaBytes = str(7).toLongOrNull() ?: 0
+            r.newMapCount = str(8).toIntOrNull() ?: 0
+            r.reusedMapCount = str(9).toIntOrNull() ?: 0
+            r.templateName = str(10)
+            w.result = r
+        }
+        w.resultTemplate = str(10)
+        w.resultArt = str(11)
+        w.resultGridW = str(12).toIntOrNull() ?: 0
+        w.resultGridH = str(13).toIntOrNull() ?: 0
+        w.resultBacking = MapArtEngine.Backing.values()
+            .getOrElse(str(14).toIntOrNull() ?: 0) { MapArtEngine.Backing.SMOOTH_STONE }
+        w
+    }
+)
+
+/** 把底层异常翻成人话；引擎与本文件的中文提示原样透传。 */
+private fun friendlyError(e: Throwable, fallback: String): String = when (e) {
+    is MapArtEngine.EngineException, is IllegalStateException ->
+        e.message ?: fallback
+    is ZipException -> "这个文件不是有效的存档压缩包，或已经损坏"
+    is SecurityException -> "没有权限访问这个文件，去授权「所有文件访问」再试"
+    is IOException ->
+        if (e.message?.contains("No space", ignoreCase = true) == true)
+            "手机空间不够，清出一些空间再试"
+        else "$fallback（文件读写失败）"
+    else -> fallback
+}
+
+private fun isCancelError(e: Throwable): Boolean = e.message == "已取消"
+
+/** 模板名规范化：去首尾空白、命名空间转小写（游戏按小写命名空间找模板）。 */
+private fun normalizeTemplateName(raw: String): String {
+    val t = raw.trim()
+    val i = t.indexOf(':')
+    return if (i >= 0) t.substring(0, i).lowercase() + t.substring(i) else t
+}
+
+/** 模板名校验，返回中文问题说明；null 表示没问题。 */
+// 命名校验与 iOS 端同口径：128 字上限、全角冒号提示、斜杠只许中间单斜杠；
+// 名字里的 * ? " < > | 两端都放行（存 LevelDB 键、不是文件名）。
+private fun templateNameError(raw: String): String? {
+    val t = raw.trim()
+    if (t.isEmpty()) return "模板名不能为空"
+    if (t.contains('：')) return "冒号要用英文冒号 :，如 mapart:海报1"
+    if (t.length > 128) return "模板名太长了，控制在 128 个字以内"
+    if (t.count { it == ':' } != 1) return "模板名要带命名空间，如 mapart:海报1"
+    val ns = t.substringBefore(':')
+    val name = t.substringAfter(':')
+    if (ns.isEmpty() || name.isEmpty()) return "冒号前后都不能为空，如 mapart:海报1"
+    if (!ns.matches(Regex("[A-Za-z0-9_.-]+")))
+        return "冒号前只能用英文字母、数字和 _ . -，如 mapart:海报1"
+    if (name.any { it.isWhitespace() || it.isISOControl() })
+        return "模板名里不能有空格"
+    if (name.startsWith("/") || name.endsWith("/") || name.contains("//") ||
+        name.contains('\\'))
+        return "模板名里的斜杠位置不对"
+    return null
+}
+
+private fun artNameError(raw: String): String? {
+    val t = raw.trim()
+    if (t.length > 128) return "地图画名称太长了，控制在 128 个字以内"
+    if (t.any { it.isISOControl() }) return "地图画名称里有不能用的字符"
+    return null
+}
+
+/** 输出文件名清理：显示名可能带路径分隔符等，不能直接拼进文件路径。 */
+private fun sanitizeFileBase(name: String): String {
+    // 截断到 60 字（与 iOS 一致）：不截断时长存档名拼出的文件名会超
+    // 文件系统 255 字节上限，打包/保存直接失败。60 个汉字约 180 字节，
+    // 加 "_地图画.zip" 后缀仍在上限内。格式字符（双向控制符等）也清掉，
+    // 防文件名显示被伪装。
+    var base = name.substringBeforeLast('.')
+        .map { c ->
+            if (c.isISOControl() || c in "/\\:*?\"<>|" ||
+                Character.getType(c) == Character.FORMAT.toInt()) '_' else c
+        }.joinToString("").trim().trim('.', ' ')
+        .take(60).trim().trim('.', ' ')
+    if (base.isNotEmpty() && base.last().isHighSurrogate()) base = base.dropLast(1)
+    return base.ifBlank { "存档" }
+}
+
+internal fun fmtBytes(n: Long): String = when {
+    n < 1024 -> "$n B"
+    n < 1024 * 1024 -> "%.1f KB".format(n / 1024.0)
+    else -> "%.1f MB".format(n / 1024.0 / 1024.0)
+}
+
+/**
+ * 解压存档 zip 到 dest（新目录，调用方保证不与正在用的副本重叠）。
+ * 防路径穿越（含同前缀兄弟目录）、防文件数/解压总量失控，可取消。
+ */
+private fun unzipWorld(
+    source: File, dest: File,
+    cancelled: AtomicBoolean, onProgress: (Int) -> Unit
+) {
+    dest.deleteRecursively()
+    if (!dest.mkdirs() && !dest.isDirectory) {
+        throw IllegalStateException("建不了临时文件夹，检查一下手机空间")
+    }
+    val destPath = dest.canonicalPath
+    // 解压总量上限：可用空间留 256MB 余量，防压缩包把手机塞满
+    val usable = dest.parentFile?.usableSpace ?: Long.MAX_VALUE
+    val sizeLimit = if (usable > 256L * 1024 * 1024) usable - 256L * 1024 * 1024 else usable
+    var totalWritten = 0L
+    if (!source.isFile) throw IllegalStateException("打不开这个存档文件（可能已被移动或删除）")
+    val input = FileInputStream(source)
+    ZipInputStream(BufferedInputStream(input)).use { zis ->
+        var e: ZipEntry? = zis.nextEntry
+        var count = 0
+        val buf = ByteArray(64 * 1024)
+        while (e != null) {
+            if (cancelled.get()) throw IllegalStateException("已取消")
+            if (++count > 200_000) throw IllegalStateException("存档文件数量异常，已停止")
+            // 个别工具用反斜杠做分隔符，统一成 / 再检查
+            val entryName = e.name.replace('\\', '/')
+            val out = File(dest, entryName)
+            val outPath = out.canonicalPath
+            if (outPath != destPath && !outPath.startsWith(destPath + File.separator)) {
+                throw IllegalStateException("存档压缩包路径异常，已停止")
+            }
+            if (e.isDirectory) {
+                out.mkdirs()
+            } else if (outPath != destPath) {
+                out.parentFile?.mkdirs()
+                BufferedOutputStream(FileOutputStream(out)).use { os ->
+                    while (true) {
+                        if (cancelled.get()) throw IllegalStateException("已取消")
+                        val n = zis.read(buf)
+                        if (n < 0) break
+                        totalWritten += n
+                        if (totalWritten > sizeLimit) {
+                            throw IllegalStateException("手机空间不够装下解压后的存档，清出一些空间再试")
+                        }
+                        os.write(buf, 0, n)
+                    }
+                }
+            }
+            if (count % 200 == 0) onProgress(count)
+            e = zis.nextEntry
+        }
+        if (count == 0) {
+            throw IllegalStateException("这个文件不是有效的存档压缩包，或已经损坏")
+        }
+    }
+}
+
+/** 在解压目录里定位存档根（含 db 文件夹和 level.dat）。
+ *  有些打包工具会多套一两层文件夹，递归找 3 层；找到存档根就不再往里找
+ *  （存档内部就算有备份世界也不算第二个）。目录数设上限防异常包拖死扫描。 */
+private fun locateWorldRoot(dest: File): File {
+    fun isWorld(dir: File) =
+        File(dir, "db").isDirectory && File(dir, "level.dat").isFile
+    val candidates = mutableListOf<File>()
+    var visited = 0
+    fun walk(dir: File, depth: Int) {
+        if (isWorld(dir)) {
+            candidates.add(dir)
+            return
+        }
+        if (depth >= 3 || ++visited > 10_000) return
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) walk(child, depth + 1)
+        }
+    }
+    walk(dest, 0)
+    return when {
+        candidates.size == 1 -> candidates[0]
+        candidates.size > 1 ->
+            throw IllegalStateException("压缩包里有多个存档，请只保留一个再选")
+        else -> throw IllegalStateException(
+            "没找到存档的 db 文件夹和 level.dat，请确认选的是解密后的存档 zip / .mcworld")
+    }
+}
+
+/**
+ * 把解压目录整目录打包（保留顶层文件夹、额外文件和空文件夹），可取消、报进度。
+ * 调用方先写临时文件、成功再改名，失败不留半截 zip。
+ */
+private fun zipWorld(
+    root: File, outFile: File,
+    cancelled: AtomicBoolean, onProgress: (Int, Int) -> Unit
+) {
+    outFile.parentFile?.mkdirs()
+    val entries = root.walkTopDown()
+        .filter { it != root }
+        .sortedBy { it.relativeTo(root).path }
+        .toList()
+    val fileCount = entries.count { it.isFile }
+    var doneFiles = 0
+    val buf = ByteArray(64 * 1024)
+    ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zos ->
+        for (f in entries) {
+            if (cancelled.get()) throw IllegalStateException("已取消")
+            val rel = f.relativeTo(root).path.replace(File.separatorChar, '/')
+            if (f.isDirectory) {
+                zos.putNextEntry(ZipEntry("$rel/"))
+                zos.closeEntry()
+            } else if (f.isFile) {
+                zos.putNextEntry(ZipEntry(rel))
+                FileInputStream(f).use { ins ->
+                    while (true) {
+                        if (cancelled.get()) throw IllegalStateException("已取消")
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        zos.write(buf, 0, n)
+                    }
+                }
+                zos.closeEntry()
+                onProgress(++doneFiles, fileCount)
+            }
+        }
+    }
+}
+
+private fun decodeBitmap(file: File): Bitmap {
+    // 注意：这里两个 apply 的接收者字段（inJustDecodeBounds/inSampleSize/
+    // inPreferredConfig）与外层变量无同名，不存在 Options().apply 遮蔽问题；
+    // 真正踩过坑的是 MapArtEngine.Options 与界面状态同名（见预计增量处）。
+    if (!file.isFile) {
+        throw IllegalStateException("这张图片找不到了（可能已被移动或删除），重新选一张")
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        throw IllegalStateException("这张图片读不出来（可能是不支持的格式），换一张试试")
+    }
+    var sample = 1
+    while (max(bounds.outWidth, bounds.outHeight) / sample > 4096) sample *= 2
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decoded = BitmapFactory.decodeFile(file.absolutePath, opts)
+        ?: throw IllegalStateException("这张图片读不出来（可能是不支持的格式），换一张试试")
+    val bmp = if (decoded.config == Bitmap.Config.ARGB_8888) decoded else {
+        // copy 内存不够时返回 null，不能直接当非空 Bitmap 用
+        val copied = decoded.copy(Bitmap.Config.ARGB_8888, false)
+        decoded.recycle()
+        copied ?: throw IllegalStateException("这张图片太大了，手机内存不够，换一张小一点的试试")
+    }
+    return applyExifOrientation(file, bmp)
+}
+
+/** BitmapFactory 不处理 EXIF 方向，拍照图可能横/倒；按 EXIF 校正（含镜像）。 */
+private fun applyExifOrientation(file: File, bmp: Bitmap): Bitmap {
+    val orientation = try {
+        ExifInterface(file.absolutePath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } catch (e: Exception) {
+        ExifInterface.ORIENTATION_NORMAL // PNG 等无 EXIF 格式直接原样
+    }
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f); matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f); matrix.postScale(-1f, 1f)
+        }
+        else -> return bmp
+    }
+    val out = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+    if (out !== bmp) bmp.recycle()
+    return out
+}
+
+/** 源图顺时针旋转 90°（宽高互换），连点 4 次回原样。 */
+private fun rotate90(src: Bitmap): Bitmap {
+    val matrix = Matrix().apply { postRotate(90f) }
+    return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+}
+
+/** 按适配方式把原图处理成 w*128 × h*128。 */
+private fun processImage(src: Bitmap, w: Int, h: Int, adapt: Adapt, borderColor: Int): Bitmap {
+    val tw = w * 128; val th = h * 128
+    val out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    when (adapt) {
+        Adapt.STRETCH -> canvas.drawBitmap(src, null, android.graphics.Rect(0, 0, tw, th), paint)
+        Adapt.CROP -> {
+            val scale = max(tw.toFloat() / src.width, th.toFloat() / src.height)
+            val dw = src.width * scale; val dh = src.height * scale
+            val left = (tw - dw) / 2f; val top = (th - dh) / 2f
+            canvas.drawBitmap(src, null,
+                android.graphics.RectF(left, top, left + dw, top + dh), paint)
+        }
+        Adapt.FIT -> {
+            canvas.drawColor(borderColor)
+            val scale = min(tw.toFloat() / src.width, th.toFloat() / src.height)
+            val dw = src.width * scale; val dh = src.height * scale
+            val left = (tw - dw) / 2f; val top = (th - dh) / 2f
+            canvas.drawBitmap(src, null,
+                android.graphics.RectF(left, top, left + dw, top + dh), paint)
+        }
+    }
+    return out
+}
+
+private fun averageEdgeColor(src: Bitmap): Int {
+    val small = Bitmap.createScaledBitmap(src, 16, 16, true)
+    var r = 0L; var g = 0L; var b = 0L; var n = 0
+    for (x in 0 until 16) for (y in intArrayOf(0, 15)) {
+        val c = small.getPixel(x, y)
+        r += android.graphics.Color.red(c); g += android.graphics.Color.green(c)
+        b += android.graphics.Color.blue(c); n++
+    }
+    return android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
+}
+
+private fun tilesOf(processed: Bitmap, w: Int, h: Int): List<ByteArray> {
+    val tiles = ArrayList<ByteArray>(w * h)
+    val px = IntArray(128 * 128)
+    for (row in 0 until h) for (col in 0 until w) {
+        processed.getPixels(px, 0, 128, col * 128, row * 128, 128, 128)
+        val bytes = ByteArray(128 * 128 * 4)
+        for (i in px.indices) {
+            val c = px[i]
+            bytes[i * 4] = android.graphics.Color.red(c).toByte()
+            bytes[i * 4 + 1] = android.graphics.Color.green(c).toByte()
+            bytes[i * 4 + 2] = android.graphics.Color.blue(c).toByte()
+            bytes[i * 4 + 3] = 255.toByte()
+        }
+        tiles.add(bytes)
+    }
+    return tiles
+}
+
+/**
+ * 预览图：对拼图每个像素套与引擎 quantize 完全相同的量化
+ * （RGB 掩码截断 5bit &0xF8、4bit &0xF0、8bit 不变，无舍入无还原展开；
+ * alpha 压平 255，与 tilesOf 切块一致），显示像素与写入存档逐像素一致。
+ * 只作用于显示副本；导入仍把未量化 processed 交给引擎量化，不双重量化。
+ */
+private fun quantizedPreview(processed: Bitmap, quantBits: Int): Bitmap {
+    val mask = when (quantBits) {
+        5 -> 0xF8
+        4 -> 0xF0
+        else -> 0xFF
+    }
+    val w = processed.width; val h = processed.height
+    val px = IntArray(w * h)
+    processed.getPixels(px, 0, w, 0, 0, w, h)
+    for (i in px.indices) {
+        val c = px[i]
+        val r = android.graphics.Color.red(c) and mask
+        val g = android.graphics.Color.green(c) and mask
+        val b = android.graphics.Color.blue(c) and mask
+        px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    out.setPixels(px, 0, w, 0, 0, w, h)
+    return out
+}
+
+@Composable
+private fun App() {
+    // 主题模式：0 跟随系统 / 1 浅色 / 2 深色。SharedPreferences 持久化，
+    // 冷启动保留（rememberSaveable 只保进程恢复、冷启动会丢）。
+    val appCtx = LocalContext.current
+    var themeMode by remember {
+        mutableIntStateOf(
+            mapArtPrefs(appCtx).getInt("theme_mode", 0).coerceIn(0, 2))
+    }
+    val dark = when (themeMode) {
+        1 -> false
+        2 -> true
+        else -> isSystemInDarkTheme()
+    }
+    // 电脑专业软件风配色：深色贴预览图（深灰面板+绿强调），浅色对应浅灰面板。
+    // 布局层主要走 proPalette(dark)，这里给对话框/输入框等 Material 组件兜底同色。
+    val scheme = if (dark) darkColorScheme(
+        primary = Color(0xFF43A047), onPrimary = Color.White,
+        primaryContainer = Color(0xFF24402E), onPrimaryContainer = Color(0xFF8FE3AE),
+        tertiaryContainer = Color(0xFF4A3A12), onTertiaryContainer = Color(0xFFF2D38A),
+        background = Color(0xFF17191D), onBackground = Color(0xFFE8EAED),
+        surface = Color(0xFF22242A), onSurface = Color(0xFFE8EAED),
+        surfaceVariant = Color(0xFF343842), onSurfaceVariant = Color(0xFFB9C0CA),
+        error = Color(0xFFF28B82),
+        outline = Color(0xFF3A3D45), outlineVariant = Color(0xFF2E3038)
+    ) else lightColorScheme(
+        primary = Color(0xFF0E7A46), onPrimary = Color.White,
+        primaryContainer = Color(0xFFDCF0E4), onPrimaryContainer = Color(0xFF0E5C34),
+        tertiaryContainer = Color(0xFFFDF3D6), onTertiaryContainer = Color(0xFF92600A),
+        background = Color(0xFFECEEF1), onBackground = Color(0xFF1B1E23),
+        surface = Color(0xFFF7F8FA), onSurface = Color(0xFF1B1E23),
+        surfaceVariant = Color(0xFFE3E6EB), onSurfaceVariant = Color(0xFF475569),
+        error = Color(0xFFB3261E),
+        outline = Color(0xFFC4C9D1), outlineVariant = Color(0xFFD8DCE2)
+    )
+    // 状态栏/导航栏图标明暗必须跟应用主题走：平台主题是深色的
+    // Theme.Material（默认白色图标），浅色界面下白图标落在近白背景上
+    // 等于看不见；深浅切换（uiMode 在 configChanges 里、不重建）也要即时翻。
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
+    }
+    MaterialTheme(colorScheme = scheme) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            MainScreen(dark, themeMode) { mode ->
+                themeMode = mode
+                mapArtPrefs(appCtx).edit().putInt("theme_mode", mode).apply()
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // 进程被杀恢复：设置/步骤/存档副本路径/结果快照都走 rememberSaveable，
+    // configChanges 只覆盖旋转/深浅/字体，覆盖不了后台被系统回收
+    // （选图/选存档时选择器在前台，正是本进程最容易被杀的时候）。
+    val work = rememberSaveable(saver = WorkStateSaver) { WorkState() }
+
+    var step by rememberSaveable { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var busyCanCancel by remember { mutableStateOf(true) }
+    var cancelRequested by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    var rotating by remember { mutableStateOf(false) }
+    val cancelled = remember { AtomicBoolean(false) }
+    // 操作序号：过期的进度回调不能把已结束的忙碌弹窗又顶回来
+    var activeOp by remember { mutableIntStateOf(0) }
+
+    var saveLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    // List 而非 Set：rememberSaveable 默认保存只认 Bundle 可存类型
+    var templateNames by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var image by remember { mutableStateOf<Bitmap?>(null) }
+    var imageName by rememberSaveable { mutableStateOf<String?>(null) }
+    var imageLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    // 图片本体不进 savedState（Bitmap 太大），存文件路径 + 旋转次数恢复时
+    // 重解码；文件被移动/删除就清掉重选。
+    var imagePathString by rememberSaveable { mutableStateOf<String?>(null) }
+    var imageRotation by rememberSaveable { mutableIntStateOf(0) }
+    // 图片代次：换图/旋转就 +1。预览与 pending 的一致性靠代次判断，
+    // 不用 identityHashCode（32 位会撞、旧 Bitmap 回收后新图还可能复用同一哈希，
+    // 撞上就会拿旧预览图导入/把 pending 当成当前设置）。
+    var imageGen by rememberSaveable { mutableIntStateOf(0) }
+    // 文件对话框已打开（含最小化）：防叠开、防忙碌中叠操作
+    var pickerOpen by remember { mutableStateOf(false) }
+    var fileDialog by remember { mutableStateOf<FileDialogRequest?>(null) }
+    var dialogMinimized by remember { mutableStateOf(false) }
+    // 预览查看改画布缩放/平移（见 UI 状态 zoom/panX/panY），不再用滚动
+    // 分享连点防重：分享没有结果回调可复位 pickerOpen，用时间戳挡双击双开
+    var lastShareAt by remember { mutableLongStateOf(0L) }
+
+    var gridW by rememberSaveable { mutableIntStateOf(4) }
+    var gridH by rememberSaveable { mutableIntStateOf(4) }
+    var quantBits by rememberSaveable { mutableIntStateOf(5) }
+    var adapt by rememberSaveable(stateSaver = AdaptSaver) { mutableStateOf(Adapt.CROP) }
+    var backing by rememberSaveable(stateSaver = BackingSaver) {
+        mutableStateOf(MapArtEngine.Backing.SMOOTH_STONE)
+    }
+    var borderChoice by rememberSaveable { mutableIntStateOf(0) } // 0 平均色 1 黑 2 白
+    var templateName by rememberSaveable { mutableStateOf("mapart:海报1") }
+    var artName by rememberSaveable { mutableStateOf("海报1") }
+    var estimate by remember { mutableLongStateOf(-1L) }
+    var processed by remember { mutableStateOf<Bitmap?>(null) }
+    var processedKey by remember { mutableStateOf<String?>(null) }
+    // 显示用预览（已量化，与写入存档像素一致）；processed 保持未量化供导入
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
+
+    fun beginOp(canCancel: Boolean): Int {
+        activeOp++
+        cancelled.set(false)
+        cancelRequested = false
+        busyCanCancel = canCancel
+        return activeOp
+    }
+
+    fun endOp(op: Int) {
+        if (activeOp == op) {
+            busy = null
+            activeOp++
+        }
+    }
+
+    fun progress(op: Int): MapArtEngine.Progress = object : MapArtEngine.Progress {
+        override fun onProgress(s: String, done: Long, total: Long) {
+            scope.launch {
+                if (activeOp == op && busy != null && !cancelRequested) {
+                    busy = if (total > 0) "$s（$done/$total）" else s
+                }
+            }
+        }
+        override fun isCancelled(): Boolean = cancelled.get()
+    }
+
+    // 当前设置对应的预览标识：预览算完且标识一致才允许导入，防拿旧图导入
+    val currentPreviewKey = listOf(
+        imageGen, gridW, gridH, adapt.ordinal, borderChoice
+    ).joinToString("-")
+    val previewMatches = processed != null && processedKey == currentPreviewKey
+    val normalizedTemplate = normalizeTemplateName(templateName)
+    val templateError = templateNameError(templateName)
+    val artError = artNameError(artName)
+    // 撞名按规范化名比（与 iOS 一致）：存档里已有 MapArt:x 时，
+    // 输入 mapart:x 也是撞名，原始集合 contains 会漏检。
+    val templateTaken = templateNames.any { normalizeTemplateName(it) == normalizedTemplate }
+    val effectiveArt = artName.trim().ifBlank {
+        normalizedTemplate.substringAfter(':', normalizedTemplate)
+    }
+    // importKey 用 processedKey（含图片代次/宽高/适配/边色）而非 Bitmap 身份：
+    // 打包失败后改设置再改回来，processed 是新 Bitmap 但 processedKey 相同，
+    // pending 仍能认出来只重新打包；用身份哈希则认不出、还被撞名挡死。
+    val importKey = listOf(
+        normalizedTemplate, effectiveArt, gridW, gridH, quantBits,
+        backing.name, processedKey ?: ""
+    ).joinToString("|")
+    val pendingMatches = work.pendingResult != null && work.pendingKey == importKey
+
+    // 进程被杀/重建后恢复：副本目录可能已被清（全新启动清理/系统清数据），
+    // 先校验再用；图片按保存的路径重解码并重放旋转次数。
+    LaunchedEffect(Unit) {
+        // 恢复值兜底：异常值（旧版本/状态损坏）先夹回合法范围，
+        // 免得宽高 0 让预览直接抛错、画质异常值与显示对不上
+        step = step.coerceIn(0, 2)
+        gridW = gridW.coerceIn(1, 16)
+        gridH = gridH.coerceIn(1, 16)
+        if (quantBits != 8 && quantBits != 5 && quantBits != 4) quantBits = 5
+        borderChoice = borderChoice.coerceIn(0, 2)
+        imageRotation = ((imageRotation % 4) + 4) % 4
+        // 旧版 content:// 存档位置新版用不了：清空存档状态提示重选（不崩）。
+        // 完成页且导出还在时保留完成页（还能保存/分享），只清存档侧。
+        if (work.restoredLegacySave) {
+            work.restoredLegacySave = false
+            work.unzippedDir = null
+            work.worldDir = null
+            work.savePath = null
+            work.saveName = ""
+            work.saveSize = 0
+            work.mapCount = -1
+            work.pendingResult = null
+            work.pendingKey = null
+            saveLabel = null
+            templateNames = emptyList()
+            if (step == 1 || (step == 2 && work.outputFile?.isFile != true)) step = 0
+            if (step < 2) error = "旧版本选的存档位置新版用不了，重新打开一次存档"
+        }
+        val world = work.worldDir
+        if (world != null && !File(world, "db").isDirectory) {
+            work.unzippedDir = null
+            work.worldDir = null
+            work.savePath = null
+            work.saveName = ""
+            work.saveSize = 0
+            work.mapCount = -1
+            work.pendingResult = null
+            work.pendingKey = null
+            saveLabel = null
+            templateNames = emptyList()
+            // 完成页且导出还在时保留完成页（还能保存/分享），否则回第一步
+            if (step == 1 || (step == 2 && work.outputFile?.isFile != true)) step = 0
+        }
+        val pathStr = imagePathString
+        if (image == null && pathStr != null) {
+            if (pathStr.startsWith("content://") ||
+                pathStr.startsWith("file://") || !File(pathStr).isFile) {
+                // 旧版 content:// 或文件已不在：清掉提示重选，存档/设置保留
+                imagePathString = null; imageName = null; imageLabel = null
+                if (step == 1) step = 0
+                if (step < 2) error = "之前选的图片找不到了，重新选一张（存档和设置还在）"
+            } else {
+            val op = beginOp(canCancel = false)
+            busy = "正在恢复图片…"
+            try {
+                val rotations = imageRotation
+                val bmp = withContext(Dispatchers.IO) {
+                    var b = decodeBitmap(File(pathStr))
+                    // 中间图及时回收：大图连转 3 次不回收会同时占几份内存
+                    repeat(rotations) {
+                        val next = rotate90(b)
+                        if (next !== b) b.recycle()
+                        b = next
+                    }
+                    b
+                }
+                if (image == null) {
+                    image = bmp
+                    imageGen++
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                imagePathString = null; imageName = null; imageLabel = null
+                if (step == 1) step = 0
+                if (step < 2) error = "之前选的图片恢复不出来了，重新选一张（存档和设置还在）"
+            } catch (e: Exception) {
+                // 文件被移动/删除或读不出来，清掉让用户重选，
+                // 存档副本与设置都保留，不用从头来。
+                imagePathString = null; imageName = null; imageLabel = null
+                if (step == 1) step = 0
+                if (step < 2) error = "之前选的图片恢复不出来了，重新选一张（存档和设置还在）"
+            } finally { endOp(op) }
+            }
+        }
+        // 设置页必须同时有存档副本和图片，缺一就回第一步，不留半恢复状态
+        if (step == 1 && (work.worldDir == null || image == null)) step = 0
+    }
+
+    // ---------- 文件对话框回调（Windows 式自研对话框，见 FileDialog.kt） ----------
+    // 对话框确认后关对话框再走原流程；忙碌中打不开对话框（openFileDialog 挡）。
+
+    fun openSaveFile(file: File) {
+        if (busy != null) return
+        val op = beginOp(canCancel = true)
+        // busy 同步置位（不等协程调度）：防连点间隙重复触发操作
+        busy = "正在解压存档…"
+        scope.launch {
+            // 解压到新目录，全部成功才换掉旧副本；失败/取消不丢之前选好的存档
+            val staging = File(ctx.filesDir, "work/world-${System.currentTimeMillis()}")
+            var adopted = false
+            try {
+                val name = file.name.ifBlank { "存档.zip" }
+                val size = file.length()
+                val lastProgressAt = AtomicLong(0)
+                val root = withContext(Dispatchers.IO) {
+                    unzipWorld(file, staging, cancelled) { count ->
+                        // 进度节流：大存档文件多时不每 200 个就往主线程发一条
+                        val now = System.currentTimeMillis()
+                        if (now - lastProgressAt.get() >= 200) {
+                            lastProgressAt.set(now)
+                            scope.launch {
+                                if (activeOp == op && busy != null && !cancelRequested) {
+                                    busy = "正在解压存档…（已处理 $count 个文件）"
+                                }
+                            }
+                        }
+                    }
+                    locateWorldRoot(staging)
+                }
+                busy = "正在扫描存档…"
+                val info = withContext(Dispatchers.IO) {
+                    MapArtEngine.scanDb(File(root, "db"), progress(op))
+                }
+                val oldDir = work.unzippedDir
+                work.unzippedDir = staging
+                work.worldDir = root
+                work.savePath = try {
+                    file.canonicalPath
+                } catch (e: Exception) {
+                    file.absolutePath
+                }
+                work.saveName = name; work.saveSize = size
+                work.mapCount = info.mapCount
+                work.outputFile = null
+                work.result = null
+                work.pendingResult = null
+                work.pendingKey = null
+                adopted = true
+                templateNames = info.templateNames.toList()
+                saveLabel = if (size > 0)
+                    "$name · ${fmtBytes(size)} · 地图记录 ${info.mapCount} 条"
+                else "$name · 地图记录 ${info.mapCount} 条"
+                // 清掉旧副本和历次残留的解压目录，只留当前这份
+                withContext(Dispatchers.IO) {
+                    if (oldDir != null && oldDir != staging) oldDir.deleteRecursively()
+                    File(ctx.filesDir, "work").listFiles()?.forEach { f ->
+                        if (f != staging) f.deleteRecursively()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                error = "存档太大了，手机内存不够，关掉其他应用再试"
+            } catch (e: Exception) {
+                if (!isCancelError(e)) error = friendlyError(e, "存档读取失败")
+            } finally {
+                if (!adopted) {
+                    withContext(Dispatchers.IO) { staging.deleteRecursively() }
+                }
+                endOp(op)
+            }
+        }
+    }
+
+    fun openImageFile(file: File) {
+        if (busy != null) return
+        val op = beginOp(canCancel = true)
+        busy = "正在读取图片…"
+        scope.launch {
+            try {
+                val bmp = withContext(Dispatchers.IO) { decodeBitmap(file) }
+                // 读取途中点了取消就丢弃这张，保留之前选的图
+                if (!cancelled.get()) {
+                    // 不手动 recycle 旧图：后台预览可能还在读它，交给系统回收
+                    image = bmp
+                    imageGen++
+                    imagePathString = file.absolutePath
+                    imageRotation = 0
+                    val name = file.name.ifBlank { "图片" }
+                    imageName = name
+                    imageLabel = "$name · ${bmp.width}×${bmp.height}"
+                    // 按比例推荐宽高（总块数约 16）
+                    val aspect = bmp.width.toFloat() / bmp.height
+                    val hh = sqrt(16f / aspect).roundToInt().coerceIn(1, 16)
+                    val ww = (hh * aspect).roundToInt().coerceIn(1, 16)
+                    gridW = ww; gridH = hh
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (!cancelled.get()) {
+                    error = "这张图片太大了，手机内存不够，换一张小一点的试试"
+                }
+            } catch (e: Exception) {
+                // 读取途中点了取消：解码停不下来但结果已丢弃，不再报错吓人
+                if (!cancelled.get()) error = friendlyError(e, "图片读取失败")
+            } finally { endOp(op) }
+        }
+    }
+
+    /** 真正写副本：先写同目录临时文件，成功才落到目标名，失败不留半截、
+     *  也不毁掉要覆盖的旧文件。保存途中取消会留半截，所以不给取消按钮。 */
+    fun writeSaveCopy(target: File) {
+        if (busy != null) return
+        val out = work.outputFile
+        if (out == null || !out.isFile) {
+            error = "导出文件不在了，重新导入一次再保存"
+            return
+        }
+        val op = beginOp(canCancel = false)
+        busy = "正在保存…"
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val parent = target.parentFile
+                        ?: throw IllegalStateException("保存位置打不开")
+                    if (!parent.isDirectory) {
+                        throw IllegalStateException("保存位置不存在，换个文件夹")
+                    }
+                    val stamp = System.currentTimeMillis()
+                    val tmp = File(parent, ".地图画保存中-$stamp.tmp")
+                    // 覆盖时先把旧文件改名备份、新文件落位成功才删备份：
+                    // 中途失败能把旧文件还原，不出现「旧的删了新的没写成」
+                    var backup: File? = null
+                    try {
+                        FileInputStream(out).use { input ->
+                            BufferedOutputStream(FileOutputStream(tmp)).use { os ->
+                                input.copyTo(os)
+                            }
+                        }
+                        if (target.exists()) {
+                            val bak = File(parent, ".地图画备份-$stamp.tmp")
+                            if (!target.renameTo(bak)) {
+                                throw IllegalStateException(
+                                    "覆盖不了「${target.name}」（可能只读或被占用），换个名字")
+                            }
+                            backup = bak
+                        }
+                        if (!tmp.renameTo(target)) {
+                            // 跨文件系统等 rename 失败时退回直拷
+                            FileInputStream(tmp).use { input ->
+                                BufferedOutputStream(
+                                    FileOutputStream(target)).use { os ->
+                                    input.copyTo(os)
+                                }
+                            }
+                            tmp.delete()
+                        }
+                        backup?.delete()
+                        backup = null
+                    } catch (e: Exception) {
+                        tmp.delete()
+                        val bak = backup
+                        if (bak != null && bak.exists()) {
+                            if (target.exists()) target.delete()
+                            bak.renameTo(target)
+                        }
+                        throw e
+                    }
+                }
+                notice = "新存档已保存到 ${target.absolutePath}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                error = "没有权限写这个位置，去授权「所有文件访问」或换个文件夹保存"
+            } catch (e: IOException) {
+                error = if (e.message?.contains("No space", ignoreCase = true) == true)
+                    "手机空间不够，清出一些空间再试"
+                else "保存失败：这个位置写不进去（可能只读或无权限），换个文件夹试试"
+            } catch (e: Exception) {
+                error = friendlyError(e, "保存失败")
+            } finally { endOp(op) }
+        }
+    }
+
+    fun saveCopyTo(target: File) {
+        // 防覆盖原存档（对话框内已拦一道，这里再兜底一层）：
+        // 真实路径相同直接拒；同名同大小启发式走二次确认。
+        val orig = work.savePath
+        if (orig != null) {
+            val same = try {
+                target.canonicalPath == File(orig).canonicalPath
+            } catch (e: Exception) {
+                target.absolutePath == orig
+            }
+            if (same) {
+                error = "不能覆盖原存档，换个位置或名字保存"
+                return
+            }
+        }
+        // 同名同大小启发式已在对话框覆盖确认里警告，这里不再叠一层确认
+        writeSaveCopy(target)
+    }
+
+    // 预览在后台算（大图缩放不在主线程卡界面），选项连点时防抖、旧结果丢弃
+    LaunchedEffect(image, gridW, gridH, adapt, borderChoice) {
+        val src = image
+        if (src == null) {
+            processed = null; processedKey = null
+            return@LaunchedEffect
+        }
+        val key = currentPreviewKey
+        val w = gridW; val h = gridH; val ad = adapt; val bc = borderChoice
+        delay(100)
+        try {
+            val p = withContext(Dispatchers.Default) {
+                val border = when (bc) {
+                    1 -> android.graphics.Color.BLACK
+                    2 -> android.graphics.Color.WHITE
+                    else -> averageEdgeColor(src)
+                }
+                processImage(src, w, h, ad, border)
+            }
+            processed = p
+            processedKey = key
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            error = "预览生成时内存不够，减小宽高再试"
+        } catch (e: Exception) {
+            error = friendlyError(e, "预览生成失败")
+        }
+    }
+    // 显示预览随拼图/画质重算量化（后台算，切画质预览立即跟着变）
+    LaunchedEffect(processed, quantBits) {
+        val p = processed
+        if (p == null) {
+            preview = null
+            return@LaunchedEffect
+        }
+        val q = quantBits
+        try {
+            preview = withContext(Dispatchers.Default) { quantizedPreview(p, q) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            error = "预览生成时内存不够，减小宽高再试"
+        } catch (e: Exception) {
+            error = friendlyError(e, "预览生成失败")
+        }
+    }
+    // 预计增量随预览/画质/背板重算；重算期间显示「计算中」，不拿旧数冒充
+    LaunchedEffect(processed, quantBits, backing, effectiveArt) {
+        val p = processed
+        if (p == null) {
+            estimate = -1L
+            return@LaunchedEffect
+        }
+        estimate = -1L
+        val q = if (quantBits == 8 || quantBits == 4) quantBits else 5
+        val bk = backing
+        val artForEstimate = effectiveArt
+        // 改名打字也会触发重算，防抖放宽到 200ms，旧估算可取消不堵线程
+        delay(200)
+        try {
+            val job = currentCoroutineContext()[Job]
+            estimate = withContext(Dispatchers.Default) {
+                val w = p.width / 128; val h = p.height / 128
+                val tiles = tilesOf(p, w, h)
+                // 必须显式 o.xxx 赋值：apply 里 quantBits/templateName/artName/backing
+                // 会被同名界面状态变量遮蔽，赋值写进状态、Options 字段全是默认值
+                // （曾导致导入报「量化档位只支持 8/5/4 bit」、模板名被覆盖成 mapart:x）
+                val o = MapArtEngine.Options()
+                o.width = w; o.height = h; o.quantBits = q
+                o.templateName = "mapart:x"; o.artName = artForEstimate; o.backing = bk
+                // 可取消估算：连改画质/背板时旧估算逐块 deflate 立即停，
+                // 不堵 Default 线程池拖住新预览。取消返回 -1 时保持「计算中」。
+                val delta = MapArtEngine.estimateDelta(tiles, o, object : MapArtEngine.Progress {
+                    override fun onProgress(s: String, done: Long, total: Long) {}
+                    override fun isCancelled(): Boolean = job?.isActive != true
+                })
+                if (delta < 0) -1L else (delta * 1.15).toLong()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            error = "估算体积时内存不够，减小宽高再试"
+        } catch (e: Exception) {
+            error = friendlyError(e, "估算体积失败")
+        }
+    }
+
+    // 旋转源图 90°（后台转，防连点）：宽高块数互换保持墙面比例
+    fun rotateImage() {
+        val src = image ?: return
+        if (rotating || busy != null || pickerOpen) return
+        rotating = true
+        val w0 = gridW; val h0 = gridH
+        scope.launch {
+            try {
+                val rotated = withContext(Dispatchers.Default) { rotate90(src) }
+                // 旋转途中换了图就丢弃这次结果，不覆盖新图
+                if (image === src) {
+                    image = rotated
+                    imageGen++
+                    imageRotation = (imageRotation + 1) % 4
+                    // 旋转途中用户改过宽高就保留用户的，不互换覆盖
+                    if (gridW == w0 && gridH == h0) {
+                        gridW = h0; gridH = w0
+                    }
+                    imageName?.let {
+                        imageLabel = "$it · ${rotated.width}×${rotated.height}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                error = "图片太大了，旋转时内存不够"
+            } catch (e: Exception) {
+                error = friendlyError(e, "旋转失败")
+            } finally { rotating = false }
+        }
+    }
+
+    fun doImport() {
+        if (busy != null || rotating || pickerOpen) return
+        val root = work.worldDir ?: return
+        val unzipped = work.unzippedDir ?: return
+        val p = processed ?: return
+        if (!previewMatches || templateError != null || artError != null) return
+        if (templateTaken && !pendingMatches) return
+        // 点击这一刻把设置全部定格，后台只用定格值；画质定格值只可能是 8/5/4
+        val w = gridW; val h = gridH
+        val q = if (quantBits == 8 || quantBits == 4) quantBits else 5
+        val bk = backing
+        val tpl = normalizedTemplate; val art = effectiveArt
+        val key = importKey
+        val saveNameSnapshot = work.saveName
+        val op = beginOp(canCancel = true)
+        busy = "正在导入…"
+        scope.launch {
+            work.outputFile = null // 旧导出即将被清掉，不留失效路径
+            var engineDone = pendingMatches
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val r = if (pendingMatches) {
+                        work.pendingResult!!
+                    } else {
+                        val tiles = tilesOf(p, w, h)
+                        // 显式 o.xxx 赋值，理由同预计增量处（apply 同名遮蔽）
+                        val o = MapArtEngine.Options()
+                        o.width = w; o.height = h; o.quantBits = q
+                        o.templateName = tpl; o.artName = art; o.backing = bk
+                        val imported = MapArtEngine.importTiles(
+                            File(root, "db"), tiles, o, progress(op))
+                        work.pendingResult = imported
+                        work.pendingKey = key
+                        imported
+                    }
+                    engineDone = true
+                    // 先打包到临时文件，成功才改成正式名；旧导出清掉不堆积。
+                    // 放 filesDir 不放 cacheDir：cache 会被系统在存储紧张时清掉，
+                    // 导出丢了完成页就保存/分享不了、也没有重打包入口。
+                    val outDir = File(ctx.filesDir, "exports").apply { mkdirs() }
+                    outDir.listFiles()?.forEach { it.delete() }
+                    val out = File(outDir, "${sanitizeFileBase(saveNameSnapshot)}_地图画.zip")
+                    val tmp = File(outDir, ".打包中.zip")
+                    val lastProgressAt = AtomicLong(0)
+                    try {
+                        zipWorld(unzipped, tmp, cancelled) { done, total ->
+                            // 进度节流：文件多时不逐个往主线程发更新
+                            val now = System.currentTimeMillis()
+                            if (done == total || now - lastProgressAt.get() >= 200) {
+                                lastProgressAt.set(now)
+                                scope.launch {
+                                    if (activeOp == op && busy != null && !cancelRequested) {
+                                        busy = "正在打包新存档…（$done/$total）"
+                                    }
+                                }
+                            }
+                        }
+                        if (!tmp.renameTo(out)) {
+                            tmp.copyTo(out, overwrite = true)
+                            tmp.delete()
+                        }
+                    } catch (e: Exception) {
+                        tmp.delete()
+                        throw e
+                    }
+                    work.outputFile = out
+                    r
+                }
+                work.result = result
+                work.resultTemplate = tpl
+                work.resultArt = art
+                work.resultGridW = w
+                work.resultGridH = h
+                work.resultBacking = bk
+                work.pendingResult = null
+                work.pendingKey = null
+                templateNames = (templateNames + tpl).distinct()
+                copied = false
+                step = 2
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                error = if (engineDone)
+                    "打包时内存不够。地图画已经写入存档副本，不要改设置，再点一次「导入到存档副本」只会重新打包"
+                else "拼图太大了，导入时内存不够，减小宽高或换省体积再试"
+                if (engineDone) templateNames = (templateNames + tpl).distinct()
+            } catch (e: Exception) {
+                // 引擎已写入但打包失败/取消：模板已在副本里，提示只重新打包
+                if (engineDone) {
+                    templateNames = (templateNames + tpl).distinct()
+                    error = friendlyError(e, "打包新存档失败") +
+                        "。地图画已经写入存档副本，不要改设置，再点一次「导入到存档副本」只会重新打包"
+                } else if (!isCancelError(e)) {
+                    error = friendlyError(e, "导入失败，原存档没有被修改")
+                }
+            } finally { endOp(op) }
+        }
+    }
+
+    /** 打开文件对话框：忙碌中/已打开（含最小化）不叠开。 */
+    fun openFileDialog(request: FileDialogRequest) {
+        if (pickerOpen) {
+            // 对话框最小化时再按打开/保存（或 Ctrl+O/S）：先恢复它，
+            // 不叠开第二个，也不装作没反应
+            if (dialogMinimized) dialogMinimized = false
+            return
+        }
+        if (busy != null) return
+        pickerOpen = true
+        dialogMinimized = false
+        fileDialog = request
+    }
+
+    fun closeFileDialog() {
+        fileDialog = null
+        dialogMinimized = false
+        pickerOpen = false
+    }
+
+    // ---------- 电脑专业软件风 UI 状态（布局层专用，不碰导入逻辑） ----------
+    var showLeft by rememberSaveable { mutableStateOf(true) }
+    var showRight by rememberSaveable { mutableStateOf(true) }
+    var drawerLeft by remember { mutableStateOf(false) }
+    var drawerRight by remember { mutableStateOf(false) }
+    // 当前布局档（BoxWithConstraints 里回写）：返回键只关看得见的抽屉，
+    // 抽屉开着旋转到宽屏后它变成内嵌栏，返回键不该先吞一按关空气
+    var layoutWide by remember { mutableStateOf(false) }
+    var layoutMedium by remember { mutableStateOf(false) }
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    var zoom by rememberSaveable { mutableFloatStateOf(1f) }
+    LaunchedEffect(Unit) { zoom = zoom.coerceIn(0.25f, 4f) }
+    // pan 与 zoom 一样进 savedState：进程被杀恢复后缩放和平移一致，不跳回
+    var panX by rememberSaveable { mutableFloatStateOf(0f) }
+    var panY by rememberSaveable { mutableFloatStateOf(0f) }
+    var selRow by rememberSaveable { mutableIntStateOf(-1) }
+    var selCol by rememberSaveable { mutableIntStateOf(-1) }
+    var confirmKind by remember { mutableStateOf<String?>(null) }
+    var infoTitle by remember { mutableStateOf<String?>(null) }
+    var infoBody by remember { mutableStateOf("") }
+    val pal = proPalette(dark)
+    val activity = ctx as? Activity
+    val selValid = selRow in 0 until gridH && selCol in 0 until gridW
+    val importReady = busy == null && !rotating && !pickerOpen &&
+        work.worldDir != null &&
+        previewMatches && templateError == null && artError == null &&
+        (!templateTaken || pendingMatches)
+    // 导出文件真在才算有输出：进程恢复后文件可能已被清，
+    // 只看路径非空会让保存/分享按钮亮着、点了才报错
+    val hasOutputFile = work.outputFile?.isFile == true
+    val missingHint: String? = when {
+        work.worldDir == null && image == null -> "先打开存档并选择图片"
+        work.worldDir == null -> "还差打开存档"
+        image == null -> "还差选择图片"
+        !previewMatches -> "预览生成中…"
+        templateTaken && !pendingMatches -> "模板名撞名，换个名字"
+        templateError != null -> templateError
+        artError != null -> artError
+        else -> null
+    }
+    val quantLabel = when (quantBits) {
+        8 -> "原图 · 8bit"; 4 -> "省体积 · 4bit"; else -> "均衡 · 5bit"
+    }
+    val adaptLabel = when (adapt) {
+        Adapt.CROP -> "裁剪填满"; Adapt.FIT -> "留边适配"; Adapt.STRETCH -> "拉伸填满"
+    }
+    val borderLabel = when (borderChoice) { 1 -> "黑"; 2 -> "白"; else -> "平均色" }
+    val estimating = estimate < 0 || !previewMatches
+    val estimateText = when {
+        image == null -> "—"
+        estimating -> "计算中…"
+        else -> "+${fmtBytes(estimate)}"
+    }
+
+    // 全屏沉浸（标题栏 ▢ / 视图菜单）：隐藏系统栏，边缘滑动可临时唤出；
+    // 恢复时 show 回来。图标明暗仍由 App() 的 SideEffect 管，互不覆盖。
+    val uiView = LocalView.current
+    SideEffect {
+        val window = (uiView.context as? Activity)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, uiView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (fullscreen) controller.hide(WindowInsetsCompat.Type.systemBars())
+        else controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+    // 换图/旋转后画布回 100% 居中，不带着旧平移看新图
+    LaunchedEffect(imageGen) {
+        zoom = 1f; panX = 0f; panY = 0f
+    }
+
+    fun showInfo(title: String, body: String) {
+        infoTitle = title; infoBody = body
+    }
+
+    fun openSave() = openFileDialog(
+        FileDialogRequest(
+            FileDialogMode.OPEN_SAVE,
+            lastDirFor(ctx, FileDialogMode.OPEN_SAVE).absolutePath))
+    fun openImage() = openFileDialog(
+        FileDialogRequest(
+            FileDialogMode.OPEN_IMAGE,
+            lastDirFor(ctx, FileDialogMode.OPEN_IMAGE).absolutePath))
+
+    fun doSave() {
+        val out = work.outputFile
+        if (out == null || !out.isFile) {
+            error = "导出文件不在了，重新导入一次再保存"
+        } else {
+            openFileDialog(
+                FileDialogRequest(
+                    FileDialogMode.SAVE_COPY,
+                    lastDirFor(ctx, FileDialogMode.SAVE_COPY).absolutePath,
+                    out.name))
+        }
+    }
+
+    fun doShare() {
+        // 连点会叠开两个分享面板（分享无回调复位）
+        val now = System.currentTimeMillis()
+        if (now - lastShareAt < 1000) return
+        lastShareAt = now
+        val out = work.outputFile
+        if (out == null || !out.isFile) {
+            error = "导出文件不在了，重新导入一次再分享"
+            return
+        }
+        val uri = FileProvider.getUriForFile(
+            ctx, "${ctx.packageName}.fileprovider", out)
+        // 显式 intent.xxx 赋值，不用 apply：防将来新增同名
+        // 状态变量（type/clipData）时重蹈 Options 遮蔽覆辙。
+        val intent = Intent(Intent.ACTION_SEND)
+        intent.type = "application/zip"
+        intent.putExtra(Intent.EXTRA_STREAM, uri)
+        // 带上 ClipData，授权才能传到分享目标应用
+        intent.clipData =
+            ClipData.newUri(ctx.contentResolver, out.name, uri)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        ctx.startActivity(Intent.createChooser(intent, "分享新存档"))
+    }
+
+    fun copyTemplateName(text: String, announce: Boolean) {
+        if (text.isBlank()) return
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+            as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("模板名", text))
+        copied = true
+        if (announce) notice = "模板名已复制：$text"
+    }
+
+    fun recommendedSize() {
+        val img = image ?: return
+        // 与选图时同一公式（总块数约 16、按比例）
+        val aspect = img.width.toFloat() / img.height
+        val hh = sqrt(16f / aspect).roundToInt().coerceIn(1, 16)
+        gridH = hh
+        gridW = (hh * aspect).roundToInt().coerceIn(1, 16)
+    }
+
+    fun resetSettings() {
+        quantBits = 5
+        adapt = Adapt.CROP
+        backing = MapArtEngine.Backing.SMOOTH_STONE
+        borderChoice = 0
+        templateName = "mapart:海报1"
+        artName = "海报1"
+        if (image != null) recommendedSize() else { gridW = 4; gridH = 4 }
+        zoom = 1f; panX = 0f; panY = 0f
+        selRow = -1; selCol = -1
+    }
+
+    fun clearSelections() {
+        if (busy != null || pickerOpen || rotating) return
+        val oldUnzipped = work.unzippedDir
+        val oldOutput = work.outputFile
+        work.unzippedDir = null
+        work.worldDir = null
+        work.savePath = null
+        work.saveName = ""
+        work.saveSize = 0
+        work.mapCount = -1
+        work.outputFile = null
+        work.result = null
+        work.pendingResult = null
+        work.pendingKey = null
+        saveLabel = null
+        templateNames = emptyList()
+        image = null
+        imageGen++
+        imageName = null
+        imageLabel = null
+        imagePathString = null
+        imageRotation = 0
+        estimate = -1L
+        selRow = -1; selCol = -1
+        step = 0
+        scope.launch(Dispatchers.IO) {
+            oldUnzipped?.deleteRecursively()
+            oldOutput?.delete()
+        }
+    }
+
+    // 平板外接键盘快捷键：Ctrl+O 打开存档 / Ctrl+S 保存副本 /
+    // Ctrl+R 旋转 90° / Ctrl+Enter 导入生成。只认 Ctrl 组合键，
+    // 输入框正常打字、中文输入法选词都不受影响；长按重复触发忽略。
+    // 各动作自带忙碌/对话框防重（openFileDialog/doImport/rotateImage
+    // 内部都挡），这里不用再判。rememberUpdatedState 保证处理函数
+    // 永远拿到最新状态，不用每次重组重新注册。
+    val shortcutState = rememberUpdatedState<(Int) -> Boolean> { keyCode ->
+        when (keyCode) {
+            android.view.KeyEvent.KEYCODE_O -> { openSave(); true }
+            android.view.KeyEvent.KEYCODE_S -> { doSave(); true }
+            android.view.KeyEvent.KEYCODE_R -> { rotateImage(); true }
+            android.view.KeyEvent.KEYCODE_ENTER,
+            android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                doImport(); true
+            }
+            else -> false
+        }
+    }
+    DisposableEffect(activity) {
+        val act = activity as? MainActivity
+        val handler: (android.view.KeyEvent) -> Boolean = { event ->
+            event.action == android.view.KeyEvent.ACTION_DOWN &&
+                event.isCtrlPressed && event.repeatCount == 0 &&
+                shortcutState.value(event.keyCode)
+        }
+        act?.shortcutHandler = handler
+        onDispose {
+            if (act?.shortcutHandler === handler) act.shortcutHandler = null
+        }
+    }
+
+    // 系统返回键：先关抽屉/退全屏/关完成对话框；忙碌中吞掉返回键，
+    // 不能让 Activity 在解压/导入中途被 finish（协程取消但 IO 线程还在写）。
+    val drawerLeftVisible = drawerLeft && !layoutWide
+    val drawerRightVisible = drawerRight && !layoutWide && !layoutMedium
+    BackHandler(
+        enabled = step > 0 || busy != null || drawerLeftVisible ||
+            drawerRightVisible || fullscreen || fileDialog != null
+    ) {
+        when {
+            fileDialog != null -> closeFileDialog() // 对话框打开时先关对话框
+            busy != null -> Unit // 忙碌中吞掉，见上
+            drawerLeftVisible -> drawerLeft = false
+            drawerRightVisible -> drawerRight = false
+            fullscreen -> fullscreen = false
+            else -> step = 0
+        }
+    }
+
+    // ---------- 电脑专业软件风布局 ----------
+    // safeContent = 状态栏+导航栏+刘海+键盘的并集：内容不钻到栏底下，
+    // 键盘弹起时容器收缩、右面板滚动区能把输入框滚出来（edge-to-edge 下
+    // adjustResize 不再缩窗口，没这层键盘会盖住模板名输入框）。
+    // 背景铺满全屏，栏下透出的是应用底色。全屏沉浸时 insets 归零、自动铺满。
+    BoxWithConstraints(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeContent)
+    ) {
+        // 宽度分档（平板适配）：
+        // wide ≥840 三栏（横屏平板/大分屏）；medium 600–839 双栏
+        // （竖屏平板：画布+右属性，左项目收抽屉）；<600 手机/窄分屏
+        // 画布为主、双抽屉。面板宽先算成 val 再用（Modifier.width 里
+        // 直接写 if(maxWidth…) 曾编译报错，别再写回去）。
+        val boxMaxW = maxWidth
+        val wide = maxWidth >= 840.dp
+        val medium = !wide && maxWidth >= 600.dp
+        // 高度分档：横屏分屏/键盘弹起时高度很矮，固定栏会把画布挤没。
+        // compactH 藏工具栏（功能菜单里都有），tinyH 再藏菜单栏，
+        // 标题栏+状态栏保留（最小化对话框恢复入口在状态栏）。
+        val compactH = maxHeight < 540.dp
+        val tinyH = maxHeight < 400.dp
+        val leftPanelW = when {
+            maxWidth >= 1280.dp -> 296.dp
+            maxWidth >= 1100.dp -> 272.dp
+            maxWidth >= 920.dp -> 240.dp
+            else -> 216.dp
+        }
+        val rightPanelW = when {
+            maxWidth >= 1280.dp -> 336.dp
+            maxWidth >= 1100.dp -> 308.dp
+            maxWidth >= 920.dp -> 284.dp
+            wide -> 260.dp
+            maxWidth >= 720.dp -> 292.dp
+            else -> 264.dp
+        }
+        val windowKeyW = if (maxWidth < 420.dp) 44.dp else 52.dp
+        SideEffect {
+            layoutWide = wide
+            layoutMedium = medium
+        }
+
+        // ---------- 标题栏：图标 + 文档名 + 窗口三键（真功能） ----------
+        val titleBar: @Composable () -> Unit = {
+            Row(
+                Modifier.fillMaxWidth().height(44.dp)
+                    .padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(24.dp).clip(RoundedCornerShape(6.dp))
+                        .background(pal.accent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("图", color = Color.White, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text("地图画导入 — $effectiveArt.mapart",
+                    Modifier.weight(1f), color = pal.text, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                // — 最小化：退到桌面（不 finish，状态全保留）
+                WindowKey("—", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
+                    activity?.moveTaskToBack(true)
+                }
+                // ▢ 最大化：切换全屏沉浸 / 恢复系统栏
+                WindowKey("▢", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
+                    fullscreen = !fullscreen
+                }
+                // ✕ 关闭：忙碌中不许退（IO 还在写），否则二次确认防误触
+                WindowKey("✕", pal.closeRed, width = windowKeyW, hoverColor = pal.selBg) {
+                    if (busy != null) error = "正在处理中，先取消或等它完成再退出"
+                    else confirmKind = "exit"
+                }
+            }
+        }
+
+        // ---------- 菜单栏：每项都是真功能 ----------
+        val menuBar: @Composable () -> Unit = {
+            val canPick = busy == null && !pickerOpen
+            val hasOutput = hasOutputFile && busy == null
+            Row(
+                Modifier.fillMaxWidth().height(40.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ProMenu("文件", pal, listOf(
+                    MenuEntry("打开存档…（Ctrl+O）", enabled = canPick) { openSave() },
+                    MenuEntry("选择图片…", enabled = canPick) { openImage() },
+                    MenuEntry("保存副本…（Ctrl+S）", enabled = hasOutput) { doSave() },
+                    MenuEntry("分享…", enabled = hasOutput) { doShare() },
+                    MenuEntry(""),
+                    MenuEntry("退出") {
+                        if (busy != null) error = "正在处理中，先取消或等它完成再退出"
+                        else confirmKind = "exit"
+                    }
+                ))
+                ProMenu("编辑", pal, listOf(
+                    MenuEntry("旋转 90°（Ctrl+R）",
+                        enabled = image != null && busy == null && !rotating) {
+                        rotateImage()
+                    },
+                    MenuEntry("复制模板名", enabled = templateError == null) {
+                        copyTemplateName(normalizedTemplate, announce = true)
+                    },
+                    MenuEntry("重置设置") { confirmKind = "reset" }
+                ))
+                ProMenu("导入", pal, listOf(
+                    MenuEntry("导入生成（Ctrl+Enter）", enabled = importReady) { doImport() },
+                    MenuEntry("查看导入结果", enabled = work.result != null) {
+                        step = 2
+                    },
+                    MenuEntry("预计增量说明") {
+                        showInfo("预计增量说明",
+                            "预计增量 = 去重后真正要新写的地图记录 + 结构模板" +
+                                "（含背板时还有背板方块）的大致体积，导入前先算账。\n\n" +
+                                "• 画面相同的地图块只写一份，其余复用，不重复占体积。\n" +
+                                "• 画质越低（省体积 4bit）像素种类越少、去重率越高，" +
+                                "增量越小；原图 8bit 增量最大。\n" +
+                                "• 背板选「无」能省一点，但墙面背后没有支撑方块。\n\n" +
+                                "预计是估算值，实际增量以导入完成后的结果为准。")
+                    }
+                ))
+                ProMenu("导出", pal, listOf(
+                    MenuEntry("保存副本…（Ctrl+S）", enabled = hasOutput) { doSave() },
+                    MenuEntry("分享…", enabled = hasOutput) { doShare() },
+                    MenuEntry("复制模板名",
+                        enabled = templateError == null || work.result != null) {
+                        val tpl = work.resultTemplate.ifBlank {
+                            work.result?.templateName ?: normalizedTemplate
+                        }
+                        copyTemplateName(tpl, announce = true)
+                    }
+                ))
+                ProMenu("视图", pal, listOf(
+                    MenuEntry(if (wide) "左面板（项目）" else "左面板（项目）…",
+                        checked = if (wide) showLeft else drawerLeft) {
+                        if (wide) showLeft = !showLeft
+                        else { drawerLeft = !drawerLeft; drawerRight = false }
+                    },
+                    MenuEntry(
+                        if (wide || medium) "右面板（属性）"
+                        else "右面板（属性）…",
+                        checked = if (wide || medium) showRight
+                            else drawerRight) {
+                        if (wide || medium) showRight = !showRight
+                        else { drawerRight = !drawerRight; drawerLeft = false }
+                    },
+                    MenuEntry(""),
+                    MenuEntry("放大画布") {
+                        zoom = (zoom * 1.25f).coerceIn(0.25f, 4f)
+                    },
+                    MenuEntry("缩小画布") {
+                        zoom = (zoom / 1.25f).coerceIn(0.25f, 4f)
+                    },
+                    MenuEntry("缩放 100%") { zoom = 1f; panX = 0f; panY = 0f },
+                    MenuEntry(""),
+                    MenuEntry("全屏沉浸", checked = fullscreen) {
+                        fullscreen = !fullscreen
+                    },
+                    MenuEntry(""),
+                    MenuEntry("主题：跟随系统", checked = themeMode == 0) {
+                        onThemeMode(0)
+                    },
+                    MenuEntry("主题：浅色", checked = themeMode == 1) {
+                        onThemeMode(1)
+                    },
+                    MenuEntry("主题：深色", checked = themeMode == 2) {
+                        onThemeMode(2)
+                    }
+                ))
+                ProMenu("工具", pal, listOf(
+                    MenuEntry("按图片比例推荐尺寸", enabled = image != null) {
+                        recommendedSize()
+                    },
+                    MenuEntry(""),
+                    MenuEntry("留边边色：平均色",
+                        enabled = adapt == Adapt.FIT,
+                        checked = borderChoice == 0) { borderChoice = 0 },
+                    MenuEntry("留边边色：黑",
+                        enabled = adapt == Adapt.FIT,
+                        checked = borderChoice == 1) { borderChoice = 1 },
+                    MenuEntry("留边边色：白",
+                        enabled = adapt == Adapt.FIT,
+                        checked = borderChoice == 2) { borderChoice = 2 },
+                    MenuEntry(""),
+                    MenuEntry("引擎去重说明") {
+                        showInfo("引擎去重说明",
+                            "导入时引擎逐块比对画面：与存档里已有地图、或本次拼图里" +
+                                "其他块画面完全相同的地图块，不再新写记录，" +
+                                "模板直接引用已有的那张。\n\n" +
+                                "所以纯色/重复图案多的图增量很小，照片类图增量接近" +
+                                "块数上限。降低画质（均衡 5bit / 省体积 4bit）会让" +
+                                "相近颜色合并、重复率上升，体积明显变小，" +
+                                "代价是颜色略有损失——预览里看到的就是游戏里的像素。\n\n" +
+                                "导入完成后状态栏会显示去重后真正新增的块数。")
+                    },
+                    MenuEntry("清空已选（存档 + 图片）",
+                        enabled = busy == null && !rotating &&
+                            (work.worldDir != null || image != null)) {
+                        confirmKind = "clear"
+                    }
+                ))
+                ProMenu("帮助", pal, listOf(
+                    MenuEntry("使用说明") {
+                        showInfo("使用说明",
+                            "1）打开存档：在文件对话框里选解密后的存档 zip / .mcworld。" +
+                                "首次使用需授权「所有文件访问」才能浏览内部存储。" +
+                                "导入只写副本，原存档不会被修改。\n" +
+                                "2）选择图片：在右面板调宽高（块）、画质、适配、背板，" +
+                                "预览像素与游戏内一致。\n" +
+                                "3）起名字：模板名带命名空间（如 mapart:海报1），" +
+                                "撞名会提示换名；地图画每张自动编号（行-列）。\n" +
+                                "4）导入生成：完成后保存副本或分享，" +
+                                "别覆盖原存档（默认名已带「_地图画」）。\n" +
+                                "5）进游戏用结构方块填模板名加载整面墙。" +
+                                "先在空地试加载确认朝向再正式放——生成位置错了会" +
+                                "覆盖那里的方块，游戏里没有撤销；" +
+                                "结构方块需要创造 / OP 才能拿。\n" +
+                                "6）平板外接键盘：Ctrl+O 打开存档、" +
+                                "Ctrl+S 保存副本、Ctrl+R 旋转、" +
+                                "Ctrl+Enter 导入生成；鼠标悬停有高亮。")
+                    },
+                    MenuEntry("关于") {
+                        showInfo("关于",
+                            "地图画导入 v" + BuildConfig.VERSION_NAME + "\n\n" +
+                                "把图片拼成地图画墙，写入网易版 Minecraft " +
+                                "解密存档副本，生成结构模板，进游戏用结构方块" +
+                                "一次加载整面墙。\n\n" +
+                                "原存档不修改；相同画面地图块自动去重。")
+                    }
+                ))
+            }
+        }
+
+        // ---------- 工具栏 ----------
+        val toolBar: @Composable () -> Unit = {
+            Row(
+                Modifier.fillMaxWidth().height(56.dp)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (dialogMinimized) {
+                        ToolBtn("恢复文件对话框", pal, primary = true,
+                            enabled = true) { dialogMinimized = false }
+                    }
+                    if (!wide) {
+                        ToolBtn("项目", pal, primary = false, enabled = true) {
+                            drawerLeft = !drawerLeft; drawerRight = false
+                        }
+                        ToolBtn("属性", pal, primary = false, enabled = true) {
+                            // 竖屏平板双栏：属性是内嵌栏，开关它；
+                            // 手机窄屏：属性是抽屉
+                            if (medium) showRight = !showRight
+                            else {
+                                drawerRight = !drawerRight
+                                drawerLeft = false
+                            }
+                        }
+                    }
+                    ToolBtn("打开存档", pal,
+                        primary = work.worldDir == null,
+                        enabled = busy == null && !pickerOpen) { openSave() }
+                    ToolBtn("选择图片", pal, primary = false,
+                        enabled = busy == null && !pickerOpen) { openImage() }
+                    ToolBtn(if (rotating) "旋转中…" else "旋转 90°", pal,
+                        primary = false,
+                        enabled = image != null && busy == null && !rotating) {
+                        rotateImage()
+                    }
+                    ToolBtn("导入生成", pal, primary = true,
+                        enabled = importReady) { doImport() }
+                    ToolBtn("保存副本", pal, primary = false,
+                        enabled = hasOutputFile && busy == null &&
+                            !pickerOpen) { doSave() }
+                    ToolBtn("分享", pal, primary = false,
+                        enabled = hasOutputFile && busy == null) {
+                        doShare()
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text("预计增量 $estimateText", color = pal.accentText,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+
+        // ---------- 左面板：项目树 + 地图块图层格 ----------
+        val leftPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
+            Column(
+                modifier.background(pal.panelBg)
+                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                    .then(
+                        if (overlay) Modifier.clickable(
+                            interactionSource = remember {
+                                MutableInteractionSource()
+                            }, indication = null) {}
+                        else Modifier
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("项目", pal, Modifier.weight(1f))
+                    if (overlay) {
+                        WindowKey("✕", pal.muted, hoverColor = pal.selBg) { drawerLeft = false }
+                    }
+                }
+                TreeRow(pal, "▣",
+                    if (work.worldDir != null)
+                        "存档  ${work.saveName.ifBlank { saveLabel ?: "" }}"
+                    else "存档  未打开（点这里打开）",
+                    selected = work.worldDir != null,
+                    muted = work.worldDir == null) {
+                    if (busy == null && !pickerOpen) openSave()
+                }
+                if (work.worldDir != null) {
+                    val spec = listOfNotNull(
+                        if (work.saveSize > 0) fmtBytes(work.saveSize) else null,
+                        if (work.mapCount >= 0) "地图记录 ${work.mapCount} 条"
+                        else null
+                    ).joinToString(" · ")
+                    if (spec.isNotEmpty()) {
+                        Text(spec, Modifier.padding(start = 28.dp),
+                            color = pal.muted, fontSize = 12.sp)
+                    }
+                }
+                if (work.worldDir == null) {
+                    Text("导入只写副本，原存档不动 · 需解密后的 zip / .mcworld",
+                        Modifier.padding(start = 28.dp),
+                        color = pal.muted, fontSize = 12.sp)
+                }
+                TreeRow(pal, "▧",
+                    if (image != null) "图片  ${imageLabel ?: imageName ?: ""}"
+                    else "图片  未选择（点这里选择）",
+                    selected = false, muted = image == null) {
+                    if (busy == null && !pickerOpen) openImage()
+                }
+                val imgNow = image
+                if (imgNow != null) {
+                    // 推荐块数与选图时同一公式（总块数约 16、按比例）
+                    val aspectNow = imgNow.width.toFloat() / imgNow.height
+                    val recH = sqrt(16f / aspectNow).roundToInt()
+                        .coerceIn(1, 16)
+                    val recW = (recH * aspectNow).roundToInt()
+                        .coerceIn(1, 16)
+                    Text("推荐 $recW × $recH 块（工具菜单可一键应用）",
+                        Modifier.padding(start = 28.dp),
+                        color = pal.muted, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                TreeRow(pal, "▦", "拼图设置", selected = false, muted = false) {
+                    if (wide || medium) showRight = true
+                    else { drawerRight = true; drawerLeft = false }
+                }
+                TreeChild(pal, "尺寸  $gridW × $gridH")
+                TreeChild(pal, "画质  $quantLabel")
+                TreeChild(pal, "适配  $adaptLabel" +
+                    if (adapt == Adapt.FIT) "（边色 $borderLabel）" else "")
+                TreeChild(pal, "背板  ${backingLabel(backing)}")
+                Spacer(Modifier.height(6.dp))
+                TreeRow(pal, "✎", "命名", selected = false, muted = false) {
+                    if (wide || medium) showRight = true
+                    else { drawerRight = true; drawerLeft = false }
+                }
+                TreeChild(pal, "模板  $normalizedTemplate")
+                TreeChild(pal,
+                    if (gridW == 1 && gridH == 1) "画名  $effectiveArt 1-1"
+                    else "画名  $effectiveArt 1-1…$gridH-$gridW")
+                Spacer(Modifier.height(10.dp))
+                SectionTitle("图层 / 地图块", pal)
+                Text("点格子选中，画布上同步高亮；编号为行-列",
+                    color = pal.muted, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                for (r in 0 until gridH) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (c in 0 until gridW) {
+                            val sel = selValid && selRow == r && selCol == c
+                            Box(
+                                Modifier.weight(1f)
+                                    .height(if (gridW > 8) 30.dp else 38.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .hoverHighlight(
+                                        if (sel) pal.accent else pal.tileBg,
+                                        if (sel) pal.accent else pal.selBg)
+                                    .clickable { selRow = r; selCol = c },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("${r + 1}-${c + 1}",
+                                    color = if (sel) Color.White else pal.text,
+                                    fontSize = when {
+                                        gridW > 12 -> 8.sp
+                                        gridW > 8 -> 10.sp
+                                        else -> 12.sp
+                                    },
+                                    maxLines = 1)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+        }
+
+        // ---------- 中间画布：标尺 + 最近邻预览 + 缩放/平移 ----------
+        val canvasArea: @Composable (Modifier) -> Unit = { modifier ->
+            BoxWithConstraints(
+                modifier.background(pal.canvasBg)
+                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+            ) {
+                // 画布底纹：细网格，像专业软件的画布背景
+                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                    val stepPx = 32.dp.toPx()
+                    var gx = stepPx
+                    while (gx < size.width) {
+                        drawLine(pal.gridLine, Offset(gx, 0f),
+                            Offset(gx, size.height), 1f)
+                        gx += stepPx
+                    }
+                    var gy = stepPx
+                    while (gy < size.height) {
+                        drawLine(pal.gridLine, Offset(0f, gy),
+                            Offset(size.width, gy), 1f)
+                        gy += stepPx
+                    }
+                }
+                // 几何按已算好的拼图格数走，不按目标 gridW/gridH：
+                // 改宽高后新拼图算好前，旧图按新比例会被拉变形
+                val p = processed
+                val dispW = if (p != null) p.width / 128 else gridW
+                val dispH = if (p != null) p.height / 128 else gridH
+                // 矮画布（横屏分屏/键盘弹起）藏标尺和说明行，高度全给图
+                val compactCanvas = maxHeight < 340.dp
+                val rulerTop = if (compactCanvas) 0.dp else 22.dp
+                val rulerLeft = if (compactCanvas) 0.dp else 30.dp
+                val captionH = if (compactCanvas) 0.dp else 28.dp
+                val availW = (maxWidth - rulerLeft - 20.dp)
+                    .coerceAtLeast(80.dp)
+                val availH = (maxHeight - rulerTop - captionH - 16.dp)
+                    .coerceAtLeast(80.dp)
+                val ratio = dispW.toFloat() / dispH.toFloat()
+                var imgW = availW
+                var imgH = availW / ratio
+                if (imgH > availH) { imgH = availH; imgW = availH * ratio }
+                Column(
+                    Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (!compactCanvas) {
+                        Row {
+                            Spacer(Modifier.width(rulerLeft))
+                            RulerH(pal, dispW, imgW)
+                        }
+                    }
+                    Row {
+                        if (!compactCanvas) RulerV(pal, dispH, imgH)
+                        Box(
+                            Modifier.size(imgW, imgH)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(pal.panelBg)
+                                .border(1.dp, pal.border,
+                                    RoundedCornerShape(4.dp))
+                                .pointerInput(imgW, imgH) {
+                                    val imgWpx = imgW.toPx()
+                                    val imgHpx = imgH.toPx()
+                                    detectTransformGestures { _, pan, zoomChange, _ ->
+                                        zoom = (zoom * zoomChange)
+                                            .coerceIn(0.25f, 4f)
+                                        val limitX = imgWpx * zoom / 2f + 80f
+                                        val limitY = imgHpx * zoom / 2f + 80f
+                                        panX = (panX + pan.x)
+                                            .coerceIn(-limitX, limitX)
+                                        panY = (panY + pan.y)
+                                            .coerceIn(-limitY, limitY)
+                                    }
+                                }
+                                // 鼠标滚轮缩放（平板接鼠标）；只消费滚轮事件，
+                                // 触摸双指/拖动走上面的 transform 手势互不干扰
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            if (event.type ==
+                                                PointerEventType.Scroll) {
+                                                val delta = event.changes
+                                                    .firstOrNull()
+                                                    ?.scrollDelta?.y ?: 0f
+                                                if (delta != 0f) {
+                                                    zoom = (zoom *
+                                                        if (delta < 0f) 1.1f
+                                                        else 0.9f)
+                                                        .coerceIn(0.25f, 4f)
+                                                    event.changes.forEach {
+                                                        it.consume()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                        ) {
+                            if (p == null) {
+                                Column(
+                                    Modifier.fillMaxSize().padding(16.dp),
+                                    horizontalAlignment =
+                                        Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    if (image == null) {
+                                        Text("尚未选择图片", color = pal.text,
+                                            fontSize = 17.sp,
+                                            fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            if (work.worldDir == null)
+                                                "先打开存档，再选择图片，\n这里显示拼图预览"
+                                            else "选择图片后，这里显示拼图预览",
+                                            color = pal.muted, fontSize = 13.sp,
+                                            textAlign = TextAlign.Center)
+                                        Spacer(Modifier.height(14.dp))
+                                        ToolBtn("选择图片", pal, primary = true,
+                                            enabled = busy == null &&
+                                                !pickerOpen) { openImage() }
+                                    } else {
+                                        CircularProgressIndicator(
+                                            Modifier.size(28.dp),
+                                            color = pal.accent)
+                                        Spacer(Modifier.height(10.dp))
+                                        Text("预览生成中…", color = pal.muted,
+                                            fontSize = 13.sp)
+                                    }
+                                }
+                            } else {
+                                Box(
+                                    Modifier.fillMaxSize().graphicsLayer {
+                                        scaleX = zoom
+                                        scaleY = zoom
+                                        translationX = panX
+                                        translationY = panY
+                                    }
+                                ) {
+                                    // 显示量化后的预览（与游戏内一致）；新预览
+                                    // 算好前先用拼图占位，尺寸不一致时也回退
+                                    // 拼图，防旧图拉变形
+                                    val shown = preview?.takeIf {
+                                        it.width == p.width &&
+                                            it.height == p.height
+                                    } ?: p
+                                    Image(shown.asImageBitmap(),
+                                        contentDescription = null,
+                                        Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.FillBounds,
+                                        // 最近邻：像素块分明，模拟游戏内地图贴图
+                                        filterQuality = FilterQuality.None)
+                                    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                                        val cols = p.width / 128
+                                        val rows = p.height / 128
+                                        val cw = size.width / cols
+                                        val ch = size.height / rows
+                                        for (i in 1 until cols) drawLine(
+                                            Color.White.copy(alpha = 0.55f),
+                                            Offset(i * cw, 0f),
+                                            Offset(i * cw, size.height), 1.5f)
+                                        for (i in 1 until rows) drawLine(
+                                            Color.White.copy(alpha = 0.55f),
+                                            Offset(0f, i * ch),
+                                            Offset(size.width, i * ch), 1.5f)
+                                        // 左面板选中的块在画布上高亮
+                                        if (selValid && selRow < rows &&
+                                            selCol < cols) {
+                                            val left = selCol * cw
+                                            val top = selRow * ch
+                                            drawRect(
+                                                pal.accent.copy(alpha = 0.18f),
+                                                topLeft = Offset(left, top),
+                                                size = androidx.compose.ui.geometry
+                                                    .Size(cw, ch))
+                                            drawRect(
+                                                pal.accent,
+                                                topLeft = Offset(left, top),
+                                                size = androidx.compose.ui.geometry
+                                                    .Size(cw, ch),
+                                                style = androidx.compose.ui.graphics
+                                                    .drawscope.Stroke(3f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!compactCanvas) Text(
+                        when {
+                            image == null -> "打开存档并选择图片后开始拼图"
+                            !previewMatches ->
+                                "预览更新中…（目标 $gridW × $gridH 块）"
+                            else -> "$gridW × $gridH 块 · 每块 128×128 · " +
+                                "预览与游戏内像素一致 · 最近邻渲染 · 双指缩放/拖动平移"
+                        },
+                        Modifier.padding(top = 6.dp, start = rulerLeft),
+                        color = pal.muted, fontSize = 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        // ---------- 右属性面板 ----------
+        val rightPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
+            Column(
+                modifier.background(pal.panelBg)
+                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                    .then(
+                        if (overlay) Modifier.clickable(
+                            interactionSource = remember {
+                                MutableInteractionSource()
+                            }, indication = null) {}
+                        else Modifier
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("属性", pal, Modifier.weight(1f))
+                    if (overlay) {
+                        WindowKey("✕", pal.muted, hoverColor = pal.selBg) { drawerRight = false }
+                    }
+                }
+                StepperRowPro(pal, "宽（块）", gridW) {
+                    gridW = it.coerceIn(1, 16)
+                }
+                StepperRowPro(pal, "高（块）", gridH) {
+                    gridH = it.coerceIn(1, 16)
+                }
+                SegmentedRowPro(pal, "画质", listOf("原图", "均衡", "省体积"),
+                    // 恢复出异常值时 indexOf=-1 会无选中态，与实际按
+                    // 均衡(5)估算/导入不一致，兜底到均衡
+                    listOf(8, 5, 4).indexOf(quantBits).takeIf { it >= 0 } ?: 1) {
+                    quantBits = listOf(8, 5, 4)[it]
+                }
+                SegmentedRowPro(pal, "适配", listOf("裁剪", "留边", "拉伸"),
+                    adapt.ordinal) {
+                    adapt = Adapt.entries[it]
+                }
+                if (adapt == Adapt.FIT) {
+                    SegmentedRowPro(pal, "边色", listOf("平均色", "黑", "白"),
+                        borderChoice) {
+                        borderChoice = it
+                    }
+                }
+                SegmentedRowPro(pal, "背板", listOf("平滑石头", "石英块", "无"),
+                    listOf(MapArtEngine.Backing.SMOOTH_STONE,
+                        MapArtEngine.Backing.QUARTZ,
+                        MapArtEngine.Backing.NONE).indexOf(backing)
+                        .takeIf { it >= 0 } ?: 0) {
+                    backing = listOf(MapArtEngine.Backing.SMOOTH_STONE,
+                        MapArtEngine.Backing.QUARTZ,
+                        MapArtEngine.Backing.NONE)[it]
+                }
+                OutlinedTextField(templateName, { templateName = it },
+                    label = { Text("结构模板名（可中文）") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    isError = (templateError != null &&
+                        templateName.isNotBlank()) ||
+                        (templateTaken && !pendingMatches),
+                    colors = proFieldColors(pal))
+                when {
+                    pendingMatches -> Text(
+                        "地图画已写入副本，点导入只会重新打包",
+                        color = pal.accentText, fontSize = 13.sp)
+                    work.pendingResult != null -> Text(
+                        "副本里已有一张之前写入的地图画：换名导入会把它一起带上，" +
+                            "想只要这一张就重新选原存档",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp)
+                    templateTaken -> Text(
+                        "存档里已有同名模板，换个名字",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp)
+                    templateError != null && templateName.isNotBlank() -> Text(
+                        templateError,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp)
+                }
+                OutlinedTextField(artName, { artName = it },
+                    label = { Text("地图画名称（可中文）") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    isError = artError != null,
+                    colors = proFieldColors(pal))
+                if (artError != null) {
+                    Text(artError, color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp)
+                }
+                Text(
+                    if (gridW == 1 && gridH == 1) "只有一张，编号 1-1"
+                    else "每张自动编号 1-1…$gridH-$gridW（行-列）",
+                    color = pal.muted, fontSize = 13.sp)
+                PropValueRow(pal, "预计增量",
+                    if (backing == MapArtEngine.Backing.NONE)
+                        "$estimateText（无背板）" else "$estimateText（含背板）")
+                PropValueRow(pal, "实际增量",
+                    work.result?.let { "+${fmtBytes(it.dbDeltaBytes)}" } ?: "—")
+                if (missingHint != null && busy == null) {
+                    Text(missingHint, color = pal.muted, fontSize = 13.sp)
+                }
+                Button(
+                    onClick = { doImport() },
+                    enabled = importReady,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = pal.accent, contentColor = Color.White,
+                        disabledContainerColor = pal.btnBg,
+                        disabledContentColor = pal.muted)
+                ) { Text("导入生成", fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    onClick = { doSave() },
+                    enabled = hasOutputFile && busy == null &&
+                        !pickerOpen,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, pal.border),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = pal.text,
+                        disabledContentColor = pal.muted)
+                ) { Text("保存副本", fontSize = 15.sp) }
+                OutlinedButton(
+                    onClick = { doShare() },
+                    enabled = hasOutputFile && busy == null,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, pal.border),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = pal.text,
+                        disabledContentColor = pal.muted)
+                ) { Text("分享", fontSize = 15.sp) }
+                if (work.result != null) {
+                    TextButton(onClick = { step = 2 },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) { Text("查看导入结果", color = pal.accentText) }
+                }
+                Text("保存时别覆盖原存档，默认名已带「_地图画」",
+                    color = pal.muted, fontSize = 12.sp)
+            }
+        }
+
+        // ---------- 底部状态栏 ----------
+        val statusBar: @Composable () -> Unit = {
+            val r = work.result
+            val statusText = when {
+                busy != null -> "忙碌 · $busy"
+                wide -> "就绪 · " +
+                    (if (work.worldDir != null) "存档已载入" else "存档未载入") +
+                    " · ${gridW * gridH} 块地图 · " +
+                    if (r != null)
+                        "去重后新增 ${r.newMapCount} 块（复用 ${r.reusedMapCount}）"
+                    else "预计增量 $estimateText"
+                else -> "就绪 · ${gridW * gridH} 块 · " +
+                    if (r != null) "新增 ${r.newMapCount} 块"
+                    else "预计 $estimateText"
+            }
+            Row(
+                Modifier.fillMaxWidth().height(44.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(10.dp).clip(RoundedCornerShape(5.dp))
+                        .background(
+                            if (busy != null) Color(0xFFE8A33D)
+                            else pal.accent)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(statusText, Modifier.weight(1f), color = pal.text,
+                    fontSize = 13.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                if (dialogMinimized) {
+                    Text(
+                        "恢复文件对话框",
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                            .hoverHighlight(pal.selBg, pal.dialogSelBg)
+                            .clickable { dialogMinimized = false }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        color = pal.accentText, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1)
+                    Spacer(Modifier.width(8.dp))
+                }
+                WindowKey("−", pal.text, width = 40.dp, hoverColor = pal.selBg) {
+                    zoom = (zoom / 1.25f).coerceIn(0.25f, 4f)
+                }
+                Text(
+                    if (wide) "缩放 ${(zoom * 100).roundToInt()}%"
+                    else "${(zoom * 100).roundToInt()}%",
+                    color = pal.text, fontSize = 13.sp, maxLines = 1)
+                WindowKey("＋", pal.text, width = 40.dp, hoverColor = pal.selBg) {
+                    zoom = (zoom * 1.25f).coerceIn(0.25f, 4f)
+                }
+                // 窄分屏状态栏先保状态文字和缩放，选中位置/版本号让位
+                if (selValid && boxMaxW >= 460.dp) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("行${selRow + 1} 列${selCol + 1}", color = pal.text,
+                        fontSize = 13.sp, maxLines = 1)
+                }
+                if (boxMaxW >= 420.dp) {
+                    Spacer(Modifier.width(10.dp))
+                    Text("v" + BuildConfig.VERSION_NAME, color = pal.muted,
+                        fontSize = 13.sp, maxLines = 1)
+                }
+            }
+        }
+
+        // Win11 风：亚克力渐变标题卡 + 菜单/工具卡 + 三栏圆角面板卡 + 状态卡，
+        // 卡片间留 8dp 间距、描边 + 轻阴影分层（紧凑布局）。
+        val cardShape = RoundedCornerShape(12.dp)
+        Column(
+            Modifier.fillMaxSize().background(pal.appBg).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                Modifier.fillMaxWidth().shadow(2.dp, cardShape).clip(cardShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(pal.titleGradStart, pal.titleGradEnd)))
+                    .border(1.dp, pal.border, cardShape)
+            ) { titleBar() }
+            if (!tinyH) {
+                Column(
+                    Modifier.fillMaxWidth().shadow(2.dp, cardShape)
+                        .clip(cardShape)
+                        .background(pal.menuBg)
+                        .border(1.dp, pal.border, cardShape)
+                ) {
+                    menuBar()
+                    if (!compactH) {
+                        HLine(pal)
+                        toolBar()
+                    }
+                }
+            }
+            Row(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (wide && showLeft) {
+                    leftPanel(
+                        Modifier.width(leftPanelW).fillMaxHeight()
+                            .shadow(2.dp, cardShape).clip(cardShape), false)
+                }
+                canvasArea(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .shadow(2.dp, cardShape).clip(cardShape))
+                if ((wide || medium) && showRight) {
+                    rightPanel(
+                        Modifier.width(rightPanelW).fillMaxHeight()
+                            .shadow(2.dp, cardShape).clip(cardShape), false)
+                }
+            }
+            Box(
+                Modifier.fillMaxWidth().shadow(2.dp, cardShape).clip(cardShape)
+                    .background(pal.menuBg)
+                    .border(1.dp, pal.border, cardShape)
+            ) { statusBar() }
+        }
+
+        // 窄屏：左右面板收成抽屉式覆盖层，画布为主
+        if (!wide && drawerLeft) {
+            Box(Modifier.fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null) { drawerLeft = false })
+            leftPanel(
+                Modifier.align(Alignment.CenterStart).fillMaxHeight()
+                    .width(minOf(320.dp, maxWidth * 0.86f))
+                    .shadow(8.dp, RoundedCornerShape(
+                        topEnd = 12.dp, bottomEnd = 12.dp))
+                    .clip(RoundedCornerShape(
+                        topEnd = 12.dp, bottomEnd = 12.dp)), true)
+        }
+        if (!wide && !medium && drawerRight) {
+            Box(Modifier.fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null) { drawerRight = false })
+            rightPanel(
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                    .width(minOf(340.dp, maxWidth * 0.88f))
+                    .shadow(8.dp, RoundedCornerShape(
+                        topStart = 12.dp, bottomStart = 12.dp))
+                    .clip(RoundedCornerShape(
+                        topStart = 12.dp, bottomStart = 12.dp)), true)
+        }
+        // Windows 式文件对话框（最小化时保留状态不画，工具栏可恢复）
+        fileDialog?.let { request ->
+            WindowsFileDialog(
+                request = request,
+                pal = pal,
+                minimized = dialogMinimized,
+                onMinimize = { dialogMinimized = true },
+                onClose = { closeFileDialog() },
+                onConfirm = { file ->
+                    val mode = request.mode
+                    closeFileDialog()
+                    when (mode) {
+                        FileDialogMode.OPEN_SAVE -> openSaveFile(file)
+                        FileDialogMode.OPEN_IMAGE -> openImageFile(file)
+                        FileDialogMode.SAVE_COPY -> saveCopyTo(file)
+                    }
+                },
+                originalSavePath = work.savePath,
+                originalSaveName = work.saveName,
+                originalSaveSize = work.saveSize
+            )
+        }
+    }
+
+    // ---------- 导入完成对话框（原完成页内容全保留） ----------
+    if (step == 2 && work.result != null) {
+        // 显示与复制用同一份模板名（恢复场景 resultTemplate 可能为空、
+        // 靠 result.templateName 兜底，复制不能复制出空字符串）
+        val tpl = work.resultTemplate.ifBlank {
+            work.result?.templateName ?: ""
+        }
+        val r = work.result
+        AlertDialog(
+            onDismissRequest = { step = 0 },
+            title = { Text("导入完成") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(pal.selBg)
+                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("✓ 地图画已写入", fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold, color = pal.text)
+                        Text("模板名（进游戏填这个）", fontSize = 13.sp,
+                            color = pal.muted)
+                        // 长模板名自动缩字号并可换行，不挤压
+                        Text(tpl,
+                            fontSize = when {
+                                tpl.length <= 14 -> 30.sp
+                                tpl.length <= 22 -> 25.sp
+                                tpl.length <= 32 -> 20.sp
+                                else -> 17.sp
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = pal.accentText,
+                            textAlign = TextAlign.Center)
+                    }
+                    Button(
+                        onClick = { copyTemplateName(tpl, announce = false) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = pal.accent,
+                            contentColor = Color.White)
+                    ) {
+                        Text(if (copied) "已复制模板名" else "复制模板名",
+                            fontSize = 16.sp)
+                    }
+                    InfoRow("地图画", "${work.resultArt} · " +
+                        "${work.resultGridW * work.resultGridH} 张" +
+                        if (work.resultGridW > 0 && work.resultGridH > 0 &&
+                            !(work.resultGridW == 1 && work.resultGridH == 1))
+                            "（1-1…${work.resultGridH}-${work.resultGridW}）"
+                        else "")
+                    InfoRow("背板", backingLabel(work.resultBacking))
+                    // 预计 vs 实际：estimate 是导入前最后一次估算；
+                    // 进程恢复后没估算值（-1）就只显示实际，不编数
+                    InfoRow("体积增量", r?.let {
+                        "+${fmtBytes(it.dbDeltaBytes)}" +
+                            if (estimate >= 0)
+                                "（预计 +${fmtBytes(estimate)}）" else ""
+                    } ?: "—")
+                    if (r != null) {
+                        InfoRow("地图记录",
+                            "新建 ${r.newMapCount} 条 · 复用 ${r.reusedMapCount} 条")
+                    }
+                    work.outputFile?.name?.takeIf { it.isNotBlank() }?.let {
+                        InfoRow("输出文件", it)
+                    }
+                    InfoRow("用法", "结构方块填模板名加载")
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(pal.warnBg)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("⚠ 先在空地试加载确认朝向，再正式放。",
+                            color = pal.warnText, fontWeight = FontWeight.Bold)
+                        Text("生成位置错了会覆盖那里的方块，游戏里没有撤销；" +
+                            "结构方块需要创造 / OP 才能拿。",
+                            color = pal.warnText, fontSize = 14.sp)
+                    }
+                    Button(
+                        onClick = { doSave() },
+                        enabled = busy == null && !pickerOpen &&
+                            hasOutputFile,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = pal.accent,
+                            contentColor = Color.White,
+                            disabledContainerColor = pal.btnBg,
+                            disabledContentColor = pal.muted)
+                    ) { Text("保存副本", fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = { doShare() },
+                        enabled = busy == null && hasOutputFile,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, pal.border),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = pal.text,
+                            disabledContentColor = pal.muted)
+                    ) { Text("分享副本", fontSize = 15.sp) }
+                    Text("保存时别覆盖原存档，默认名已带「_地图画」",
+                        color = pal.muted, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { step = 0 }) { Text("再导入一张") }
+            }
+        )
+    }
+
+    // ---------- 二次确认（退出 / 重置设置 / 清空已选） ----------
+    confirmKind?.let { kind ->
+        val title = when (kind) {
+            "exit" -> "退出地图画导入？"
+            "reset" -> "重置设置？"
+            else -> "清空已选？"
+        }
+        val body = when (kind) {
+            "exit" -> "当前选择和设置会保留，下次打开还在。"
+            "reset" -> "宽高、画质、适配、背板和命名恢复默认，" +
+                "已选的存档和图片不动。"
+            else -> "已选的存档副本和图片都会清掉（原存档不动），" +
+                "导入结果也一并清除，需要重新选择。"
+        }
+        AlertDialog(
+            onDismissRequest = { confirmKind = null },
+            title = { Text(title) },
+            text = { Text(body) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmKind = null
+                    when (kind) {
+                        "exit" -> activity?.finish()
+                        "reset" -> resetSettings()
+                        else -> clearSelections()
+                    }
+                }) {
+                    Text(when (kind) {
+                        "exit" -> "退出"
+                        "reset" -> "重置"
+                        else -> "清空"
+                    })
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmKind = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // ---------- 说明类对话框（菜单：预计增量/去重/使用说明/关于） ----------
+    infoTitle?.let { title ->
+        AlertDialog(
+            onDismissRequest = { infoTitle = null },
+            title = { Text(title) },
+            text = {
+                Text(infoBody,
+                    Modifier.verticalScroll(rememberScrollState()))
+            },
+            confirmButton = {
+                TextButton(onClick = { infoTitle = null }) { Text("知道了") }
+            }
+        )
+    }
+
+    busy?.let { msg ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("处理中") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(28.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Text(msg)
+                }
+            },
+            confirmButton = {
+                if (busyCanCancel) {
+                    TextButton(
+                        onClick = {
+                            cancelled.set(true)
+                            cancelRequested = true
+                            busy = "正在取消…"
+                        },
+                        enabled = !cancelRequested
+                    ) { Text(if (cancelRequested) "正在取消…" else "取消") }
+                }
+            }
+        )
+    }
+    notice?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { notice = null },
+            title = { Text("完成") },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { notice = null }) { Text("知道了") } }
+        )
+    }
+    error?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { error = null },
+            title = { Text("出问题了") },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { error = null }) { Text("知道了") } }
+        )
+    }
+}
+
+private fun backingLabel(b: MapArtEngine.Backing): String = when (b) {
+    MapArtEngine.Backing.SMOOTH_STONE -> "平滑石头"
+    MapArtEngine.Backing.QUARTZ -> "石英块"
+    MapArtEngine.Backing.NONE -> "无"
+}
+
+/** Win11 风配色：深色亚克力深灰 + 蓝灰渐变标题，浅色云母浅灰 + 白卡片。
+ *  muted 在面板底上保证可读对比度（深色 #B9C0CA / 浅色 #475569）。 */
+internal class ProPalette(
+    val appBg: Color, val titleBg: Color, val menuBg: Color,
+    val panelBg: Color, val canvasBg: Color, val btnBg: Color,
+    val border: Color, val text: Color, val muted: Color,
+    val accent: Color, val accentText: Color, val selBg: Color,
+    val tileBg: Color, val inputBg: Color, val gridLine: Color,
+    val warnBg: Color, val warnText: Color, val closeRed: Color,
+    val titleGradStart: Color, val titleGradEnd: Color,
+    val navBg: Color, val dialogBg: Color, val dialogSelBg: Color
+)
+
+internal fun proPalette(dark: Boolean): ProPalette = if (dark) ProPalette(
+    appBg = Color(0xFF1B1D21), titleBg = Color(0xFF23262D),
+    menuBg = Color(0xFF23262D), panelBg = Color(0xFF26292F),
+    canvasBg = Color(0xFF202329), btnBg = Color(0xFF343842),
+    border = Color(0xFF3D414B), text = Color(0xFFF2F4F7),
+    muted = Color(0xFFB9C0CA), accent = Color(0xFF1F7A44),
+    accentText = Color(0xFF7CE79B), selBg = Color(0xFF274A34),
+    tileBg = Color(0xFF2E4634), inputBg = Color(0xFF1F2126),
+    gridLine = Color(0x14FFFFFF), warnBg = Color(0xFF4A3A12),
+    warnText = Color(0xFFF2D38A), closeRed = Color(0xFFEF9A9A),
+    titleGradStart = Color(0xFF2E4356), titleGradEnd = Color(0xFF1E2A35),
+    navBg = Color(0xFF22252B), dialogBg = Color(0xFF26292F),
+    dialogSelBg = Color(0xFF26436B)
+) else ProPalette(
+    appBg = Color(0xFFE8EDF3), titleBg = Color(0xFFF3F6FA),
+    menuBg = Color(0xFFF3F6FA), panelBg = Color(0xFFFFFFFF),
+    canvasBg = Color(0xFFE2E8F0), btnBg = Color(0xFFFFFFFF),
+    border = Color(0xFFCBD5E1), text = Color(0xFF17202A),
+    muted = Color(0xFF475569), accent = Color(0xFF0E7A46),
+    accentText = Color(0xFF0E7A46), selBg = Color(0xFFDCF0E4),
+    tileBg = Color(0xFFE2EFE6), inputBg = Color(0xFFFFFFFF),
+    gridLine = Color(0x14000000), warnBg = Color(0xFFFDF3D6),
+    warnText = Color(0xFF7A4D00), closeRed = Color(0xFFC62828),
+    titleGradStart = Color(0xFFD7E6F5), titleGradEnd = Color(0xFFF0F4F9),
+    navBg = Color(0xFFF0F3F7), dialogBg = Color(0xFFF8FAFC),
+    dialogSelBg = Color(0xFFD6E8FA)
+)
+
+private class MenuEntry(
+    val label: String,
+    val enabled: Boolean = true,
+    val checked: Boolean = false,
+    val action: () -> Unit = {}
+)
+
+/** 菜单栏一项：点开下拉，空 label 是分隔线。 */
+@Composable
+private fun ProMenu(label: String, pal: ProPalette, items: List<MenuEntry>) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier.height(40.dp).clip(RoundedCornerShape(6.dp))
+                .hoverHighlight(Color.Transparent, pal.selBg)
+                .clickable { expanded = true }
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, color = pal.text, fontSize = 15.sp)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = pal.panelBg
+        ) {
+            items.forEach { item ->
+                if (item.label.isEmpty()) {
+                    HorizontalDivider(color = pal.border)
+                } else {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                (if (item.checked) "✓ " else "　 ") + item.label,
+                                fontSize = 15.sp)
+                        },
+                        enabled = item.enabled,
+                        colors = MenuDefaults.itemColors(
+                            textColor = pal.text,
+                            disabledTextColor = pal.muted),
+                        onClick = {
+                            expanded = false
+                            item.action()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 鼠标 hover 高亮（平板接鼠标/触控板）：悬停时背景切 hover 色。
+ *  触摸设备没有 hover，行为与普通 background 一致。调用处先 clip
+ *  再接这个，背景才会被圆角裁住。 */
+@Composable
+internal fun Modifier.hoverHighlight(base: Color, hover: Color): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    return this.background(if (hovered) hover else base)
+        .hoverable(interaction)
+}
+
+/** 标题栏窗口键 / 状态栏缩放键：44dp 高触摸区，鼠标悬停高亮。 */
+@Composable
+internal fun WindowKey(
+    symbol: String, color: Color, width: androidx.compose.ui.unit.Dp = 52.dp,
+    hoverColor: Color = Color.Transparent,
+    onClick: () -> Unit
+) {
+    Box(
+        Modifier.size(width = width, height = 44.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .hoverHighlight(Color.Transparent, hoverColor)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(symbol, color = color, fontSize = 16.sp)
+    }
+}
+
+/** 工具栏按钮：44dp 高，手指尺寸。 */
+@Composable
+private fun ToolBtn(
+    label: String, pal: ProPalette, primary: Boolean, enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick, enabled = enabled,
+        modifier = Modifier.height(44.dp),
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (primary) pal.accent else pal.btnBg,
+            contentColor = if (primary) Color.White else pal.text,
+            disabledContainerColor = pal.btnBg.copy(alpha = 0.5f),
+            disabledContentColor = pal.muted)
+    ) {
+        Text(label, fontSize = 15.sp, maxLines = 1,
+            fontWeight = if (primary) FontWeight.Bold else FontWeight.Normal)
+    }
+}
+
+@Composable
+private fun HLine(pal: ProPalette) {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(pal.border))
+}
+
+@Composable
+private fun VLine(pal: ProPalette) {
+    Box(Modifier.width(1.dp).fillMaxHeight().background(pal.border))
+}
+
+@Composable
+private fun SectionTitle(
+    text: String, pal: ProPalette, modifier: Modifier = Modifier
+) {
+    Text(text, modifier, color = pal.muted, fontSize = 13.sp,
+        fontWeight = FontWeight.Bold)
+}
+
+/** 项目树一行：图标 + 文字，选中绿底，可点。 */
+@Composable
+private fun TreeRow(
+    pal: ProPalette, icon: String, text: String, selected: Boolean,
+    muted: Boolean, onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .hoverHighlight(
+                if (selected) pal.selBg else Color.Transparent, pal.selBg)
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(icon, color = if (muted) pal.muted else pal.accentText,
+            fontSize = 14.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(text, color = if (muted) pal.muted else pal.text,
+            fontSize = 14.sp, maxLines = 2,
+            overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun TreeChild(pal: ProPalette, text: String) {
+    Text(text, Modifier.padding(start = 28.dp, top = 2.dp, bottom = 2.dp),
+        color = pal.text, fontSize = 14.sp, maxLines = 1,
+        overflow = TextOverflow.Ellipsis)
+}
+
+/** 属性面板只读值行：标签 + 灰底值框。 */
+@Composable
+private fun PropValueRow(pal: ProPalette, label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = pal.muted, fontSize = 14.sp,
+            modifier = Modifier.width(76.dp))
+        Box(
+            Modifier.weight(1f).heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(pal.inputBg)
+                .border(1.dp, pal.border, RoundedCornerShape(6.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(value, color = pal.text, fontSize = 14.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun StepperRowPro(
+    pal: ProPalette, label: String, value: Int, onChange: (Int) -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = pal.muted, fontSize = 14.sp,
+            modifier = Modifier.width(76.dp))
+        OutlinedButton(
+            onClick = { onChange(value - 1) }, enabled = value > 1,
+            modifier = Modifier.size(width = 52.dp, height = 44.dp),
+            contentPadding = PaddingValues(0.dp),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, pal.border),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = pal.text, disabledContentColor = pal.muted)
+        ) { Text("−", fontSize = 20.sp) }
+        Box(
+            Modifier.weight(1f).height(44.dp).padding(horizontal = 6.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(pal.inputBg)
+                .border(1.dp, pal.border, RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("$value", color = pal.text, fontSize = 17.sp,
+                fontWeight = FontWeight.Bold)
+        }
+        OutlinedButton(
+            onClick = { onChange(value + 1) }, enabled = value < 16,
+            modifier = Modifier.size(width = 52.dp, height = 44.dp),
+            contentPadding = PaddingValues(0.dp),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, pal.border),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = pal.text, disabledContentColor = pal.muted)
+        ) { Text("＋", fontSize = 18.sp) }
+    }
+}
+
+/** 等宽分段控件：灰底轨道、选中绿底白字。 */
+@Composable
+private fun SegmentedRowPro(
+    pal: ProPalette, label: String, options: List<String>, selected: Int,
+    onSelect: (Int) -> Unit
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = pal.muted, fontSize = 14.sp,
+            modifier = Modifier.width(76.dp))
+        Row(
+            Modifier.weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(pal.inputBg)
+                .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            options.forEachIndexed { i, text ->
+                val sel = i == selected
+                Box(
+                    Modifier.weight(1f).height(42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .hoverHighlight(
+                            if (sel) pal.accent else Color.Transparent,
+                            if (sel) pal.accent else pal.selBg)
+                        .semantics { this.selected = sel }
+                        .clickable(role = Role.RadioButton) { onSelect(i) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontSize = 14.sp,
+                        color = if (sel) Color.White else pal.text,
+                        fontWeight = if (sel) FontWeight.Bold
+                            else FontWeight.Normal
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 画布顶部标尺：每块一刻度，隔几块标块号（0 起）。 */
+@Composable
+private fun RulerH(pal: ProPalette, blocks: Int, width: androidx.compose.ui.unit.Dp) {
+    androidx.compose.foundation.Canvas(Modifier.width(width).height(22.dp)) {
+        val labelStep = when { blocks > 8 -> 4; blocks > 4 -> 2; else -> 1 }
+        val paint = Paint()
+        paint.textSize = 11.sp.toPx()
+        paint.color = pal.muted.toArgb()
+        paint.isAntiAlias = true
+        paint.textAlign = Paint.Align.CENTER
+        for (i in 0..blocks) {
+            val x = size.width * i / blocks
+            val major = i % labelStep == 0 || i == blocks
+            val tickH = if (major) 9.dp.toPx() else 5.dp.toPx()
+            drawLine(pal.muted.copy(alpha = 0.6f),
+                Offset(x, size.height - tickH), Offset(x, size.height), 1f)
+            if (major) {
+                drawContext.canvas.nativeCanvas.drawText(
+                    i.toString(), x, size.height - 11.dp.toPx(), paint)
+            }
+        }
+    }
+}
+
+/** 画布左侧标尺。 */
+@Composable
+private fun RulerV(pal: ProPalette, blocks: Int, height: androidx.compose.ui.unit.Dp) {
+    androidx.compose.foundation.Canvas(Modifier.width(30.dp).height(height)) {
+        val labelStep = when { blocks > 8 -> 4; blocks > 4 -> 2; else -> 1 }
+        val paint = Paint()
+        paint.textSize = 11.sp.toPx()
+        paint.color = pal.muted.toArgb()
+        paint.isAntiAlias = true
+        paint.textAlign = Paint.Align.RIGHT
+        for (i in 0..blocks) {
+            val y = size.height * i / blocks
+            val major = i % labelStep == 0 || i == blocks
+            val tickW = if (major) 9.dp.toPx() else 5.dp.toPx()
+            drawLine(pal.muted.copy(alpha = 0.6f),
+                Offset(size.width - tickW, y), Offset(size.width, y), 1f)
+            if (major) {
+                drawContext.canvas.nativeCanvas.drawText(
+                    i.toString(), size.width - 12.dp.toPx(),
+                    y + 4.dp.toPx(), paint)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun proFieldColors(pal: ProPalette) =
+    OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = pal.accent,
+        unfocusedBorderColor = pal.border,
+        focusedContainerColor = pal.inputBg,
+        unfocusedContainerColor = pal.inputBg,
+        focusedTextColor = pal.text,
+        unfocusedTextColor = pal.text,
+        cursorColor = pal.accent,
+        focusedLabelColor = pal.accentText,
+        unfocusedLabelColor = pal.muted
+    )
+
+@Composable
+private fun InfoRow(k: String, v: String) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(k, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(16.dp))
+        Text(v, fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+    }
+}

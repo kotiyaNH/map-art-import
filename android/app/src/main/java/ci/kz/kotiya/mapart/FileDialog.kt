@@ -1,0 +1,1358 @@
+package ci.kz.kotiya.mapart
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.Collator
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Windows 式文件对话框（自研 Compose，不走 SAF / 系统选择器）。
+ * 打开存档 / 选择图片 / 保存副本共用：面包屑地址栏、搜索、左侧导航
+ * （快速访问=最近目录）、详细信息列表（列头排序）、文件名 + 类型下拉。
+ * 依赖「所有文件访问」权限浏览内部存储；未授权时只浏览应用专属目录，
+ * 对话框内有明确提示条和「去授权」按钮，首次打开自动跳系统授权页。
+ */
+
+internal enum class FileDialogMode { OPEN_SAVE, OPEN_IMAGE, SAVE_COPY }
+
+internal data class FileDialogRequest(
+    val mode: FileDialogMode,
+    val initialDir: String,
+    val defaultName: String = ""
+)
+
+internal fun mapArtPrefs(ctx: Context) =
+    ctx.getSharedPreferences("mapart_prefs", Context.MODE_PRIVATE)
+
+private fun dirPrefKey(mode: FileDialogMode): String = when (mode) {
+    FileDialogMode.OPEN_SAVE -> "dir_open_save"
+    FileDialogMode.OPEN_IMAGE -> "dir_open_image"
+    FileDialogMode.SAVE_COPY -> "dir_save_copy"
+}
+
+internal fun appFilesDir(ctx: Context): File =
+    ctx.getExternalFilesDir(null) ?: ctx.filesDir
+
+/** 上次目录（分模式记）；不存在/无权限时退到下载目录，再退到应用文件区。 */
+internal fun lastDirFor(ctx: Context, mode: FileDialogMode): File {
+    val saved = mapArtPrefs(ctx).getString(dirPrefKey(mode), null)
+    if (!saved.isNullOrBlank()) {
+        val f = File(saved)
+        if (f.isDirectory) return f
+    }
+    @Suppress("DEPRECATION")
+    val download = Environment.getExternalStoragePublicDirectory(
+        Environment.DIRECTORY_DOWNLOADS)
+    if (download != null && download.isDirectory) return download
+    val root = Environment.getExternalStorageDirectory()
+    if (root != null && root.isDirectory) return root
+    return appFilesDir(ctx)
+}
+
+/** 浏览到哪记到哪（取消/最小化也保留位置，下次打开回到这里）。 */
+internal fun rememberLastDir(ctx: Context, mode: FileDialogMode, dir: File) {
+    mapArtPrefs(ctx).edit().putString(dirPrefKey(mode), dir.absolutePath).apply()
+}
+
+/** 最近目录（快速访问）：只在真正打开/保存成功时记，最多 6 个。 */
+internal fun addRecentDir(ctx: Context, dir: File) {
+    val prefs = mapArtPrefs(ctx)
+    val old = prefs.getString("recent_dirs", "") ?: ""
+    val list = (listOf(dir.absolutePath) +
+        old.split("\n").filter { it.isNotBlank() }).distinct().take(6)
+    prefs.edit().putString("recent_dirs", list.joinToString("\n")).apply()
+}
+
+internal fun recentDirs(ctx: Context): List<File> {
+    val raw = mapArtPrefs(ctx).getString("recent_dirs", "") ?: ""
+    return raw.split("\n").filter { it.isNotBlank() }
+        .map { File(it) }.filter { it.isDirectory }
+}
+
+/** 是否已有浏览整个内部存储的权限（API 30+ 所有文件访问，旧系统读存储权限）。 */
+internal fun hasAllFilesAccess(ctx: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= 30) {
+        Environment.isExternalStorageManager()
+    } else {
+        ContextCompat.checkSelfPermission(
+            ctx, Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+private fun openAllFilesSettings(ctx: Context) {
+    if (Build.VERSION.SDK_INT >= 30) {
+        try {
+            // 显式 intent.xxx 赋值，不用 apply，防同名遮蔽类问题
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            intent.data = Uri.parse("package:" + ctx.packageName)
+            ctx.startActivity(intent)
+            return
+        } catch (e: Exception) {
+            // 个别 ROM 不认这个 action，退到全局页再退应用详情
+        }
+        try {
+            ctx.startActivity(
+                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            return
+        } catch (e: Exception) {
+            // 继续兜底
+        }
+    }
+    try {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        intent.data = Uri.parse("package:" + ctx.packageName)
+        ctx.startActivity(intent)
+    } catch (e: Exception) {
+        // 连设置都打不开时保持对话框内提示条，用户可手动去系统设置
+    }
+}
+
+private fun requestLegacyStoragePermission(ctx: Context) {
+    val activity = ctx as? Activity ?: return
+    val perms = if (Build.VERSION.SDK_INT <= 28) {
+        arrayOf(
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        )
+    } else {
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    try {
+        ActivityCompat.requestPermissions(activity, perms, 4101)
+    } catch (e: Exception) {
+        // 请求失败不崩，对话框提示条还在
+    }
+}
+
+private data class FileEntry(
+    val file: File,
+    val name: String,
+    val isDir: Boolean,
+    val size: Long,
+    val modified: Long,
+    val typeLabel: String
+)
+
+private enum class SortKey { NAME, DATE, SIZE }
+
+private fun extOf(name: String): String =
+    name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+
+private fun typeLabelOf(file: File, isDir: Boolean): String {
+    if (isDir) return "文件夹"
+    return when (extOf(file.name)) {
+        "zip" -> "ZIP 压缩文件"
+        "mcworld" -> "MCWORLD 文件"
+        "png" -> "PNG 图片"
+        "jpg", "jpeg" -> "JPG 图片"
+        "webp" -> "WEBP 图片"
+        "bmp" -> "BMP 图片"
+        "gif" -> "GIF 图片"
+        "heic", "heif" -> "HEIC 图片"
+        "avif" -> "AVIF 图片"
+        "" -> "文件"
+        else -> extOf(file.name).uppercase(Locale.ROOT) + " 文件"
+    }
+}
+
+/** 自然序比较：数字段按数值比（海报2 < 海报10），文字段用中文 locale 排序。 */
+private fun naturalCompare(a: String, b: String, collator: Collator): Int {
+    var i = 0
+    var j = 0
+    while (i < a.length && j < b.length) {
+        val ca = a[i]
+        val cb = b[j]
+        if (ca.isDigit() && cb.isDigit()) {
+            var i2 = i
+            while (i2 < a.length && a[i2].isDigit()) i2++
+            var j2 = j
+            while (j2 < b.length && b[j2].isDigit()) j2++
+            val na = a.substring(i, i2).trimStart('0')
+            val nb = b.substring(j, j2).trimStart('0')
+            if (na.length != nb.length) return na.length - nb.length
+            val cmp = na.compareTo(nb)
+            if (cmp != 0) return cmp
+            i = i2
+            j = j2
+        } else {
+            // 逐字比到下一个数字段为止，整段交给 Collator（中文按拼音序）
+            var i2 = i
+            while (i2 < a.length && !a[i2].isDigit()) i2++
+            var j2 = j
+            while (j2 < b.length && !b[j2].isDigit()) j2++
+            val cmp = collator.compare(a.substring(i, i2), b.substring(j, j2))
+            if (cmp != 0) return cmp
+            i = i2
+            j = j2
+        }
+    }
+    return (a.length - i) - (b.length - j)
+}
+
+/** 图片缩略图：只解码小图（约 96px），后台调用，失败返回 null 显示占位。 */
+private fun decodeThumbnail(file: File): Bitmap? {
+    return try {
+        val bounds = BitmapFactory.Options()
+        bounds.inJustDecodeBounds = true
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 128) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options()
+        opts.inSampleSize = sample
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+    } catch (e: Exception) {
+        null
+    } catch (e: OutOfMemoryError) {
+        null
+    }
+}
+
+private val SAVE_EXTS = setOf("zip", "mcworld")
+// HEIC/HEIF/AVIF 能否解码看系统版本（BitmapFactory 平台解码器），
+// 解不了时 decodeBitmap 给人话报错；先放行扩展名才有机会打开
+private val IMAGE_EXTS = setOf(
+    "png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif", "avif")
+
+@Composable
+internal fun WindowsFileDialog(
+    request: FileDialogRequest,
+    pal: ProPalette,
+    minimized: Boolean,
+    onMinimize: () -> Unit,
+    onClose: () -> Unit,
+    onConfirm: (File) -> Unit,
+    originalSavePath: String?,
+    originalSaveName: String,
+    originalSaveSize: Long
+) {
+    val ctx = LocalContext.current
+    val mode = request.mode
+    val title = when (mode) {
+        FileDialogMode.OPEN_SAVE -> "打开存档"
+        FileDialogMode.OPEN_IMAGE -> "选择图片"
+        FileDialogMode.SAVE_COPY -> "保存副本"
+    }
+    val confirmLabel = if (mode == FileDialogMode.SAVE_COPY) "保存" else "打开"
+    // 类型下拉：第二项恒为所有文件；null 表示不过滤
+    val typeOptions: List<Pair<String, Set<String>?>> = when (mode) {
+        FileDialogMode.OPEN_SAVE -> listOf(
+            "存档文件 (*.zip;*.mcworld)" to SAVE_EXTS,
+            "所有文件 (*.*)" to null
+        )
+        FileDialogMode.OPEN_IMAGE -> listOf(
+            "图片 (*.png;*.jpg;*.webp;*.heic;*.avif…)" to IMAGE_EXTS,
+            "所有文件 (*.*)" to null
+        )
+        FileDialogMode.SAVE_COPY -> listOf(
+            "存档文件 (*.zip)" to setOf("zip", "mcworld"),
+            "所有文件 (*.*)" to null
+        )
+    }
+
+    var currentDir by remember(request) {
+        mutableStateOf(
+            // 未授权时先落在应用文件区（能正常浏览），不一打开就报错空白；
+            // 授权后可从左侧导航去下载/内部存储
+            if (!hasAllFilesAccess(ctx)) {
+                val initial = File(request.initialDir)
+                val appDir = appFilesDir(ctx)
+                // 前缀判断带分隔符：防 .../files2 被误认成 .../files 里面
+                val appPath = appDir.absolutePath
+                if (initial.isDirectory &&
+                    (initial.absolutePath == appPath ||
+                        initial.absolutePath.startsWith(appPath + File.separator))) {
+                    initial
+                } else {
+                    appDir
+                }
+            } else {
+                File(request.initialDir).takeIf { it.isDirectory }
+                    ?: lastDirFor(ctx, mode)
+            }
+        )
+    }
+    var search by remember(request) { mutableStateOf("") }
+    var fileName by remember(request) { mutableStateOf(request.defaultName) }
+    var selectedPath by remember(request) { mutableStateOf<String?>(null) }
+    var sortKey by remember(request) { mutableStateOf(SortKey.NAME) }
+    var sortAsc by remember(request) { mutableStateOf(true) }
+    var typeIndex by remember(request) { mutableIntStateOf(0) }
+    var maximized by remember(request) { mutableStateOf(false) }
+    var entries by remember(request) { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var loading by remember(request) { mutableStateOf(true) }
+    var loadError by remember(request) { mutableStateOf<String?>(null) }
+    var inlineError by remember(request) { mutableStateOf<String?>(null) }
+    var overwriteTarget by remember(request) { mutableStateOf<File?>(null) }
+    var reloadTick by remember(request) { mutableIntStateOf(0) }
+    var permissionGranted by remember(request) {
+        mutableStateOf(hasAllFilesAccess(ctx))
+    }
+    var typeMenuOpen by remember(request) { mutableStateOf(false) }
+    var lastTapPath by remember(request) { mutableStateOf<String?>(null) }
+    var lastTapAt by remember(request) { mutableLongStateOf(0L) }
+    val thumbCache = remember(request) { mutableMapOf<String, Bitmap?>() }
+
+    // 首次打开且未授权：自动跳系统授权页（只自动跳一次，之后靠提示条按钮，
+    // 免得用户明确不想授权时每次打开都被踢去设置）。
+    LaunchedEffect(request) {
+        if (!hasAllFilesAccess(ctx)) {
+            val prefs = mapArtPrefs(ctx)
+            if (!prefs.getBoolean("asked_all_files", false)) {
+                prefs.edit().putBoolean("asked_all_files", true).apply()
+                if (Build.VERSION.SDK_INT >= 30) openAllFilesSettings(ctx)
+                else requestLegacyStoragePermission(ctx)
+            }
+        }
+    }
+    // 从系统设置返回后自动刷新：轮询授权状态，变化就重列目录
+    LaunchedEffect(request) {
+        while (true) {
+            delay(700)
+            val now = hasAllFilesAccess(ctx)
+            if (now != permissionGranted) {
+                permissionGranted = now
+                reloadTick++
+            }
+        }
+    }
+    // 列目录（IO 线程）：搜索/类型/排序变化都重列；大目录不卡 UI
+    LaunchedEffect(currentDir, search, typeIndex, sortKey, sortAsc, reloadTick) {
+        loading = true
+        loadError = null
+        delay(120) // 搜索打字防抖，旧请求被取消
+        try {
+            val dir = currentDir
+            val query = search.trim().lowercase(Locale.ROOT)
+            val exts = typeOptions.getOrNull(typeIndex)?.second
+            val sk = sortKey
+            val asc = sortAsc
+            val listJob = currentCoroutineContext()[Job]
+            val result = withContext(Dispatchers.IO) {
+                val children = dir.listFiles()
+                    ?: throw IllegalStateException("no-permission")
+                val collator = Collator.getInstance(Locale.CHINA)
+                var scanned = 0
+                val mapped = children.mapNotNull { f ->
+                    // 大目录（上万文件）逐个 stat 很慢：搜索连打时旧请求
+                    // 必须真停下来，不能在 IO 线程池里排队越积越多
+                    if (++scanned % 500 == 0 && listJob?.isActive != true) {
+                        throw CancellationException("listing superseded")
+                    }
+                    val isDir = f.isDirectory
+                    if (!isDir && exts != null && extOf(f.name) !in exts) {
+                        return@mapNotNull null
+                    }
+                    if (query.isNotEmpty() &&
+                        !f.name.lowercase(Locale.ROOT).contains(query)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    FileEntry(
+                        file = f, name = f.name, isDir = isDir,
+                        size = if (isDir) 0L else f.length(),
+                        modified = f.lastModified(),
+                        typeLabel = typeLabelOf(f, isDir)
+                    )
+                }
+                val comparator = Comparator<FileEntry> { x, y ->
+                    // 文件夹恒在前（Windows 详细信息默认习惯），组内再按列排序
+                    if (x.isDir != y.isDir) {
+                        if (x.isDir) -1 else 1
+                    } else {
+                        val c = when (sk) {
+                            SortKey.NAME ->
+                                naturalCompare(x.name, y.name, collator)
+                            SortKey.DATE -> x.modified.compareTo(y.modified)
+                            SortKey.SIZE -> x.size.compareTo(y.size)
+                        }
+                        if (asc) c else -c
+                    }
+                }
+                mapped.sortedWith(comparator)
+            }
+            entries = result
+            loading = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            entries = emptyList()
+            loading = false
+            loadError = if (permissionGranted) {
+                "这个文件夹打不开（可能已被删除或无权限），换一个位置试试"
+            } else {
+                "还没有所有文件访问权限，只能浏览应用文件区；授权后可浏览整个内部存储"
+            }
+        }
+    }
+
+    fun navigate(dir: File) {
+        if (!dir.isDirectory) {
+            inlineError = "「${dir.name}」不存在或打不开（可能需要先授权所有文件访问）"
+            return
+        }
+        currentDir = dir
+        selectedPath = null
+        search = ""
+        inlineError = null
+        rememberLastDir(ctx, mode, dir)
+    }
+
+    fun finish(target: File) {
+        val parent = target.parentFile
+        if (parent != null) {
+            rememberLastDir(ctx, mode, parent)
+            addRecentDir(ctx, parent)
+        }
+        onConfirm(target)
+    }
+
+    fun tryConfirm() {
+        inlineError = null
+        val typed = fileName.trim()
+        if (mode == FileDialogMode.SAVE_COPY) {
+            if (typed.isBlank()) {
+                inlineError = "先填文件名"
+                return
+            }
+            if (typed.contains('/') || typed.contains('\\')) {
+                inlineError = "文件名里不能带路径分隔符，换个名字"
+                return
+            }
+            if (typed.any { it.isISOControl() }) {
+                inlineError = "文件名里有不能用的字符，换个名字"
+                return
+            }
+            if (!currentDir.canWrite()) {
+                inlineError = "这个文件夹写不进去（只读或无权限），换个位置保存"
+                return
+            }
+            // 后缀规则：无扩展名补 .zip，有扩展名原样（不乱加、不改名）
+            val name = when {
+                !typed.contains('.') -> "$typed.zip"
+                typed.endsWith(".") -> typed + "zip"
+                else -> typed
+            }
+            // 文件名按字节算上限（中文 3 字节/字）：超长保存时才失败太晚
+            if (name.toByteArray(Charsets.UTF_8).size > 240) {
+                inlineError = "文件名太长了，缩短一点再保存"
+                return
+            }
+            val target = File(currentDir, name)
+            // 防覆盖原存档：真实路径相同直接拦截（对话框不关，换名继续）
+            val orig = originalSavePath
+            if (orig != null) {
+                val same = try {
+                    target.canonicalPath == File(orig).canonicalPath
+                } catch (e: Exception) {
+                    target.absolutePath == orig
+                }
+                if (same) {
+                    inlineError = "不能覆盖原存档，换个位置或名字保存"
+                    return
+                }
+            }
+            if (target.isDirectory) {
+                inlineError = "已经有同名文件夹了，换个名字"
+                return
+            }
+            if (target.exists()) {
+                overwriteTarget = target
+            } else {
+                finish(target)
+            }
+            return
+        }
+        // 打开模式：优先用文件名框（点选文件时已填入），框空了用选中项
+        val candidate = when {
+            typed.isNotBlank() -> File(currentDir, typed)
+            selectedPath != null -> File(selectedPath!!)
+            else -> null
+        }
+        if (candidate == null) {
+            inlineError = "先选一个文件"
+            return
+        }
+        if (candidate.isDirectory) {
+            navigate(candidate)
+            return
+        }
+        if (!candidate.isFile) {
+            inlineError = "找不到「${candidate.name}」，确认名字或重新点选"
+            return
+        }
+        if (!candidate.canRead()) {
+            inlineError = "「${candidate.name}」读不了（无权限），授权所有文件访问再试"
+            return
+        }
+        val ext = extOf(candidate.name)
+        if (mode == FileDialogMode.OPEN_SAVE && ext !in SAVE_EXTS) {
+            inlineError = "请选择 .zip / .mcworld 存档文件"
+            return
+        }
+        if (mode == FileDialogMode.OPEN_IMAGE && ext !in IMAGE_EXTS) {
+            inlineError = "请选择 png / jpg / webp / heic 等图片文件"
+            return
+        }
+        finish(candidate)
+    }
+
+    // 最小化：整棵状态保留（目录/搜索/选中都在），只是不画；工具栏有恢复入口
+    if (minimized) return
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { /* 点遮罩不关（Windows 对话框习惯），用 ✕/取消关 */ }
+    ) {
+        val boxMaxW = maxWidth
+        val narrow = maxWidth < 680.dp
+        // 极窄分屏：日期列藏起来保文件名可读；矮窗口（横屏分屏/键盘）
+        // 地址/搜索、文件名/类型改同行，列表高度不被上下栏吃光
+        val veryNarrow = maxWidth < 520.dp
+        val compactH = maxHeight < 560.dp
+        val cardShape = RoundedCornerShape(if (maximized) 0.dp else 12.dp)
+        // 平板大窗口接近全屏利用宽度；手机保持原比例
+        val dialogW = when {
+            maxWidth >= 1100.dp -> minOf(1320.dp, maxWidth * 0.97f)
+            maxWidth >= 840.dp -> minOf(1120.dp, maxWidth * 0.97f)
+            else -> minOf(980.dp, maxWidth * 0.96f)
+        }
+        val dialogH = when {
+            maxHeight >= 800.dp -> minOf(920.dp, maxHeight * 0.96f)
+            else -> minOf(740.dp, maxHeight * 0.94f)
+        }
+        val cardModifier = if (maximized) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier.width(dialogW)
+                .height(dialogH)
+                .align(Alignment.Center)
+        }
+        Column(
+            cardModifier
+                .shadow(if (maximized) 0.dp else 18.dp, cardShape)
+                .clip(cardShape)
+                .background(pal.dialogBg)
+                .border(1.dp, pal.border, cardShape)
+                // 对话框本体吞掉点击，不透到遮罩/主界面
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+        ) {
+            // ---------- 标题栏：亚克力渐变 + 三键（真功能） ----------
+            Row(
+                Modifier.fillMaxWidth().height(44.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(pal.titleGradStart, pal.titleGradEnd)
+                        )
+                    )
+                    .padding(start = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    title, Modifier.weight(1f), color = pal.text,
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                // — 最小化：收起但保留浏览位置，工具栏/状态栏可恢复
+                WindowKey("—", pal.text, width = 48.dp, hoverColor = pal.selBg) {
+                    onMinimize()
+                }
+                // ▢/❐ 窗口 ↔ 全屏切换
+                WindowKey(if (maximized) "❐" else "▢", pal.text, width = 48.dp,
+                    hoverColor = pal.selBg) {
+                    maximized = !maximized
+                }
+                WindowKey("✕", pal.closeRed, width = 48.dp, hoverColor = pal.selBg) {
+                    onClose()
+                }
+            }
+
+            // ---------- 未授权提示条 ----------
+            if (!permissionGranted) {
+                Row(
+                    Modifier.fillMaxWidth().background(pal.warnBg)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "还没授权「所有文件访问」：现在只能浏览应用文件区，" +
+                            "授权后才能打开下载/文档里的存档和图片。",
+                        Modifier.weight(1f), color = pal.warnText,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Button(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 30) {
+                                openAllFilesSettings(ctx)
+                            } else {
+                                requestLegacyStoragePermission(ctx)
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = pal.accent,
+                            contentColor = Color.White
+                        )
+                    ) { Text("去授权", fontSize = 14.sp) }
+                }
+            }
+
+            // ---------- 地址栏面包屑 + 搜索 ----------
+            val addressBar: @Composable (Modifier) -> Unit = { modifier ->
+                Row(
+                    modifier.height(48.dp).clip(RoundedCornerShape(8.dp))
+                        .background(pal.inputBg)
+                        .border(1.dp, pal.border, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val parent = currentDir.parentFile
+                    Text(
+                        "↑",
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                            .hoverHighlight(
+                                Color.Transparent,
+                                if (parent != null) pal.selBg
+                                else Color.Transparent)
+                            .clickable(enabled = parent != null) {
+                                if (parent != null) navigate(parent)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        color = if (parent != null) pal.text else pal.muted,
+                        fontSize = 16.sp
+                    )
+                    val crumbScroll = rememberScrollState()
+                    // 深层目录面包屑很长：自动滚到最右，当前文件夹可见
+                    LaunchedEffect(currentDir) {
+                        crumbScroll.scrollTo(crumbScroll.maxValue)
+                    }
+                    Row(
+                        Modifier.weight(1f)
+                            .horizontalScroll(crumbScroll),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val crumbs = breadcrumbs(ctx, currentDir)
+                        crumbs.forEachIndexed { idx, (label, dir) ->
+                            if (idx > 0) {
+                                Text("  ›  ", color = pal.muted, fontSize = 14.sp)
+                            }
+                            Text(
+                                label,
+                                Modifier.clip(RoundedCornerShape(6.dp))
+                                    .hoverHighlight(Color.Transparent, pal.selBg)
+                                    .clickable { navigate(dir) }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                color = if (idx == crumbs.lastIndex) {
+                                    pal.text
+                                } else {
+                                    pal.muted
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = if (idx == crumbs.lastIndex) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Normal
+                                },
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Text(
+                        "↻",
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                            .hoverHighlight(Color.Transparent, pal.selBg)
+                            .clickable { reloadTick++ }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        color = pal.text, fontSize = 16.sp
+                    )
+                }
+            }
+            if (narrow && !compactH) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    addressBar(Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        search, { search = it },
+                        placeholder = { Text("搜索当前文件夹") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = proFieldColors(pal)
+                    )
+                }
+            } else {
+                val searchW = when {
+                    boxMaxW >= 1100.dp -> 300.dp
+                    narrow -> 150.dp
+                    else -> 230.dp
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    addressBar(Modifier.weight(1f))
+                    OutlinedTextField(
+                        search, { search = it },
+                        placeholder = { Text("搜索") },
+                        singleLine = true,
+                        modifier = Modifier.width(searchW),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = proFieldColors(pal)
+                    )
+                }
+            }
+
+            // ---------- 左导航 + 文件列表 ----------
+            Row(
+                Modifier.weight(1f).fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 左侧导航
+                Column(
+                    Modifier.width(
+                        when {
+                            veryNarrow -> 92.dp
+                            narrow -> 108.dp
+                            boxMaxW >= 1100.dp -> 220.dp
+                            else -> 184.dp
+                        })
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(pal.navBg)
+                        .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        "快速访问", color = pal.muted, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(
+                            start = 8.dp, top = 4.dp, bottom = 4.dp)
+                    )
+                    val recents = recentDirs(ctx)
+                    if (recents.isEmpty()) {
+                        Text(
+                            "（暂无最近目录）", color = pal.muted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    }
+                    recents.forEach { dir ->
+                        NavItem(
+                            pal, "◷",
+                            dir.name.ifBlank { dir.absolutePath },
+                            selected = samePath(dir, currentDir)
+                        ) { navigate(dir) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    @Suppress("DEPRECATION")
+                    val downloadDir = Environment
+                        .getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS)
+                    @Suppress("DEPRECATION")
+                    val documentsDir = Environment
+                        .getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOCUMENTS)
+                    @Suppress("DEPRECATION")
+                    val picturesDir = Environment
+                        .getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_PICTURES)
+                    @Suppress("DEPRECATION")
+                    val dcimDir = Environment
+                        .getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DCIM)
+                    val rootDir = Environment.getExternalStorageDirectory()
+                    listOf(
+                        Triple("下载", downloadDir, "⬇"),
+                        Triple("文档", documentsDir, "▤"),
+                        Triple("图片", picturesDir, "▧"),
+                        Triple("DCIM", dcimDir, "▣"),
+                        Triple("内部存储", rootDir, "▦"),
+                        Triple("应用文件", appFilesDir(ctx), "✎")
+                    ).forEach { (label, dir, icon) ->
+                        if (dir != null) {
+                            NavItem(
+                                pal, icon, label,
+                                selected = samePath(dir, currentDir)
+                            ) { navigate(dir) }
+                        }
+                    }
+                }
+
+                // 文件列表（详细信息）
+                Column(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(pal.panelBg)
+                        .border(1.dp, pal.border, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    val dateW = if (narrow) 92.dp else 118.dp
+                    val sizeW = if (veryNarrow) 60.dp
+                        else if (narrow) 66.dp else 80.dp
+                    // 列头：点按排序，升/降切换
+                    Row(
+                        Modifier.fillMaxWidth().height(38.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HeaderCell(
+                            pal, "名称", SortKey.NAME, sortKey, sortAsc,
+                            Modifier.weight(1f)
+                        ) {
+                            if (sortKey == SortKey.NAME) sortAsc = !sortAsc
+                            else { sortKey = SortKey.NAME; sortAsc = true }
+                        }
+                        if (!veryNarrow) {
+                            HeaderCell(
+                                pal, "修改日期", SortKey.DATE, sortKey, sortAsc,
+                                Modifier.width(dateW)
+                            ) {
+                                if (sortKey == SortKey.DATE) sortAsc = !sortAsc
+                                else { sortKey = SortKey.DATE; sortAsc = false }
+                            }
+                        }
+                        if (!narrow) {
+                            Text(
+                                "类型", Modifier.width(118.dp),
+                                color = pal.muted, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        HeaderCell(
+                            pal, "大小", SortKey.SIZE, sortKey, sortAsc,
+                            Modifier.width(sizeW), alignEnd = true
+                        ) {
+                            if (sortKey == SortKey.SIZE) sortAsc = !sortAsc
+                            else { sortKey = SortKey.SIZE; sortAsc = false }
+                        }
+                    }
+                    Box(
+                        Modifier.fillMaxWidth().height(1.dp)
+                            .background(pal.border)
+                    )
+                    when {
+                        loading && entries.isEmpty() -> Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally
+                            ) {
+                                CircularProgressIndicator(
+                                    Modifier.size(28.dp), color = pal.accent)
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "正在读取文件夹…", color = pal.muted,
+                                    fontSize = 13.sp)
+                            }
+                        }
+                        loadError != null -> Box(
+                            Modifier.weight(1f).fillMaxWidth()
+                                .padding(20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                loadError!!, color = pal.muted,
+                                fontSize = 14.sp, textAlign = TextAlign.Center)
+                        }
+                        entries.isEmpty() -> Box(
+                            Modifier.weight(1f).fillMaxWidth()
+                                .padding(20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (search.isNotBlank()) {
+                                    "没有名字带「${search.trim()}」的文件"
+                                } else if (typeIndex == 0 &&
+                                    mode != FileDialogMode.SAVE_COPY
+                                ) {
+                                    "这个文件夹里没有符合类型的文件" +
+                                        "（可切换到「所有文件」查看）"
+                                } else {
+                                    "这个文件夹是空的"
+                                },
+                                color = pal.muted, fontSize = 14.sp,
+                                textAlign = TextAlign.Center)
+                        }
+                        else -> LazyColumn(
+                            Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            items(entries, key = { it.file.absolutePath }) { entry ->
+                                FileRow(
+                                    entry = entry,
+                                    pal = pal,
+                                    narrow = narrow,
+                                    dateW = dateW,
+                                    sizeW = sizeW,
+                                    showDate = !veryNarrow,
+                                    selected = selectedPath ==
+                                        entry.file.absolutePath,
+                                    showThumb = mode ==
+                                        FileDialogMode.OPEN_IMAGE &&
+                                        !entry.isDir &&
+                                        extOf(entry.name) in IMAGE_EXTS,
+                                    thumbCache = thumbCache,
+                                    onClick = {
+                                        // 换目录/搜索重列期间旧列表还在显示，
+                                        // 这时点旧行会选错文件，先挡住
+                                        if (!loading && entry.isDir) {
+                                            navigate(entry.file)
+                                        } else if (!loading) {
+                                            val now = System.currentTimeMillis()
+                                            val isDouble =
+                                                lastTapPath ==
+                                                    entry.file.absolutePath &&
+                                                    now - lastTapAt < 450
+                                            lastTapPath = entry.file.absolutePath
+                                            lastTapAt = now
+                                            selectedPath =
+                                                entry.file.absolutePath
+                                            fileName = entry.name
+                                            inlineError = null
+                                            if (isDouble) tryConfirm()
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- 文件名 + 类型 + 按钮 ----------
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (inlineError != null) {
+                    Text(
+                        inlineError!!,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp
+                    )
+                }
+                val nameField: @Composable (Modifier) -> Unit = { modifier ->
+                    Row(
+                        modifier,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "文件名：", color = pal.text, fontSize = 14.sp,
+                            maxLines = 1
+                        )
+                        OutlinedTextField(
+                            fileName, { fileName = it },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = proFieldColors(pal)
+                        )
+                    }
+                }
+                val typeDropdown: @Composable (Modifier) -> Unit = { modifier ->
+                    Box(modifier) {
+                        OutlinedButton(
+                            onClick = { typeMenuOpen = true },
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = pal.text,
+                                containerColor = pal.inputBg
+                            )
+                        ) {
+                            Text(
+                                typeOptions.getOrNull(typeIndex)?.first
+                                    ?: "所有文件 (*.*)",
+                                fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text("▾", fontSize = 14.sp)
+                        }
+                        DropdownMenu(
+                            expanded = typeMenuOpen,
+                            onDismissRequest = { typeMenuOpen = false },
+                            containerColor = pal.panelBg
+                        ) {
+                            typeOptions.forEachIndexed { idx, option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            (if (idx == typeIndex) {
+                                                "✓ "
+                                            } else {
+                                                "　 "
+                                            }) + option.first,
+                                            fontSize = 14.sp
+                                        )
+                                    },
+                                    colors = MenuDefaults.itemColors(
+                                        textColor = pal.text
+                                    ),
+                                    onClick = {
+                                        typeIndex = idx
+                                        typeMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (narrow && !compactH) {
+                    nameField(Modifier.fillMaxWidth())
+                    typeDropdown(Modifier.fillMaxWidth())
+                } else {
+                    val typeW = if (narrow) 190.dp else 300.dp
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        nameField(Modifier.weight(1f))
+                        typeDropdown(Modifier.width(typeW))
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!narrow) {
+                        Text(
+                            "单击文件夹进入 · 单击文件选中 · 双击文件直接$confirmLabel",
+                            Modifier.weight(1f), color = pal.muted,
+                            fontSize = 12.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = { tryConfirm() },
+                        modifier = Modifier.width(132.dp).height(46.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = pal.accent,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text(
+                            confirmLabel, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    OutlinedButton(
+                        onClick = { onClose() },
+                        modifier = Modifier.width(132.dp).height(46.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = pal.text,
+                            containerColor = pal.btnBg
+                        )
+                    ) { Text("取消", fontSize = 15.sp) }
+                }
+            }
+        }
+    }
+
+    // ---------- 覆盖已有文件二次确认 ----------
+    overwriteTarget?.let { target ->
+        val heuristic = target.name == originalSaveName &&
+            originalSaveSize > 0 && target.length() == originalSaveSize
+        AlertDialog(
+            onDismissRequest = { overwriteTarget = null },
+            title = { Text("覆盖已有文件？") },
+            text = {
+                Text(
+                    "「${target.name}」已经存在（${fmtBytes(target.length())}），" +
+                        "保存会覆盖它。" +
+                        if (heuristic) {
+                            "\n\n注意：它与原存档同名同大小，" +
+                                "请确认这不是原存档的另一份拷贝。"
+                        } else {
+                            ""
+                        }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    overwriteTarget = null
+                    finish(target)
+                }) { Text("覆盖保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { overwriteTarget = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+private fun samePath(a: File, b: File): Boolean = try {
+    a.canonicalPath == b.canonicalPath
+} catch (e: Exception) {
+    a.absolutePath == b.absolutePath
+}
+
+/** 面包屑：此设备 › 内部存储 › Download › …（应用文件区单独标）。 */
+private fun breadcrumbs(ctx: Context, dir: File): List<Pair<String, File>> {
+    val extRoot = Environment.getExternalStorageDirectory()
+    val appDir = appFilesDir(ctx)
+    fun segmentsUnder(base: File, label: String): List<Pair<String, File>>? {
+        val basePath = try {
+            base.canonicalPath
+        } catch (e: Exception) {
+            base.absolutePath
+        }
+        val dirPath = try {
+            dir.canonicalPath
+        } catch (e: Exception) {
+            dir.absolutePath
+        }
+        if (dirPath != basePath &&
+            !dirPath.startsWith(basePath + File.separator)
+        ) {
+            return null
+        }
+        val result = mutableListOf("此设备" to base, label to base)
+        if (dirPath.length > basePath.length) {
+            var cur = base
+            dirPath.removePrefix(basePath)
+                .split(File.separator)
+                .filter { it.isNotBlank() }
+                .forEach { seg ->
+                    cur = File(cur, seg)
+                    result.add(seg to cur)
+                }
+        }
+        return result
+    }
+    // 应用文件区在内部存储之下，先判它，面包屑才短
+    segmentsUnder(appDir, "应用文件")?.let { return it }
+    if (extRoot != null) {
+        segmentsUnder(extRoot, "内部存储")?.let { return it }
+    }
+    // 其他位置（/data 等）：按绝对路径逐级
+    val result = mutableListOf<Pair<String, File>>()
+    val parts = dir.absolutePath.split(File.separator)
+        .filter { it.isNotBlank() }
+    var cur = File(File.separator)
+    result.add("此设备" to cur)
+    parts.forEach { seg ->
+        cur = File(cur, seg)
+        result.add(seg to cur)
+    }
+    return result
+}
+
+@Composable
+private fun NavItem(
+    pal: ProPalette, icon: String, label: String, selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .hoverHighlight(
+                if (selected) pal.dialogSelBg else Color.Transparent,
+                pal.dialogSelBg)
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            icon, color = if (selected) pal.accentText else pal.muted,
+            fontSize = 14.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label, color = pal.text, fontSize = 14.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+    }
+}
+
+@Composable
+private fun HeaderCell(
+    pal: ProPalette, label: String, key: SortKey,
+    sortKey: SortKey, sortAsc: Boolean, modifier: Modifier,
+    alignEnd: Boolean = false, onClick: () -> Unit
+) {
+    val active = sortKey == key
+    Text(
+        label + if (active) (if (sortAsc) " ↑" else " ↓") else "",
+        modifier.clip(RoundedCornerShape(6.dp))
+            .hoverHighlight(Color.Transparent, pal.selBg)
+            .clickable { onClick() }
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        color = if (active) pal.text else pal.muted,
+        fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+        textAlign = if (alignEnd) TextAlign.End else TextAlign.Start
+    )
+}
+
+@Composable
+private fun FileRow(
+    entry: FileEntry,
+    pal: ProPalette,
+    narrow: Boolean,
+    showDate: Boolean,
+    dateW: androidx.compose.ui.unit.Dp,
+    sizeW: androidx.compose.ui.unit.Dp,
+    selected: Boolean,
+    showThumb: Boolean,
+    thumbCache: MutableMap<String, Bitmap?>,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 46.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .hoverHighlight(
+                if (selected) pal.dialogSelBg else Color.Transparent,
+                pal.dialogSelBg)
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 图标 / 缩略图
+        Box(
+            Modifier.size(38.dp).clip(RoundedCornerShape(6.dp))
+                .background(
+                    if (entry.isDir) {
+                        Color(0xFFF2C14E).copy(alpha = 0.85f)
+                    } else {
+                        pal.tileBg
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (showThumb) {
+                var thumb by remember(entry.file.absolutePath) {
+                    mutableStateOf(thumbCache[entry.file.absolutePath])
+                }
+                LaunchedEffect(entry.file.absolutePath) {
+                    if (thumb == null &&
+                        !thumbCache.containsKey(entry.file.absolutePath)
+                    ) {
+                        val bmp = withContext(Dispatchers.IO) {
+                            decodeThumbnail(entry.file)
+                        }
+                        if (thumbCache.size > 240) thumbCache.clear()
+                        thumbCache[entry.file.absolutePath] = bmp
+                        thumb = bmp
+                    }
+                }
+                val bmp = thumb
+                if (bmp != null) {
+                    Image(
+                        bmp.asImageBitmap(), contentDescription = null,
+                        Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop)
+                } else {
+                    Text("▧", color = pal.accentText, fontSize = 16.sp)
+                }
+            } else {
+                Text(
+                    if (entry.isDir) "▣" else "▤",
+                    color = if (entry.isDir) {
+                        Color(0xFF7A5410)
+                    } else {
+                        pal.accentText
+                    },
+                    fontSize = 16.sp)
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            entry.name, Modifier.weight(1f), color = pal.text,
+            fontSize = 14.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+        if (showDate) {
+            Text(
+                if (entry.modified > 0) {
+                    SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
+                        .format(Date(entry.modified))
+                } else {
+                    "—"
+                },
+                Modifier.width(dateW), color = pal.muted, fontSize = 13.sp,
+                maxLines = 1)
+        }
+        if (!narrow) {
+            Text(
+                entry.typeLabel, Modifier.width(118.dp), color = pal.muted,
+                fontSize = 13.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+        Text(
+            if (entry.isDir) "—" else fmtBytes(entry.size),
+            Modifier.width(sizeW), color = pal.muted, fontSize = 13.sp,
+            maxLines = 1, textAlign = TextAlign.End)
+    }
+}
