@@ -512,7 +512,7 @@ final class MapArtModel: ObservableObject {
     /// 版本号读 Bundle（project.yml MARKETING_VERSION），界面不写死。
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-            as? String ?? "0.2.2"
+            as? String ?? "0.2.3"
     }
 
     var canProceed: Bool { worldRoot != nil && sourceImage != nil && busyMessage == nil }
@@ -1453,8 +1453,6 @@ struct ContentView: View {
                 set: { browserLastDirStorage = $0 ?? "" })
     }
     // 右面板命名输入框焦点（聚焦时描边变主题色）
-    private enum NameField { case template, art }
-    @FocusState private var focusedNameField: NameField?
     // 弹窗：单一 sheet + 单一 alert
     @State private var sheet: InfoSheet?
     @State private var confirmingClear = false
@@ -1510,18 +1508,7 @@ struct ContentView: View {
             }
             // 安全区条带与栏同色（systemBackground 实色），不露异色边
             .background(Color(.systemBackground).ignoresSafeArea())
-            .animation(.spring(response: 0.38, dampingFraction: 0.86),
-                       value: showLeft)
-            .animation(.spring(response: 0.38, dampingFraction: 0.86),
-                       value: showRight)
-            .animation(.spring(response: 0.38, dampingFraction: 0.86),
-                       value: overlayLeft)
-            .animation(.spring(response: 0.38, dampingFraction: 0.86),
-                       value: overlayRight)
-            .animation(.spring(response: 0.38, dampingFraction: 0.86),
-                       value: focusCanvas)
         }
-        .background { keyboardShortcuts }
         .tint(accent)
         .preferredColorScheme(preferredScheme)
         // 状态栏永远显示，不隐藏。
@@ -1551,16 +1538,6 @@ struct ContentView: View {
         .sheet(item: $sheet) { item in
             sheetContent(item)
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") {
-                    UIApplication.shared.sendAction(
-                        #selector(UIResponder.resignFirstResponder),
-                        to: nil, from: nil, for: nil)
-                }
-            }
-        }
         .onChange(of: model.step) { _, newStep in
             // 导入成功（模型把 step 置 2）就弹完成信息，内容与旧完成页一致。
             if newStep == 2 {
@@ -1585,40 +1562,6 @@ struct ContentView: View {
         .onChange(of: model.backing) { _, _ in model.refreshPreview() }
     }
 
-    /// 硬件键盘快捷键（iPad 外接键盘）：不可见按钮承载，
-    /// sheet/alert 在场时不触发，免得在弹窗底下偷偷动作。
-    private var canUseShortcut: Bool {
-        // 忙碌时快捷键全部禁用，免得处理中途触发打开/导入/复制
-        sheet == nil && !confirmingClear && model.errorMessage == nil
-            && model.busyMessage == nil
-    }
-
-    private var keyboardShortcuts: some View {
-        Group {
-            Button("打开存档") { if canUseShortcut { openSave() } }
-                .keyboardShortcut("o", modifiers: .command)
-            Button("保存副本") { if canUseShortcut { saveCopy() } }
-                .keyboardShortcut("s", modifiers: .command)
-            Button("导入生成") {
-                if canUseShortcut && model.canImport { model.doImport() }
-            }
-            .keyboardShortcut(.return, modifiers: .command)
-            Button("旋转 90°") { if canUseShortcut { model.rotateImage() } }
-                .keyboardShortcut("r", modifiers: .command)
-            Button("复制模板名") { if canUseShortcut { model.copyTemplateName() } }
-                .keyboardShortcut("c", modifiers: [.command, .shift])
-            Button("缩放 100%") { if canUseShortcut { setZoom(1) } }
-                .keyboardShortcut("0", modifiers: .command)
-            Button("放大画布") { if canUseShortcut { setZoom(zoom * 1.25) } }
-                .keyboardShortcut("=", modifiers: .command)
-            Button("缩小画布") { if canUseShortcut { setZoom(zoom / 1.25) } }
-                .keyboardShortcut("-", modifiers: .command)
-        }
-        .opacity(0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     private var alertTitle: String { confirmingClear ? "清空当前项目？" : "出问题了" }
     private var alertMessage: String {
         confirmingClear
@@ -1636,10 +1579,7 @@ struct ContentView: View {
             ZStack {
                 Color.black.opacity(0.35).ignoresSafeArea()
                 // 大字号/矮窗口时卡片可滚动，不溢出屏幕
-                ViewThatFits(in: .vertical) {
-                    busyCard(message: message)
-                    ScrollView { busyCard(message: message) }
-                }
+                ScrollView { busyCard(message: message) }
                 .padding(32)
             }
         }
@@ -2104,8 +2044,6 @@ struct ContentView: View {
                         .frame(width: leftWidth)
                         .frame(maxHeight: .infinity)
                         .cardStyle(border: borderColor)
-                        .transition(.move(edge: .leading)
-                            .combined(with: .opacity))
                 }
                 canvasArea
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2115,8 +2053,6 @@ struct ContentView: View {
                         .frame(width: rightWidth)
                         .frame(maxHeight: .infinity)
                         .cardStyle(border: borderColor)
-                        .transition(.move(edge: .trailing)
-                            .combined(with: .opacity))
                 }
             }
             .padding(10)
@@ -2127,7 +2063,6 @@ struct ContentView: View {
                         overlayLeft = false
                         overlayRight = false
                     }
-                    .transition(.opacity)
                 if showOverlayLeft {
                     HStack(spacing: 0) {
                         leftPanel
@@ -2139,7 +2074,6 @@ struct ContentView: View {
                         Spacer(minLength: 0)
                     }
                     .accessibilityAddTraits(.isModal)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
                 }
                 if showOverlayRight {
                     HStack(spacing: 0) {
@@ -2152,7 +2086,6 @@ struct ContentView: View {
                             .padding(8)
                     }
                     .accessibilityAddTraits(.isModal)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
         }
@@ -2532,10 +2465,7 @@ struct ContentView: View {
 
     private var emptyCanvas: some View {
         // 大字号/矮窗口时整卡可滚动，不溢出画布
-        ViewThatFits(in: .vertical) {
-            emptyCanvasCard
-            ScrollView { emptyCanvasCard }
-        }
+        ScrollView { emptyCanvasCard }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -2552,10 +2482,7 @@ struct ContentView: View {
                 .foregroundStyle(secondaryText)
                 .multilineTextAlignment(.center)
             // 窄屏 / 大字号时两按钮上下排，不挤爆
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { emptyCanvasButtons }
-                VStack(spacing: 10) { emptyCanvasButtons }
-            }
+            VStack(spacing: 10) { emptyCanvasButtons }
             if model.saveLabel != nil {
                 Label("存档已载入，就差图片了", systemImage: "checkmark.circle.fill")
                     .font(.footnote.weight(.medium))
@@ -2625,7 +2552,6 @@ struct ContentView: View {
                 if model.adapt == .fit {
                     segmentedRow("边色", selection: $model.borderChoice,
                                  options: [(0, "平均色"), (1, "黑"), (2, "白")])
-                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 segmentedRow("背板", selection: $model.backing,
                              options: [(MapArtEngine.Backing.smoothStone, "平滑石头"),
@@ -2638,7 +2564,6 @@ struct ContentView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .submitLabel(.done)
-                        .focused($focusedNameField, equals: .template)
                         .onChange(of: model.templateName) { _, value in
                             if value.count > 256 {
                                 model.templateName = String(value.prefix(256))
@@ -2648,8 +2573,7 @@ struct ContentView: View {
                         .frame(minHeight: 44)
                         .background(fieldBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(focusedNameField == .template ? accent : borderColor,
-                                    lineWidth: focusedNameField == .template ? 1.5 : 1))
+                            .stroke(borderColor, lineWidth: 1))
                 }
                 if let nameError = model.templateNameError {
                     panelNote(nameError, color: dangerText)
@@ -2664,7 +2588,6 @@ struct ContentView: View {
                         .font(.callout)
                         .autocorrectionDisabled()
                         .submitLabel(.done)
-                        .focused($focusedNameField, equals: .art)
                         .onChange(of: model.artName) { _, value in
                             if value.count > 256 {
                                 model.artName = String(value.prefix(256))
@@ -2674,8 +2597,7 @@ struct ContentView: View {
                         .frame(minHeight: 44)
                         .background(fieldBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(focusedNameField == .art ? accent : borderColor,
-                                    lineWidth: focusedNameField == .art ? 1.5 : 1))
+                            .stroke(borderColor, lineWidth: 1))
                 }
                 panelNote("每张自动编号 \(numberingRange(w: model.gridW, h: model.gridH))（行-列）",
                           color: secondaryText)
@@ -2800,15 +2722,23 @@ struct ContentView: View {
                 }
                 Spacer(minLength: 0)
             }
-            Picker(label, selection: selection) {
+            HStack(spacing: 6) {
                 ForEach(options, id: \.1) { option in
-                    Text(option.1).tag(option.0)
+                    Button {
+                        Haptics.selection()
+                        selection.wrappedValue = option.0
+                    } label: {
+                        Text(option.1)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(ProButtonStyle(
+                        background: selection.wrappedValue == option.0 ? primaryBg : fieldBg,
+                        foreground: selection.wrappedValue == option.0 ? .white : .primary,
+                        border: borderColor, horizontalPadding: 6))
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .onChange(of: selection.wrappedValue) { _, _ in
-                Haptics.selection()
             }
         }
     }
@@ -3491,12 +3421,6 @@ private struct FileBrowserView: View {
             if newValue == .compact { detent = .large }
         }
         .animation(.easeInOut(duration: 0.2), value: loading)
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") { nameFocused = false }
-            }
-        }
         .alert(item: $pendingAlert) { alert in
             switch alert {
             case .overwrite(let dest):
