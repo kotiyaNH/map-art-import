@@ -628,7 +628,7 @@ final class MapArtModel: ObservableObject {
     /// 版本号读 Bundle（project.yml MARKETING_VERSION），界面不写死。
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-            as? String ?? "0.2.6"
+            as? String ?? "2.0.1"
     }
 
     var canProceed: Bool { worldRoot != nil && sourceImage != nil && busyMessage == nil }

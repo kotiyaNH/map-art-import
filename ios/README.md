@@ -54,7 +54,7 @@
 - zip 解压 / 打包：`App/ZipArchive.swift`，无第三方库，中央目录解析 +
   Compression 框架流式 inflate/deflate，CRC32 校验，路径穿越防护。
 - 工程：XcodeGen（`project.yml`），包名 `ci.kz.kotiya.mapart`，最低 iOS 26，
-  版本 0.2.6 (17)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
+  版本 2.0.1 (18)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
 - 构建：`.github/workflows/ios.yml`（仓库根目录），macos + Xcode 26，未签名 IPA
   （需自签名安装），产物名 `map-art-import-ios`。
 - 图标：`scripts/make_icon.py` 生成（深绿底 + 展示框地图画 + 网格线）。

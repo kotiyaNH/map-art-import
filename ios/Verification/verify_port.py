@@ -3369,7 +3369,7 @@ def crypto_tests(work_root):
           "恢复备份写回原文件且 .bak 保留")
 
     # 静态核对 Swift 侧：GPL 头、魔数/密钥、注入入口、默认另外导出、
-    # 闪退回退项不加回、版本 0.2.6 (17)
+    # 闪退回退项不加回、版本 2.0.1 (18)
     here = Path(__file__).resolve().parent
     crypto_swift = (here.parent / "App" / "SaveCrypto.swift").read_text(
         encoding="utf-8")
@@ -3432,9 +3432,9 @@ def crypto_tests(work_root):
             ("inventoryPreset: preset", "导入传预置参数"),
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
-    check('MARKETING_VERSION: "0.2.6"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "17"' in project_yml,
-          "静态: 版本 v0.2.6 build 17")
+    check('MARKETING_VERSION: "2.0.1"' in project_yml
+          and 'CURRENT_PROJECT_VERSION: "18"' in project_yml,
+          "静态: 版本 v2.0.1 build 18")
 
 
 # ================= 主流程 =================

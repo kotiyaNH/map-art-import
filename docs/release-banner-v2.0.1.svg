@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="600" viewBox="0 0 1800 600">
+<rect width="1800" height="600" fill="#0d1117"/><rect x="1280" y="350" width="38" height="120" rx="10" fill="#fb923c"/><rect x="1342" y="210" width="38" height="260" rx="10" fill="#fb923c"/><rect x="1404" y="290" width="38" height="180" rx="10" fill="#fb923c"/><rect x="1466" y="130" width="38" height="340" rx="10" fill="#fb923c"/><rect x="1528" y="250" width="38" height="220" rx="10" fill="#fb923c"/><rect x="1590" y="170" width="38" height="300" rx="10" fill="#fb923c"/><rect x="1652" y="320" width="38" height="150" rx="10" fill="#fb923c"/>
+<rect x="110" y="108" width="80" height="14" fill="#fb923c"/>
+<text x="110" y="185" font-family="sans-serif" font-size="34" font-weight="bold" fill="#aab4c3">KOTIYA · VERSION RELEASE</text>
+<text x="105" y="315" font-family="sans-serif" font-size="118" font-weight="bold" fill="#ffffff">地图画导入</text>
+<text x="112" y="385" font-family="sans-serif" font-size="38" font-weight="bold" fill="#fb923c">MAP ART IMPORT</text>
+<rect x="110" y="425" width="450" height="80" rx="40" fill="none" stroke="#fb923c" stroke-width="3"/>
+<text x="150" y="478" font-family="sans-serif" font-size="42" font-weight="bold" fill="#ffffff">v2.0.1 · 安卓 / iOS</text>
+</svg>
