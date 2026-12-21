@@ -556,8 +556,8 @@ final class MapArtModel: ObservableObject {
         if trimmed.unicodeScalars.count > 128 { return "模板名太长了，控制在 128 个字以内" }
         let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
         if parts.count != 2 { return "模板名要带命名空间，比如 mapart:海报1" }
-        let namespace = parts[0]
-        let name = parts[1]
+        let namespace = String(parts[0])
+        let name = String(parts[1])
         if namespace.isEmpty || name.isEmpty {
             return "冒号前后都不能为空，比如 mapart:海报1"
         }

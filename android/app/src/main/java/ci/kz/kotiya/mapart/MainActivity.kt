@@ -2001,6 +2001,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 val dispW = if (p != null) p.width / 128 else gridW
                 val dispH = if (p != null) p.height / 128 else gridH
                 // 矮画布（横屏分屏/键盘弹起）藏标尺和说明行，高度全给图
+                val canvasMaxW = maxWidth // 先捕获，Column 内用隐式接收者会 DSL_SCOPE_VIOLATION
                 val compactCanvas = maxHeight < 340.dp
                 val rulerTop = if (compactCanvas) 0.dp else 22.dp
                 val rulerLeft = if (compactCanvas) 0.dp else 30.dp
@@ -2201,7 +2202,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                 textAlign = TextAlign.Center)
                             Spacer(Modifier.height(14.dp))
                             // 极窄画布双按钮改上下排，不横向溢出
-                            if (maxWidth < 340.dp) {
+                            if (canvasMaxW < 340.dp) {
                                 Column(
                                     verticalArrangement =
                                         Arrangement.spacedBy(10.dp),
