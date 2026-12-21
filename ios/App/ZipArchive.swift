@@ -141,6 +141,40 @@ enum ZipArchive {
         try fm.moveItem(at: tmpFile, to: outFile)
     }
 
+    /// 打包预检统计：整目录条目数（文件+文件夹，与 writeZip 收集口径一致）
+    /// 与未压缩总字节。选存档时后台算一次，导入前查超限。
+    static func packStats(root: URL) -> (entries: Int, bytes: Int64) {
+        let fm = FileManager.default
+        var entries = 0
+        var bytes: Int64 = 0
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey,
+                                         .fileSizeKey],
+            options: []) else { return (0, 0) }
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(
+                forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey])
+            if values?.isDirectory == true || values?.isRegularFile == true {
+                entries += 1
+                if values?.isRegularFile == true {
+                    bytes += Int64(values?.fileSize ?? 0)
+                }
+            }
+        }
+        return (entries, bytes)
+    }
+
+    /// 打包上限预检：条目 >65535（EOCD 计数上限）或体积 ≥4GB
+    /// （32 位大小/偏移上限）提前抛错。prefix 非空时多一个顶层文件夹条目。
+    static func checkPackable(root: URL, prefix: String) throws {
+        let stats = packStats(root: root)
+        let entries = stats.entries + (prefix.isEmpty ? 0 : 1)
+        if entries > 65_535 || stats.bytes >= 4_294_967_295 {
+            throw ZipError(message: "这个存档太大了（文件数或体积超限），暂时打包不了，换个小一点的存档试试")
+        }
+    }
+
     private static func writeZip(root: URL, prefix: String, to outFile: URL,
                                  progress: ProgressHandler?,
                                  isCancelled: () -> Bool) throws {

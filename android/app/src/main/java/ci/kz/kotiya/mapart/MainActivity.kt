@@ -51,7 +51,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +79,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
@@ -152,6 +155,8 @@ private class WorkState {
     var resultGridW: Int = 0
     var resultGridH: Int = 0
     var resultBacking: MapArtEngine.Backing = MapArtEngine.Backing.SMOOTH_STONE
+    // 完成页预计增量快照：导入那一刻的估算（-1=当时没估算值，不显示）
+    var resultEstimate: Long = -1L
     // 引擎已写入副本、但打包失败时留着：再点导入只重新打包，不重复写模板
     var pendingResult: MapArtEngine.Result? = null
     var pendingKey: String? = null
@@ -177,7 +182,8 @@ private val WorkStateSaver = Saver<WorkState, ArrayList<String>>(
             w.resultArt,
             w.resultGridW.toString(),
             w.resultGridH.toString(),
-            w.resultBacking.ordinal.toString()
+            w.resultBacking.ordinal.toString(),
+            w.resultEstimate.toString()
         )
     },
     restore = { list ->
@@ -213,6 +219,8 @@ private val WorkStateSaver = Saver<WorkState, ArrayList<String>>(
         w.resultGridH = str(13).toIntOrNull() ?: 0
         w.resultBacking = MapArtEngine.Backing.values()
             .getOrElse(str(14).toIntOrNull() ?: 0) { MapArtEngine.Backing.SMOOTH_STONE }
+        // 旧版 saver 没有第 16 项，getOrElse 兜底为空 -> -1（不显示预计）
+        w.resultEstimate = str(15).toLongOrNull() ?: -1L
         w
     }
 )
@@ -236,15 +244,16 @@ private fun isCancelError(e: Throwable): Boolean = e.message == "已取消"
 private fun normalizeTemplateName(raw: String): String {
     val t = raw.trim()
     val i = t.indexOf(':')
-    return if (i >= 0) t.substring(0, i).lowercase() + t.substring(i) else t
+    return if (i >= 0) t.substring(0, i).lowercase(Locale.ROOT) + t.substring(i) else t
 }
 
 /** 模板名校验，返回中文问题说明；null 表示没问题。 */
-// 命名校验与 iOS 端同口径：128 字上限、全角冒号提示、斜杠只许中间单斜杠；
-// 名字里的 * ? " < > | 两端都放行（存 LevelDB 键、不是文件名）。
+// 命名校验统一口径：128 字上限、全角冒号提示、斜杠只许中间单斜杠；
+// * ? " < > | 一律拒绝（模板名/画名同一套，免得导出/分享时才出问题）。
 private fun templateNameError(raw: String): String? {
     val t = raw.trim()
     if (t.isEmpty()) return "模板名不能为空"
+    if (t.any { it in "*?\"<>|" }) return "模板名里不能有 * ? \" < > |"
     if (t.contains('：')) return "冒号要用英文冒号 :，如 mapart:海报1"
     if (t.length > 128) return "模板名太长了，控制在 128 个字以内"
     if (t.count { it == ':' } != 1) return "模板名要带命名空间，如 mapart:海报1"
@@ -264,6 +273,7 @@ private fun templateNameError(raw: String): String? {
 private fun artNameError(raw: String): String? {
     val t = raw.trim()
     if (t.length > 128) return "地图画名称太长了，控制在 128 个字以内"
+    if (t.any { it in "*?\"<>|" }) return "地图画名称里不能有 * ? \" < > |"
     if (t.any { it.isISOControl() }) return "地图画名称里有不能用的字符"
     return null
 }
@@ -672,10 +682,15 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     var templateName by rememberSaveable { mutableStateOf("mapart:海报1") }
     var artName by rememberSaveable { mutableStateOf("海报1") }
     var estimate by remember { mutableLongStateOf(-1L) }
+    // 估算失败态：与「计算中」分开，失败后不再假装还在算
+    var estimateFailed by remember { mutableStateOf(false) }
     var processed by remember { mutableStateOf<Bitmap?>(null) }
     var processedKey by remember { mutableStateOf<String?>(null) }
     // 显示用预览（已量化，与写入存档像素一致）；processed 保持未量化供导入
     var preview by remember { mutableStateOf<Bitmap?>(null) }
+    // 预览对应的设置 key（见 currentQuantPreviewKey）：key 对不上就是旧图，
+    // 绝不拿旧量化预览冒充当前设置（改画质/旋转/宽高后尤其明显）
+    var previewKey by remember { mutableStateOf<String?>(null) }
 
     fun beginOp(canCancel: Boolean): Int {
         activeOp++
@@ -708,6 +723,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         imageGen, gridW, gridH, adapt.ordinal, borderChoice
     ).joinToString("-")
     val previewMatches = processed != null && processedKey == currentPreviewKey
+    // 量化预览 key = 图片代次+宽高+适配+边色（currentPreviewKey 已含）
+    // + 画质 + 旋转次数；显示前必须与 previewKey 完全一致
+    val currentQuantPreviewKey = "$currentPreviewKey-$quantBits-$imageRotation"
     val normalizedTemplate = normalizeTemplateName(templateName)
     val templateError = templateNameError(templateName)
     val artError = artNameError(artName)
@@ -862,6 +880,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 work.mapCount = info.mapCount
                 work.outputFile = null
                 work.result = null
+                work.resultEstimate = -1L
                 work.pendingResult = null
                 work.pendingKey = null
                 adopted = true
@@ -908,6 +927,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     val name = file.name.ifBlank { "图片" }
                     imageName = name
                     imageLabel = "$name · ${bmp.width}×${bmp.height}"
+                    // 换了新图：旧图的实际增量/完成页结果作废，不再冒充新图的
+                    // （旧导出文件本身保留，保存/分享仍可用）
+                    work.result = null
+                    work.resultEstimate = -1L
                     // 按比例推荐宽高（总块数约 16）
                     val aspect = bmp.width.toFloat() / bmp.height
                     val hh = sqrt(16f / aspect).roundToInt().coerceIn(1, 16)
@@ -1055,16 +1078,24 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val p = processed
         if (p == null) {
             preview = null
+            previewKey = null
             return@LaunchedEffect
         }
         val q = quantBits
+        // key 按这张拼图实际对应的设置算（processedKey），不是当前设置：
+        // 拼图本身已过期时算出的预览 key 必然与当前 key 对不上，不会显示
+        val keyForThis = processedKey?.let { "$it-$q-$imageRotation" }
         try {
-            preview = withContext(Dispatchers.Default) { quantizedPreview(p, q) }
+            val bmp = withContext(Dispatchers.Default) { quantizedPreview(p, q) }
+            preview = bmp
+            previewKey = keyForThis
         } catch (e: CancellationException) {
             throw e
         } catch (e: OutOfMemoryError) {
+            previewKey = null
             error = "预览生成时内存不够，减小宽高再试"
         } catch (e: Exception) {
+            previewKey = null
             error = friendlyError(e, "预览生成失败")
         }
     }
@@ -1073,9 +1104,11 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val p = processed
         if (p == null) {
             estimate = -1L
+            estimateFailed = false
             return@LaunchedEffect
         }
         estimate = -1L
+        estimateFailed = false
         val q = if (quantBits == 8 || quantBits == 4) quantBits else 5
         val bk = backing
         val artForEstimate = effectiveArt
@@ -1100,11 +1133,16 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 })
                 if (delta < 0) -1L else (delta * 1.15).toLong()
             }
+            // 引擎返回负数（非取消：取消会在 withContext 处抛
+            // CancellationException）就是估算失败，别一直显示「计算中」
+            if (estimate < 0) estimateFailed = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: OutOfMemoryError) {
+            estimateFailed = true
             error = "估算体积时内存不够，减小宽高再试"
         } catch (e: Exception) {
+            estimateFailed = true
             error = friendlyError(e, "估算体积失败")
         }
     }
@@ -1130,6 +1168,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     imageName?.let {
                         imageLabel = "$it · ${rotated.width}×${rotated.height}"
                     }
+                    // 旋转后画面已变，旧实际增量同样作废
+                    work.result = null
+                    work.resultEstimate = -1L
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1154,6 +1195,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val bk = backing
         val tpl = normalizedTemplate; val art = effectiveArt
         val key = importKey
+        // 完成页预计增量用导入这一刻的快照，之后改设置不回改完成页数字；
+        // 当时没算出来（-1/失败）就记 -1，完成页只显示实际
+        val estimateSnapshot = if (estimate >= 0 && !estimateFailed) estimate else -1L
         val saveNameSnapshot = work.saveName
         val op = beginOp(canCancel = true)
         busy = "正在导入…"
@@ -1215,6 +1259,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 work.resultGridW = w
                 work.resultGridH = h
                 work.resultBacking = bk
+                work.resultEstimate = estimateSnapshot
                 work.pendingResult = null
                 work.pendingKey = null
                 templateNames = (templateNames + tpl).distinct()
@@ -1310,6 +1355,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     val estimating = estimate < 0 || !previewMatches
     val estimateText = when {
         image == null -> "—"
+        estimateFailed && previewMatches -> "估算失败"
         estimating -> "计算中…"
         else -> "+${fmtBytes(estimate)}"
     }
@@ -1348,6 +1394,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         if (out == null || !out.isFile) {
             error = "导出文件不在了，重新导入一次再保存"
         } else {
+            // 先关完成页再开文件对话框：完成页是 AlertDialog，
+            // 不关会把文件对话框盖住、保存点不到
+            step = 0
             openFileDialog(
                 FileDialogRequest(
                     FileDialogMode.SAVE_COPY,
@@ -1422,6 +1471,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         work.mapCount = -1
         work.outputFile = null
         work.result = null
+        work.resultEstimate = -1L
         work.pendingResult = null
         work.pendingKey = null
         saveLabel = null
@@ -1506,11 +1556,17 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val boxMaxW = maxWidth
         val wide = maxWidth >= 840.dp
         val medium = !wide && maxWidth >= 600.dp
-        // 高度分档：横屏分屏/键盘弹起时高度很矮，固定栏会把画布挤没。
-        // compactH 藏工具栏（功能菜单里都有），tinyH 再藏菜单栏，
-        // 标题栏+状态栏保留（最小化对话框恢复入口在状态栏）。
-        val compactH = maxHeight < 540.dp
-        val tinyH = maxHeight < 400.dp
+        // 高度分档：横屏分屏时高度很矮，固定栏会把画布挤没。
+        // compactH/tinyH 只藏工具栏，菜单栏永远保留（矮屏也要有入口，
+        // 菜单里功能齐全）。高度判断排除键盘（IME）：safeContent 已把
+        // 键盘高度从 maxHeight 里扣掉，加回去再判断，键盘弹起不藏栏。
+        val density = LocalDensity.current
+        val imeBottomDp = with(density) {
+            WindowInsets.ime.getBottom(density).toDp()
+        }
+        val layoutHeight = maxHeight + imeBottomDp
+        val compactH = layoutHeight < 540.dp
+        val tinyH = layoutHeight < 400.dp
         val leftPanelW = when {
             maxWidth >= 1280.dp -> 296.dp
             maxWidth >= 1100.dp -> 272.dp
@@ -1529,6 +1585,16 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         SideEffect {
             layoutWide = wide
             layoutMedium = medium
+        }
+        // 11 抽屉跨断点不复活：进 wide 两边都变内嵌栏、进 medium 右边
+        // 变内嵌栏，清掉对应抽屉标记，缩回窄屏时不会自己弹出来
+        LaunchedEffect(wide, medium) {
+            if (wide) {
+                drawerLeft = false
+                drawerRight = false
+            } else if (medium) {
+                drawerRight = false
+            }
         }
 
         // ---------- 标题栏：图标 + 文档名 + 窗口三键（真功能） ----------
@@ -1572,7 +1638,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             val canPick = busy == null && !pickerOpen
             val hasOutput = hasOutputFile && busy == null
             Row(
-                Modifier.fillMaxWidth().height(40.dp)
+                Modifier.fillMaxWidth().height(44.dp)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1766,8 +1832,6 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         enabled = image != null && busy == null && !rotating) {
                         rotateImage()
                     }
-                    ToolBtn("导入生成", pal, primary = true,
-                        enabled = importReady) { doImport() }
                     ToolBtn("保存副本", pal, primary = false,
                         enabled = hasOutputFile && busy == null &&
                             !pickerOpen) { doSave() }
@@ -1777,8 +1841,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     }
                 }
                 Spacer(Modifier.width(10.dp))
-                Text("预计增量 $estimateText", color = pal.accentText,
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                // 导入生成固定在滚动区外，窄屏不用横滚找它；
+                // 预计增量不在工具栏重复显示（右面板/状态栏已有）
+                ToolBtn("导入生成", pal, primary = true,
+                    enabled = importReady) { doImport() }
             }
         }
 
@@ -1876,21 +1942,28 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             val sel = selValid && selRow == r && selCol == c
                             Box(
                                 Modifier.weight(1f)
-                                    .height(if (gridW > 8) 30.dp else 38.dp)
+                                    .height(44.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .hoverHighlight(
                                         if (sel) pal.accent else pal.tileBg,
                                         if (sel) pal.accent else pal.selBg)
-                                    .clickable { selRow = r; selCol = c },
+                                    .semantics {
+                                        selected = sel
+                                        contentDescription =
+                                            "第${r + 1}行第${c + 1}列地图块"
+                                    }
+                                    .clickable(role = Role.Button) {
+                                        selRow = r; selCol = c
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("${r + 1}-${c + 1}",
+                                // 列数多时格子窄，只显列号防挤成一团；
+                                // 行号看所在行，完整编号在无障碍描述里
+                                Text(
+                                    if (gridW > 8) "${c + 1}"
+                                    else "${r + 1}-${c + 1}",
                                     color = if (sel) Color.White else pal.text,
-                                    fontSize = when {
-                                        gridW > 12 -> 8.sp
-                                        gridW > 8 -> 10.sp
-                                        else -> 12.sp
-                                    },
+                                    fontSize = if (gridW > 8) 11.sp else 12.sp,
                                     maxLines = 1)
                             }
                         }
@@ -1940,6 +2013,18 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 var imgW = availW
                 var imgH = availW / ratio
                 if (imgH > availH) { imgH = availH; imgW = availH * ratio }
+                // 画布尺寸/拼图比例/缩放变化时把 pan 夹回合法范围，
+                // 不然旧平移会把图推出画布、只剩空白（手势里夹的
+                // limit 只在拖动那一刻按当时尺寸算）
+                val canvasDensity = LocalDensity.current
+                LaunchedEffect(imgW, imgH, zoom, dispW, dispH) {
+                    val limitX = with(canvasDensity) { imgW.toPx() } *
+                        zoom / 2f + 80f
+                    val limitY = with(canvasDensity) { imgH.toPx() } *
+                        zoom / 2f + 80f
+                    panX = panX.coerceIn(-limitX, limitX)
+                    panY = panY.coerceIn(-limitY, limitY)
+                }
                 Column(
                     Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -1997,37 +2082,11 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                     }
                                 }
                         ) {
-                            if (p == null) {
-                                Column(
-                                    Modifier.fillMaxSize().padding(16.dp),
-                                    horizontalAlignment =
-                                        Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    if (image == null) {
-                                        Text("尚未选择图片", color = pal.text,
-                                            fontSize = 17.sp,
-                                            fontWeight = FontWeight.Bold)
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            if (work.worldDir == null)
-                                                "先打开存档，再选择图片，\n这里显示拼图预览"
-                                            else "选择图片后，这里显示拼图预览",
-                                            color = pal.muted, fontSize = 13.sp,
-                                            textAlign = TextAlign.Center)
-                                        Spacer(Modifier.height(14.dp))
-                                        ToolBtn("选择图片", pal, primary = true,
-                                            enabled = busy == null &&
-                                                !pickerOpen) { openImage() }
-                                    } else {
-                                        CircularProgressIndicator(
-                                            Modifier.size(28.dp),
-                                            color = pal.accent)
-                                        Spacer(Modifier.height(10.dp))
-                                        Text("预览生成中…", color = pal.muted,
-                                            fontSize = 13.sp)
-                                    }
-                                }
+                            if (p == null || !previewMatches) {
+                                // 空/加载/更新中状态不在图片框里画：极端比例
+                                // （如 16×1）图片框高度极小，内容会被裁掉。
+                                // 改画布级居中覆盖层，见 Column 之后的 overlay；
+                                // 拼图已过期时这里留空，不显示旧图冒充
                             } else {
                                 Box(
                                     Modifier.fillMaxSize().graphicsLayer {
@@ -2037,11 +2096,14 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                         translationY = panY
                                     }
                                 ) {
-                                    // 显示量化后的预览（与游戏内一致）；新预览
-                                    // 算好前先用拼图占位，尺寸不一致时也回退
-                                    // 拼图，防旧图拉变形
+                                    // 显示量化后的预览（与游戏内一致），但必须
+                                    // key 全对（图片代次/宽高/适配/画质/旋转）；
+                                    // key 对不上是旧量化图，绝不显示——此时拼图
+                                    // 本身是当前的（previewMatches），先用未
+                                    // 量化拼图占位并挂「更新中」角标
                                     val shown = preview?.takeIf {
-                                        it.width == p.width &&
+                                        previewKey == currentQuantPreviewKey &&
+                                            it.width == p.width &&
                                             it.height == p.height
                                     } ?: p
                                     Image(shown.asImageBitmap(),
@@ -2055,14 +2117,28 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                         val rows = p.height / 128
                                         val cw = size.width / cols
                                         val ch = size.height / rows
-                                        for (i in 1 until cols) drawLine(
-                                            Color.White.copy(alpha = 0.55f),
-                                            Offset(i * cw, 0f),
-                                            Offset(i * cw, size.height), 1.5f)
-                                        for (i in 1 until rows) drawLine(
-                                            Color.White.copy(alpha = 0.55f),
-                                            Offset(0f, i * ch),
-                                            Offset(size.width, i * ch), 1.5f)
+                                        // 网格线深浅双描边：先粗黑底、再细白芯，
+                                        // 深图浅图上都看得见分块线
+                                        for (i in 1 until cols) {
+                                            drawLine(
+                                                Color.Black.copy(alpha = 0.45f),
+                                                Offset(i * cw, 0f),
+                                                Offset(i * cw, size.height), 3f)
+                                            drawLine(
+                                                Color.White.copy(alpha = 0.65f),
+                                                Offset(i * cw, 0f),
+                                                Offset(i * cw, size.height), 1.2f)
+                                        }
+                                        for (i in 1 until rows) {
+                                            drawLine(
+                                                Color.Black.copy(alpha = 0.45f),
+                                                Offset(0f, i * ch),
+                                                Offset(size.width, i * ch), 3f)
+                                            drawLine(
+                                                Color.White.copy(alpha = 0.65f),
+                                                Offset(0f, i * ch),
+                                                Offset(size.width, i * ch), 1.2f)
+                                        }
                                         // 左面板选中的块在画布上高亮
                                         if (selValid && selRow < rows &&
                                             selCol < cols) {
@@ -2089,7 +2165,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     if (!compactCanvas) Text(
                         when {
                             image == null -> "打开存档并选择图片后开始拼图"
-                            !previewMatches ->
+                            !previewMatches ||
+                                previewKey != currentQuantPreviewKey ->
                                 "预览更新中…（目标 $gridW × $gridH 块）"
                             else -> "$gridW × $gridH 块 · 每块 128×128 · " +
                                 "预览与游戏内像素一致 · 最近邻渲染 · 双指缩放/拖动平移"
@@ -2097,6 +2174,87 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         Modifier.padding(top = 6.dp, start = rulerLeft),
                         color = pal.muted, fontSize = 12.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
+                }
+                // 画布级居中覆盖层：空状态/加载/预览更新中都画在这里，
+                // 不受拼图比例影响、不会被极端比例的图片框裁掉
+                if (p == null || !previewMatches) {
+                    Column(
+                        Modifier.align(Alignment.Center)
+                            .padding(horizontal = 16.dp)
+                            .widthIn(max = 440.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(pal.panelBg.copy(alpha = 0.96f))
+                            .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        if (p == null && image == null) {
+                            Text("尚未选择图片", color = pal.text,
+                                fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                if (work.worldDir == null)
+                                    "先打开存档，再选择图片，这里显示拼图预览"
+                                else "选择图片后，这里显示拼图预览",
+                                color = pal.muted, fontSize = 13.sp,
+                                textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(14.dp))
+                            // 极窄画布双按钮改上下排，不横向溢出
+                            if (maxWidth < 340.dp) {
+                                Column(
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                    horizontalAlignment =
+                                        Alignment.CenterHorizontally
+                                ) {
+                                    ToolBtn("打开存档", pal,
+                                        primary = work.worldDir == null,
+                                        enabled = busy == null &&
+                                            !pickerOpen) { openSave() }
+                                    ToolBtn("选择图片", pal,
+                                        primary = work.worldDir != null,
+                                        enabled = busy == null &&
+                                            !pickerOpen) { openImage() }
+                                }
+                            } else {
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ToolBtn("打开存档", pal,
+                                        primary = work.worldDir == null,
+                                        enabled = busy == null &&
+                                            !pickerOpen) { openSave() }
+                                    ToolBtn("选择图片", pal,
+                                        primary = work.worldDir != null,
+                                        enabled = busy == null &&
+                                            !pickerOpen) { openImage() }
+                                }
+                            }
+                        } else {
+                            CircularProgressIndicator(
+                                Modifier.size(28.dp), color = pal.accent)
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                if (p == null) "预览生成中…"
+                                else "预览更新中…（目标 $gridW × $gridH 块）",
+                                color = pal.muted, fontSize = 13.sp,
+                                textAlign = TextAlign.Center)
+                        }
+                    }
+                } else if (previewKey != currentQuantPreviewKey) {
+                    // 拼图是当前的、量化预览还没算好：图上先看拼图，
+                    // 角标明说更新中，不拿旧量化图冒充
+                    Text(
+                        "预览更新中…",
+                        Modifier.align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(pal.panelBg.copy(alpha = 0.92f))
+                            .border(1.dp, pal.border, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        color = pal.muted, fontSize = 13.sp, maxLines = 1)
                 }
             }
         }
@@ -2145,7 +2303,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         borderChoice = it
                     }
                 }
-                SegmentedRowPro(pal, "背板", listOf("平滑石头", "石英块", "无"),
+                SegmentedRowPro(pal, "背板", listOf("平滑石", "石英", "无"),
                     listOf(MapArtEngine.Backing.SMOOTH_STONE,
                         MapArtEngine.Backing.QUARTZ,
                         MapArtEngine.Backing.NONE).indexOf(backing)
@@ -2154,7 +2312,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         MapArtEngine.Backing.QUARTZ,
                         MapArtEngine.Backing.NONE)[it]
                 }
-                OutlinedTextField(templateName, { templateName = it },
+                OutlinedTextField(templateName, { templateName = it.take(256) },
                     label = { Text("结构模板名（可中文）") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
@@ -2180,7 +2338,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         color = MaterialTheme.colorScheme.error,
                         fontSize = 13.sp)
                 }
-                OutlinedTextField(artName, { artName = it },
+                OutlinedTextField(artName, { artName = it.take(256) },
                     label = { Text("地图画名称（可中文）") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
@@ -2323,18 +2481,18 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             listOf(pal.titleGradStart, pal.titleGradEnd)))
                     .border(1.dp, pal.border, cardShape)
             ) { titleBar() }
-            if (!tinyH) {
-                Column(
-                    Modifier.fillMaxWidth().shadow(2.dp, cardShape)
-                        .clip(cardShape)
-                        .background(pal.menuBg)
-                        .border(1.dp, pal.border, cardShape)
-                ) {
-                    menuBar()
-                    if (!compactH) {
-                        HLine(pal)
-                        toolBar()
-                    }
+            // 菜单栏永不藏：tinyH（矮屏）也保留，只藏工具栏，
+            // 否则打开存档/导入等功能在矮屏上没有任何入口
+            Column(
+                Modifier.fillMaxWidth().shadow(2.dp, cardShape)
+                    .clip(cardShape)
+                    .background(pal.menuBg)
+                    .border(1.dp, pal.border, cardShape)
+            ) {
+                menuBar()
+                if (!compactH && !tinyH) {
+                    HLine(pal)
+                    toolBar()
                 }
             }
             Row(
@@ -2473,12 +2631,14 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             "（1-1…${work.resultGridH}-${work.resultGridW}）"
                         else "")
                     InfoRow("背板", backingLabel(work.resultBacking))
-                    // 预计 vs 实际：estimate 是导入前最后一次估算；
-                    // 进程恢复后没估算值（-1）就只显示实际，不编数
+                    // 预计 vs 实际：预计用导入那一刻的快照
+                    // （resultEstimate），之后改设置不回改；
+                    // 快照为 -1（当时没算出来/旧版恢复）就只显示实际
                     InfoRow("体积增量", r?.let {
                         "+${fmtBytes(it.dbDeltaBytes)}" +
-                            if (estimate >= 0)
-                                "（预计 +${fmtBytes(estimate)}）" else ""
+                            if (work.resultEstimate >= 0)
+                                "（预计 +${fmtBytes(work.resultEstimate)}）"
+                            else ""
                     } ?: "—")
                     if (r != null) {
                         InfoRow("地图记录",
@@ -2542,7 +2702,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             else -> "清空已选？"
         }
         val body = when (kind) {
-            "exit" -> "当前选择和设置会保留，下次打开还在。"
+            "exit" -> "退出后已选的存档、图片和拼图设置（宽高/画质/适配/" +
+                "背板/命名）不会保留，下次打开要重新选；" +
+                "主题和上次打开的文件夹位置会保留。"
             "reset" -> "宽高、画质、适配、背板和命名恢复默认，" +
                 "已选的存档和图片不动。"
             else -> "已选的存档副本和图片都会清掉（原存档不动），" +
@@ -2692,7 +2854,7 @@ private fun ProMenu(label: String, pal: ProPalette, items: List<MenuEntry>) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         Box(
-            Modifier.height(40.dp).clip(RoundedCornerShape(6.dp))
+            Modifier.height(44.dp).clip(RoundedCornerShape(6.dp))
                 .hoverHighlight(Color.Transparent, pal.selBg)
                 .clickable { expanded = true }
                 .padding(horizontal = 14.dp),
@@ -2806,7 +2968,7 @@ private fun TreeRow(
     muted: Boolean, onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp)
+        Modifier.fillMaxWidth().heightIn(min = 44.dp)
             .clip(RoundedCornerShape(6.dp))
             .hoverHighlight(
                 if (selected) pal.selBg else Color.Transparent, pal.selBg)
@@ -2908,7 +3070,7 @@ private fun SegmentedRowPro(
             options.forEachIndexed { i, text ->
                 val sel = i == selected
                 Box(
-                    Modifier.weight(1f).height(42.dp)
+                    Modifier.weight(1f).height(44.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .hoverHighlight(
                             if (sel) pal.accent else Color.Transparent,
@@ -2947,8 +3109,16 @@ private fun RulerH(pal: ProPalette, blocks: Int, width: androidx.compose.ui.unit
             drawLine(pal.muted.copy(alpha = 0.6f),
                 Offset(x, size.height - tickH), Offset(x, size.height), 1f)
             if (major) {
+                // 标签夹取：首尾标签居中画会裁掉半个字，按实测字宽夹回
+                val label = i.toString()
+                val half = paint.measureText(label) / 2f
+                val labelX = if (size.width > half * 2) {
+                    x.coerceIn(half, size.width - half)
+                } else {
+                    size.width / 2f
+                }
                 drawContext.canvas.nativeCanvas.drawText(
-                    i.toString(), x, size.height - 11.dp.toPx(), paint)
+                    label, labelX, size.height - 11.dp.toPx(), paint)
             }
         }
     }
@@ -2971,9 +3141,14 @@ private fun RulerV(pal: ProPalette, blocks: Int, height: androidx.compose.ui.uni
             drawLine(pal.muted.copy(alpha = 0.6f),
                 Offset(size.width - tickW, y), Offset(size.width, y), 1f)
             if (major) {
+                // 基线夹取：首行标签顶部、末行标签底部都不裁半字
+                val fm = paint.fontMetrics
+                val baseline = (y + 4.dp.toPx()).coerceIn(
+                    -fm.ascent,
+                    maxOf(-fm.ascent, size.height - fm.descent))
                 drawContext.canvas.nativeCanvas.drawText(
                     i.toString(), size.width - 12.dp.toPx(),
-                    y + 4.dp.toPx(), paint)
+                    baseline, paint)
             }
         }
     }

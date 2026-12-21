@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 import UIKit
+import CryptoKit
 
 // MARK: - 工具
 
@@ -63,18 +64,34 @@ enum AppFiles {
         }
     }
 
-    /// 把外部导入的副本存进应用文件区：同名同大小视为同一文件不重复存，
-    /// 同名不同大小加「 (2)」后缀，绝不覆盖已有文件。失败不阻断导入本身。
+    /// 文件内容哈希（流式 SHA-256，不整文件进内存）；读不出返回 nil。
+    private static func fileHash(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 把外部导入的副本存进应用文件区：同名同大小且内容哈希相同才视为
+    /// 同一文件不重复存（只比大小会把同名同大小的不同存档误判成已存）；
+    /// 不同内容加「 (2)」后缀，绝不覆盖已有文件。失败不阻断导入本身。
     static func archiveCopy(of source: URL, into directory: URL) {
         ensureDirectories()
         let fm = FileManager.default
         let name = source.lastPathComponent
         let sourceSize = (try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        var sourceHash: String?
         var dest = directory.appendingPathComponent(name)
         var suffix = 2
         while fm.fileExists(atPath: dest.path) {
             let existingSize = (try? dest.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
-            if let sourceSize, sourceSize == existingSize { return }
+            if let sourceSize, sourceSize == existingSize {
+                if sourceHash == nil { sourceHash = fileHash(source) }
+                if let sourceHash, sourceHash == fileHash(dest) { return }
+            }
             let base = (name as NSString).deletingPathExtension
             let ext = (name as NSString).pathExtension
             dest = directory.appendingPathComponent(
@@ -96,7 +113,8 @@ enum AppFiles {
         else { ext = "img" }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "相册图片-\(formatter.string(from: Date())).\(ext)"
+        let unique = String(UUID().uuidString.prefix(8))
+        let name = "相册图片-\(formatter.string(from: Date()))-\(unique).\(ext)"
         let dest = importedImages.appendingPathComponent(name)
         if !FileManager.default.fileExists(atPath: dest.path) {
             try? data.write(to: dest)
@@ -494,10 +512,22 @@ final class MapArtModel: ObservableObject {
     /// 版本号读 Bundle（project.yml MARKETING_VERSION），界面不写死。
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-            as? String ?? "0.1.9"
+            as? String ?? "0.2.2"
     }
 
     var canProceed: Bool { worldRoot != nil && sourceImage != nil && busyMessage == nil }
+
+    /// 导出文件还在不在：保存/分享按钮据此置灰（文件可能被用户在
+    /// 文件 App / 浏览器里删掉，outputURL 非空不等于文件还在）。
+    var outputFileExists: Bool {
+        guard let outputURL else { return false }
+        return FileManager.default.fileExists(atPath: outputURL.path)
+    }
+
+    /// 选存档时算好的打包预检数据（条目数含文件夹 / 未压缩总字节）：
+    /// 导入前先查，超限直接报错，不写引擎、不进 pending 死循环。
+    private var packEntryCount = 0
+    private var packTotalBytes: Int64 = 0
 
     // MARK: 双命名校验与规范化
 
@@ -510,12 +540,20 @@ final class MapArtModel: ObservableObject {
             + String(trimmed[trimmed.index(after: colon)...])
     }
 
-    // 命名校验与安卓版对齐：模板名 ≤80、地图画名 ≤64、禁用符号一致。
+    // 命名校验：模板名/地图画名均 ≤128（按 Unicode 码点计，与安卓口径一致；
+    // Swift .count 按字素簇计，组合字符会少算），统一拒绝 * ? " < > | 与
+    // 控制符（C0 0x00-0x1F、DEL 0x7F、C1 0x80-0x9F）。
+    private static func hasControlScalar(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            $0.value < 0x20 || $0.value == 0x7F || (0x80...0x9F).contains($0.value)
+        }
+    }
+
     var templateNameError: String? {
         let trimmed = templateName.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "模板名不能为空" }
         if trimmed.contains("：") { return "冒号要用英文冒号 :，比如 mapart:海报1" }
-        if trimmed.count > 128 { return "模板名太长了，控制在 128 个字以内" }
+        if trimmed.unicodeScalars.count > 128 { return "模板名太长了，控制在 128 个字以内" }
         let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
         if parts.count != 2 { return "模板名要带命名空间，比如 mapart:海报1" }
         let namespace = parts[0]
@@ -528,7 +566,7 @@ final class MapArtModel: ObservableObject {
             return "冒号前只能用英文字母、数字和 _ . -，比如 mapart:海报1"
         }
         if name.contains(where: { $0.isWhitespace || "\\:*?\"<>|".contains($0) })
-            || name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            || Self.hasControlScalar(name) {
             return "模板名不能有空格和 \\ : * ? \" < > | 这些符号"
         }
         if name.hasPrefix("/") || name.hasSuffix("/") || name.contains("//") {
@@ -539,9 +577,10 @@ final class MapArtModel: ObservableObject {
 
     var artNameError: String? {
         let trimmed = artName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count > 128 { return "地图画名称太长了，控制在 128 个字以内" }
-        if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
-            return "地图画名称里有不能用的字符"
+        if trimmed.unicodeScalars.count > 128 { return "地图画名称太长了，控制在 128 个字以内" }
+        if trimmed.contains(where: { "*?\"<>|".contains($0) })
+            || Self.hasControlScalar(trimmed) {
+            return "地图画名称里不能有 * ? \" < > | 和控制字符"
         }
         return nil // 空名允许，引擎会用模板名冒号后的部分
     }
@@ -680,7 +719,7 @@ final class MapArtModel: ObservableObject {
         let adapter = makeProgress()
         Task {
             do {
-                let (root, prefix, name, size, info, dest) = try await Task.detached(priority: .userInitiated) {
+                let (root, prefix, name, size, info, dest, packStats) = try await Task.detached(priority: .userInitiated) {
                     // UIDocumentPicker asCopy 给的是 App 容器内的副本，
                     // 无需 security scope，原存档也不会被修改。
                     // 副本用完就删，别在容器里越积越多；外部打开时自建的
@@ -711,7 +750,10 @@ final class MapArtModel: ObservableObject {
                         await MainActor.run { self.busyMessage = "正在扫描存档…" }
                         let info = try MapArtEngine.scanDb(
                             dbDir: root.appendingPathComponent("db"), progress: adapter)
-                        return (root, prefix, name, Int64(size), info, dest)
+                        // 打包预检数据先算好（整目录条目数/总字节，含存档根外
+                        // 兄弟文件，与打包范围一致）：导入前查超限直接报错。
+                        let packStats = ZipArchive.packStats(root: dest)
+                        return (root, prefix, name, Int64(size), info, dest, packStats)
                     } catch {
                         try? FileManager.default.removeItem(at: dest)
                         throw error
@@ -722,6 +764,8 @@ final class MapArtModel: ObservableObject {
                 workDir = dest
                 zipPrefix = prefix
                 saveName = name
+                packEntryCount = packStats.entries
+                packTotalBytes = packStats.bytes
                 templateNames = info.templateNames
                 // 换了存档：旧完成页/导出/pending 都作废，不能再拿旧导出保存。
                 result = nil
@@ -1036,8 +1080,10 @@ final class MapArtModel: ObservableObject {
         let raw = (name as NSString).deletingPathExtension
         var cleaned = ""
         for c in raw {
-            if c.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
-                || "/\\:*?\"<>|".contains(c) {
+            if c.unicodeScalars.contains(where: {
+                    $0.value < 0x20 || $0.value == 0x7F
+                        || (0x80...0x9F).contains($0.value)
+                }) || "/\\:*?\"<>|".contains(c) {
                 cleaned.append("_")
             } else {
                 cleaned.append(c)
@@ -1063,6 +1109,12 @@ final class MapArtModel: ObservableObject {
         }
         if let nameError = templateNameError ?? artNameError {
             errorMessage = nameError
+            return
+        }
+        // 大存档打包上限预检（选存档时算好的数据）：条目 >65535 或体积
+        // ≥4GB 时 zip 写不下，导入前就报错，不写引擎、不进 pending 死循环。
+        if packEntryCount > 65_535 || packTotalBytes >= 4_294_967_295 {
+            errorMessage = "这个存档太大了（文件数或体积超限），暂时打包不了，换个小一点的存档试试"
             return
         }
         let normalizedTemplate = normalizedTemplateName
@@ -1094,6 +1146,10 @@ final class MapArtModel: ObservableObject {
         Task {
             do {
                 let (result, outURL) = try await Task.detached(priority: .userInitiated) {
+                    // 打包前再核一遍实际目录（引擎写入前）：超限抛普通错误，
+                    // 不产生 pending，用户换存档即可，不会反复重试同一死路。
+                    try ZipArchive.checkPackable(root: zipRoot,
+                                                 prefix: prefix)
                     let result: MapArtEngine.Result
                     if let pending {
                         result = pending
@@ -1162,6 +1218,13 @@ final class MapArtModel: ObservableObject {
                     + "改了设置或换了图，就换个模板名再导入（这次的也会一起带上），"
                     + "或重新选择原存档再来。"
             } catch {
+                // 打包上限预检失败是确定性死路：清掉 pending，
+                // 不让用户反复点导入重试同一失败。
+                if let zipError = error as? ZipArchive.ZipError,
+                   zipError.message.contains("太大了") {
+                    pendingResult = nil
+                    pendingKey = nil
+                }
                 reportError(error, fallback: "导入失败，原存档没有被修改")
             }
             endBusy(owner)
@@ -1205,6 +1268,8 @@ final class MapArtModel: ObservableObject {
         workDir = nil
         zipPrefix = ""
         saveName = ""
+        packEntryCount = 0
+        packTotalBytes = 0
         templateNames = []
         saveLabel = nil
         sourceImage = nil
@@ -1253,20 +1318,25 @@ final class MapArtModel: ObservableObject {
     }
 
     func copyTemplateName() {
-        // 复制真正写入的模板名，不是输入框里可能改过的原文。
-        UIPasteboard.general.string = result?.templateName ?? normalizedTemplateName
+        // 还没导入出结果时不复制、更不冒充「已复制」；复制真正写入的
+        // 模板名，不是输入框里可能改过的原文。
+        guard let result else {
+            copied = false
+            return
+        }
+        UIPasteboard.general.string = result.templateName
         copied = true
         Haptics.success()
     }
 }
 
-// MARK: - iOS 26 原生风界面（液态玻璃质感层 + iPad 自适应三栏，逻辑不动）
+// MARK: - iOS 26 原生风界面（实色分层 + iPad 自适应三栏，逻辑不动）
 //
-// 质感：标题栏/菜单栏/工具栏/状态栏用 .ultraThinMaterial 玻璃材质 +
-// 高光描边 + 柔和阴影模拟液态玻璃（本机无 Swift 工具链核对不了
-// .glassEffect 的确切签名，按约定不用不确定的 API，材质模拟风险低）；
-// 按钮胶囊形、SF Symbols 图标、系统分段控件/Menu、触感反馈、
-// 指针 hover 高亮、硬件键盘快捷键（⌘O/⌘S/⌘↩/⌘R 等）。
+// 质感（v0.2.1 闪退修复后降级现状，勿恢复材质玻璃/hover/数字动画）：
+// 标题栏/菜单栏/工具栏/状态栏用 systemBackground 纯实色 + 发丝描边，
+// 按钮保留 secondarySystemBackground 实色胶囊，两层靠色差分开不融合；
+// SF Symbols 图标、系统分段控件/Menu、触感反馈、
+// 硬件键盘快捷键（⌘O/⌘S/⌘↩/⌘R 等）。
 // 布局按宽度三档：≥1024pt 双面板内嵌三栏；700–1023pt 右面板内嵌、
 // 左面板抽屉；iPhone / Split View 窄宽双抽屉，画布永远优先不被挤没。
 // 标题栏三键是真功能（iOS 不能真最小化/退出，不假装）：
@@ -1283,8 +1353,8 @@ private extension Color {
     }
 }
 
-/// iOS 26 胶囊玻璃按钮：高度 ≥44pt 保证手指能点，按下微缩 + 变淡，
-/// iPad 指针悬停高亮。名字保留 ProButtonStyle 免得动全部调用点。
+/// iOS 26 胶囊实色按钮：高度 ≥44pt 保证手指能点，按下微缩 + 变淡。
+/// 名字保留 ProButtonStyle 免得动全部调用点。
 private struct ProButtonStyle: ButtonStyle {
     let background: Color
     let foreground: Color
@@ -1305,7 +1375,7 @@ private struct ProButtonStyle: ButtonStyle {
                         in: Capsule())
             .overlay(Capsule().stroke(border, lineWidth: 1))
             .overlay(alignment: .top) {
-                // 玻璃高光：顶部一条细亮边，深浅色都成立
+                // 顶部一条细亮边，深浅色都成立
                 Capsule()
                     .stroke(Color.white.opacity(0.18), lineWidth: 1)
                     .mask(LinearGradient(colors: [.white, .clear],
@@ -1331,10 +1401,11 @@ private extension View {
                 .stroke(border, lineWidth: 1))
     }
 
-    /// 液态玻璃栏（材质模拟）：超薄材质 + 指定边的发丝描边。edge 用 .bottom（顶栏）或 .top（状态栏）。
-    func glassBar(border: Color, edge: Alignment) -> some View {
-        // v0.2.1 闪退修复：材质玻璃降级实色，启动层级不叠 blur
-        self.background(Color(.secondarySystemBackground))
+    /// 实色栏：systemBackground 纯实色 + 指定边的发丝描边（不用材质，
+    /// v0.2.1 闪退修复降级）。按钮是 secondarySystemBackground，
+    /// 栏与按钮靠色差分层、不融合。edge 用 .bottom（顶栏）或 .top（状态栏）。
+    func solidBar(border: Color, edge: Alignment) -> some View {
+        self.background(Color(.systemBackground))
             .overlay(alignment: edge) {
                 Rectangle().fill(border).frame(height: 1)
             }
@@ -1432,11 +1503,13 @@ struct ContentView: View {
                     toolBar(layout: layout)
                 }
                 mainArea(layout: layout, size: geo.size)
+                    .background(windowBg)
                 if !compactHeight {
-                    statusBar
+                    statusBar(layout: layout)
                 }
             }
-            .background(windowBg.ignoresSafeArea())
+            // 安全区条带与栏同色（systemBackground 实色），不露异色边
+            .background(Color(.systemBackground).ignoresSafeArea())
             .animation(.spring(response: 0.38, dampingFraction: 0.86),
                        value: showLeft)
             .animation(.spring(response: 0.38, dampingFraction: 0.86),
@@ -1515,7 +1588,9 @@ struct ContentView: View {
     /// 硬件键盘快捷键（iPad 外接键盘）：不可见按钮承载，
     /// sheet/alert 在场时不触发，免得在弹窗底下偷偷动作。
     private var canUseShortcut: Bool {
+        // 忙碌时快捷键全部禁用，免得处理中途触发打开/导入/复制
         sheet == nil && !confirmingClear && model.errorMessage == nil
+            && model.busyMessage == nil
     }
 
     private var keyboardShortcuts: some View {
@@ -1560,32 +1635,40 @@ struct ContentView: View {
         if let message = model.busyMessage {
             ZStack {
                 Color.black.opacity(0.35).ignoresSafeArea()
-                VStack(spacing: 16) {
-                    Text("处理中").font(.headline)
-                    HStack(spacing: 14) {
-                        ProgressView()
-                        Text(message)
-                            .font(.subheadline)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                    if model.busyCancellable {
-                        Button("取消", role: .cancel) { model.cancelBusy() }
-                            .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
-                                                        foreground: .primary,
-                                                        border: borderColor))
-                    }
+                // 大字号/矮窗口时卡片可滚动，不溢出屏幕
+                ViewThatFits(in: .vertical) {
+                    busyCard(message: message)
+                    ScrollView { busyCard(message: message) }
                 }
-                .padding(24)
-                .frame(maxWidth: 420)
-                .background(Color(.secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1))
-                .shadow(color: .black.opacity(0.22), radius: 24, y: 8)
                 .padding(32)
             }
         }
+    }
+
+    private func busyCard(message: String) -> some View {
+        VStack(spacing: 16) {
+            Text("处理中").font(.headline)
+            HStack(spacing: 14) {
+                ProgressView()
+                Text(message)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            if model.busyCancellable {
+                Button("取消", role: .cancel) { model.cancelBusy() }
+                    .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
+                                                foreground: .primary,
+                                                border: borderColor))
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 420)
+        .background(Color(.secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .stroke(borderColor, lineWidth: 1))
+        .shadow(color: .black.opacity(0.22), radius: 24, y: 8)
     }
 
     // MARK: 标题栏
@@ -1602,7 +1685,7 @@ struct ContentView: View {
                     .foregroundStyle(.white))
                 .shadow(color: accent.opacity(0.35), radius: 5, y: 2)
                 .accessibilityHidden(true)
-            Text("地图画导入 — \(model.effectiveArtName).mapart")
+            Text(model.effectiveArtName)
                 .font(.headline)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -1637,10 +1720,10 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(minHeight: 50)
-        .glassBar(border: borderColor, edge: .bottom)
+        .solidBar(border: borderColor, edge: .bottom)
     }
 
-    /// 圆形玻璃小按钮（视觉 36pt、命中 44pt），指针 hover 高亮。
+    /// 圆形实色小按钮（视觉 36pt、命中 44pt）。
     private func windowButton(symbol: String, label: String,
                               danger: Bool = false,
                               action: @escaping () -> Void) -> some View {
@@ -1678,7 +1761,7 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
         }
-        .glassBar(border: borderColor, edge: .bottom)
+        .solidBar(border: borderColor, edge: .bottom)
     }
 
     private func menuLabel(_ title: String) -> some View {
@@ -1687,7 +1770,7 @@ struct ContentView: View {
             .foregroundStyle(Color.primary)
             .lineLimit(1)
             .padding(.horizontal, 14)
-            .frame(minHeight: 36)
+            .frame(minHeight: 44)
             .background(fieldBg, in: Capsule())
             .overlay(Capsule().stroke(borderColor, lineWidth: 1))
             .contentShape(Capsule())
@@ -1723,19 +1806,20 @@ struct ContentView: View {
             Button { saveCopy() } label: {
                 Label("保存副本到应用文件区…", systemImage: "square.and.arrow.down")
             }
-                .disabled(model.outputURL == nil)
+                .disabled(!model.outputFileExists)
             Button { saveCopyToFilesApp() } label: {
                 Label("保存到文件 App…", systemImage: "folder")
             }
-                .disabled(model.outputURL == nil)
+                .disabled(!model.outputFileExists)
             Button { shareOutput() } label: {
                 Label("分享新存档", systemImage: "square.and.arrow.up")
             }
-                .disabled(model.outputURL == nil)
+                .disabled(!model.outputFileExists)
             Divider()
             Button { model.copyTemplateName() } label: {
                 Label("复制模板名", systemImage: "doc.on.doc")
             }
+            .disabled(model.result == nil)
         } label: { menuLabel("导出") }
     }
 
@@ -1749,6 +1833,7 @@ struct ContentView: View {
             Button { model.copyTemplateName() } label: {
                 Label("复制模板名", systemImage: "doc.on.doc")
             }
+            .disabled(model.result == nil)
             Divider()
             Button { model.resetSettings() } label: {
                 Label("重置拼图设置", systemImage: "arrow.counterclockwise")
@@ -1868,7 +1953,7 @@ struct ContentView: View {
         } label: { menuLabel("帮助") }
     }
 
-    // MARK: 工具栏（玻璃栏 + 胶囊按钮，窄屏横向滚动）
+    // MARK: 工具栏（实色栏 + 胶囊按钮；导入生成/右面板钮固定在滚动区外）
 
     private func toolBar(layout: PanelLayout) -> some View {
         HStack(spacing: 10) {
@@ -1919,40 +2004,42 @@ struct ContentView: View {
                                                 border: borderColor))
                     .disabled(model.sourceImage == nil || model.rotating
                               || model.busyMessage != nil)
-                    Button { model.doImport() } label: {
-                        Label("导入生成", systemImage: "square.grid.3x3.fill")
-                    }
-                    .buttonStyle(ProButtonStyle(background: primaryBg,
-                                                foreground: .white,
-                                                border: .clear))
-                    .disabled(!model.canImport)
                     Button { saveCopy() } label: {
                         Label("保存副本", systemImage: "square.and.arrow.down")
                     }
                     .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                                 foreground: .primary,
                                                 border: borderColor))
-                    .disabled(model.outputURL == nil)
+                    .disabled(!model.outputFileExists)
                     Button { shareOutput() } label: {
                         Label("分享", systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                                 foreground: .primary,
                                                 border: borderColor))
-                    .disabled(model.outputURL == nil)
-                    Button {
-                        toggleRightPanel(layout: layout)
-                    } label: {
-                        Image(systemName: "sidebar.right")
-                    }
-                    .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
-                                                foreground: .primary,
-                                                border: borderColor))
-                    .accessibilityLabel("右面板（属性）")
+                    .disabled(!model.outputFileExists)
                 }
                 .padding(.vertical, 2)
                 .padding(.horizontal, 2)
             }
+            // 导入生成 + 右面板钮固定在滚动区外：iPhone 窄屏不用横滑找
+            Button { model.doImport() } label: {
+                Label("导入生成", systemImage: "square.grid.3x3.fill")
+            }
+            .buttonStyle(ProButtonStyle(background: primaryBg,
+                                        foreground: .white,
+                                        border: .clear))
+            .disabled(!model.canImport)
+            Button {
+                toggleRightPanel(layout: layout)
+            } label: {
+                Image(systemName: "sidebar.right")
+            }
+            .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
+                                        foreground: .primary,
+                                        border: borderColor))
+            .accessibilityLabel("右面板（属性）")
+            if layout != .compact {
             VStack(alignment: .trailing, spacing: 0) {
                 Text("预计增量")
                     .font(.caption2)
@@ -1967,10 +2054,11 @@ struct ContentView: View {
             .accessibilityLabel(model.estimate < 0
                                 ? "预计增量未计算"
                                 : "预计增量加 \(fmtBytes(model.estimate))")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .glassBar(border: borderColor, edge: .bottom)
+        .solidBar(border: borderColor, edge: .bottom)
     }
 
     // MARK: 主区域：三档布局（内嵌面板 / 抽屉），画布优先
@@ -2033,8 +2121,8 @@ struct ContentView: View {
             }
             .padding(10)
             if showOverlayLeft || showOverlayRight {
+                // 遮罩只盖主区域，不蔓延到标题/工具/状态栏
                 Color.black.opacity(0.28)
-                    .ignoresSafeArea()
                     .onTapGesture {
                         overlayLeft = false
                         overlayRight = false
@@ -2050,6 +2138,7 @@ struct ContentView: View {
                             .padding(8)
                         Spacer(minLength: 0)
                     }
+                    .accessibilityAddTraits(.isModal)
                     .transition(.move(edge: .leading).combined(with: .opacity))
                 }
                 if showOverlayRight {
@@ -2062,6 +2151,7 @@ struct ContentView: View {
                             .shadow(color: .black.opacity(0.30), radius: 22, x: -8)
                             .padding(8)
                     }
+                    .accessibilityAddTraits(.isModal)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
@@ -2201,8 +2291,8 @@ struct ContentView: View {
                 } label: {
                     Text(model.gridW <= 8 ? "\(row)-\(col)" : "")
                         .font(.system(size: 10, weight: selected ? .bold : .regular))
-                        .foregroundStyle(selected ? Color.white : secondaryText)
-                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(selected ? primaryBg
                                     : accent.opacity(0.16 + 0.07 * Double((col + row) % 3)),
                                     in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -2231,7 +2321,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
-                    .glassBar(border: borderColor, edge: .top)
+                    .solidBar(border: borderColor, edge: .top)
             }
             .background(canvasBg)
         }
@@ -2276,6 +2366,7 @@ struct ContentView: View {
             .scrollDisabled(zoom <= 1.01)
             .simultaneousGesture(magnifyGesture)
         } else if model.sourceImage != nil {
+            ScrollView {
             VStack(spacing: 12) {
                 if model.busyMessage == nil && !model.rotating {
                     Image(systemName: "exclamationmark.triangle")
@@ -2293,8 +2384,9 @@ struct ContentView: View {
                         .foregroundStyle(secondaryText)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
             .padding(24)
+            }
         } else {
             emptyCanvas
         }
@@ -2360,7 +2452,9 @@ struct ContentView: View {
                         path.addLine(to: CGPoint(x: canvasSize.width, y: CGFloat(i) * ch))
                     }
                 }
-                context.stroke(path, with: .color(.white.opacity(0.7)), lineWidth: 1.5)
+                // 白+黑双描边：亮图暗图上网格都看得见
+                context.stroke(path, with: .color(.black.opacity(0.55)), lineWidth: 3)
+                context.stroke(path, with: .color(.white.opacity(0.85)), lineWidth: 1.5)
             }
             .frame(width: width, height: height)
             if selectedCol <= blocksW && selectedRow <= blocksH {
@@ -2396,13 +2490,13 @@ struct ContentView: View {
             ForEach(0...blocks, id: \.self) { i in
                 let x = width * CGFloat(i) / CGFloat(blocks)
                 Rectangle()
-                    .fill(secondaryText.opacity(0.7))
+                    .fill(Color.primary.opacity(0.6))
                     .frame(width: 1, height: i % labelStep == 0 ? 9 : 5)
                     .offset(x: x - 0.5, y: 13)
                 if i % labelStep == 0 || i == blocks {
                     Text("\(i)")
-                        .font(.system(size: 9))
-                        .foregroundStyle(secondaryText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color.primary.opacity(0.6))
                         .frame(width: 24, alignment: .center)
                         .offset(x: x - 12, y: 0)
                 }
@@ -2420,13 +2514,13 @@ struct ContentView: View {
             ForEach(0...blocks, id: \.self) { i in
                 let y = height * CGFloat(i) / CGFloat(blocks)
                 Rectangle()
-                    .fill(secondaryText.opacity(0.7))
+                    .fill(Color.primary.opacity(0.6))
                     .frame(width: i % labelStep == 0 ? 9 : 5, height: 1)
                     .offset(x: 15, y: y - 0.5)
                 if i % labelStep == 0 || i == blocks {
                     Text("\(i)")
-                        .font(.system(size: 9))
-                        .foregroundStyle(secondaryText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color.primary.opacity(0.6))
                         .frame(width: 14, alignment: .trailing)
                         .offset(x: 0, y: y - 6)
                 }
@@ -2437,6 +2531,15 @@ struct ContentView: View {
     }
 
     private var emptyCanvas: some View {
+        // 大字号/矮窗口时整卡可滚动，不溢出画布
+        ViewThatFits(in: .vertical) {
+            emptyCanvasCard
+            ScrollView { emptyCanvasCard }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var emptyCanvasCard: some View {
         VStack(spacing: 14) {
             Image(systemName: "map")
                 .font(.system(size: 44))
@@ -2468,7 +2571,6 @@ struct ContentView: View {
                           style: StrokeStyle(lineWidth: 1.5, dash: [7, 6])))
         .shadow(color: .black.opacity(0.10), radius: 14, y: 5)
         .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
@@ -2537,6 +2639,11 @@ struct ContentView: View {
                         .textInputAutocapitalization(.never)
                         .submitLabel(.done)
                         .focused($focusedNameField, equals: .template)
+                        .onChange(of: model.templateName) { _, value in
+                            if value.count > 256 {
+                                model.templateName = String(value.prefix(256))
+                            }
+                        }
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
                         .background(fieldBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -2558,6 +2665,11 @@ struct ContentView: View {
                         .autocorrectionDisabled()
                         .submitLabel(.done)
                         .focused($focusedNameField, equals: .art)
+                        .onChange(of: model.artName) { _, value in
+                            if value.count > 256 {
+                                model.artName = String(value.prefix(256))
+                            }
+                        }
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
                         .background(fieldBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -2607,7 +2719,7 @@ struct ContentView: View {
                                             foreground: .primary,
                                             border: borderColor,
                                             fillWidth: true))
-                .disabled(model.outputURL == nil)
+                .disabled(!model.outputFileExists)
                 if model.result != nil {
                     Button { sheet = .done } label: {
                         Label("查看完成信息", systemImage: "checkmark.circle")
@@ -2760,7 +2872,7 @@ struct ContentView: View {
 
     // MARK: 底部状态栏
 
-    private var statusBar: some View {
+    private func statusBar(layout: PanelLayout) -> some View {
         HStack(spacing: 8) {
             Circle()
                 .fill(model.busyMessage == nil ? accent : Color.orange)
@@ -2779,15 +2891,17 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(secondaryText)
                 .fixedSize()
-            Text("v\(MapArtModel.appVersion)")
-                .font(.caption)
-                .foregroundStyle(secondaryText)
-                .fixedSize()
+            if layout != .compact {
+                Text("v\(MapArtModel.appVersion)")
+                    .font(.caption)
+                    .foregroundStyle(secondaryText)
+                    .fixedSize()
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(minHeight: 34)
-        .glassBar(border: borderColor, edge: .top)
+        .solidBar(border: borderColor, edge: .top)
     }
 
     private var statusText: String {
@@ -2927,8 +3041,8 @@ struct ContentView: View {
                             .font(.title.weight(.bold))
                             .foregroundStyle(accent)
                             .multilineTextAlignment(.center)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.4)
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.6)
                     }
                     .padding(20)
                     .frame(maxWidth: .infinity)
@@ -2981,7 +3095,7 @@ struct ContentView: View {
                                                 foreground: .white,
                                                 border: .clear,
                                                 fillWidth: true))
-                    .disabled(model.outputURL == nil)
+                    .disabled(!model.outputFileExists)
                     Button { shareOutput() } label: {
                         Label(model.shared ? "已分享新存档（可再分享）" : "分享新存档",
                               systemImage: "square.and.arrow.up")
@@ -2990,7 +3104,7 @@ struct ContentView: View {
                                                 foreground: .primary,
                                                 border: borderColor,
                                                 fillWidth: true))
-                    .disabled(model.outputURL == nil)
+                    .disabled(!model.outputFileExists)
                     Button { saveCopyToFilesApp() } label: {
                         Label("保存到文件 App", systemImage: "folder")
                     }
@@ -2998,7 +3112,7 @@ struct ContentView: View {
                                                     foreground: .primary,
                                                     border: borderColor,
                                                     fillWidth: true))
-                        .disabled(model.outputURL == nil)
+                        .disabled(!model.outputFileExists)
                     Button("再导入一张（换图 / 改名后继续）") { sheet = nil }
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(accent)
@@ -3088,7 +3202,10 @@ struct ContentView: View {
     /// 「保存副本」进自研浏览器保存模式（存到应用文件区指定名）；
     /// 从完成弹窗里点时先关弹窗再换 sheet，避免 sheet 叠 sheet。
     private func saveCopy() {
-        guard model.outputURL != nil else { return }
+        guard model.outputFileExists else {
+            model.errorMessage = "导出文件不在了，重新导入一次再保存"
+            return
+        }
         if sheet == nil {
             sheet = .browserSave
         } else {
@@ -3101,7 +3218,10 @@ struct ContentView: View {
 
     /// 保存到文件 App（系统导出，保留原有路径）。
     private func saveCopyToFilesApp() {
-        guard let out = model.outputURL else { return }
+        guard let out = model.outputURL, model.outputFileExists else {
+            model.errorMessage = "导出文件不在了，重新导入一次再保存"
+            return
+        }
         presentAfterSheetDismissed {
             if !PickerPresenter.presentExport(url: out, onSaved: {
                 model.exportSaved = true
@@ -3112,7 +3232,10 @@ struct ContentView: View {
     }
 
     private func shareOutput() {
-        guard let out = model.outputURL else { return }
+        guard let out = model.outputURL, model.outputFileExists else {
+            model.errorMessage = "导出文件不在了，重新导入一次再分享"
+            return
+        }
         presentAfterSheetDismissed {
             if !PickerPresenter.presentShare(url: out, onShared: {
                 model.shared = true
@@ -3187,7 +3310,8 @@ struct ContentView: View {
 //
 // 功能照旧：标题栏三键、地址栏面包屑、搜索、左侧快速访问、
 // 详细信息列表（列头排序）、文件名 + 类型下拉、打开/保存/取消；
-// 质感换 iOS：玻璃标题栏、圆形按钮、胶囊 chips、系统语义色。
+// 质感：实色标题栏（systemBackground）、圆形按钮、胶囊 chips、系统语义色。
+// 窄屏（iPhone）只给整屏 detent，窗口化按钮隐藏（medium 会溢出）。
 // iOS 沙盒限制：只能浏览应用自己的文件区（Documents 及其子目录 + 临时区），
 // 不能浏览整个设备；外部文件经系统选择器导入一次后副本在应用文件区，
 // 之后在这里再次打开。单一 sheet 体系内呈现（InfoSheet 的 browser* case），
@@ -3228,6 +3352,7 @@ private struct FileBrowserView: View {
     let onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var currentDir: URL
     @State private var entries: [BrowserEntry] = []
     @State private var loading = true
@@ -3241,6 +3366,8 @@ private struct FileBrowserView: View {
     @State private var errorText: String?
     @State private var detent: PresentationDetent = .large
     @State private var pendingAlert: BrowserPendingAlert?
+    /// 保存/删除后台进行中：界面显示忙碌并禁用按钮，不冻主线程。
+    @State private var browserBusy = false
     @FocusState private var nameFocused: Bool
 
     init(mode: Mode,
@@ -3319,7 +3446,7 @@ private struct FileBrowserView: View {
             // 680pt 以下侧栏收成 chips：iPad 分屏 / 竖屏 sheet 里列表不被挤
             let narrow = geo.size.width < 680
             VStack(spacing: 0) {
-                titleBar
+                titleBar(narrow: narrow)
                 addressRow(narrow: narrow)
                 Divider().overlay(borderColor)
                 HStack(spacing: 0) {
@@ -3338,11 +3465,31 @@ private struct FileBrowserView: View {
                 footer(narrow: narrow)
             }
             .background(panelBg)
+            .overlay {
+                if browserBusy {
+                    ZStack {
+                        Color.black.opacity(0.25)
+                        ProgressView("处理中…")
+                            .padding(20)
+                            .background(Color(.secondarySystemBackground),
+                                        in: RoundedRectangle(cornerRadius: 16,
+                                                             style: .continuous))
+                    }
+                }
+            }
         }
-        .presentationDetents([.medium, .large], selection: $detent)
+        // 窄屏（compact，如 iPhone）只给整屏：medium 高度内容溢出；
+        // 宽屏（iPad）保留半屏/整屏两档。
+        .presentationDetents(horizontalSizeClass == .compact
+                             ? [.large] : [.medium, .large],
+                             selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
-        // iPad 上用大窗口（page 尺寸），文件列表看得清
+        // 安全区条带与标题/底部栏同色（systemBackground 实色）
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .onChange(of: horizontalSizeClass) { _, newValue in
+            if newValue == .compact { detent = .large }
+        }
         .animation(.easeInOut(duration: 0.2), value: loading)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -3380,7 +3527,7 @@ private struct FileBrowserView: View {
 
     // MARK: 标题栏三键（都是真功能）
 
-    private var titleBar: some View {
+    private func titleBar(narrow: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: mode == .openImage ? "photo" : "archivebox")
                 .font(.subheadline.weight(.semibold))
@@ -3393,11 +3540,14 @@ private struct FileBrowserView: View {
             browserWindowButton(symbol: "minus", label: "收起（保留当前位置，下次打开回到这里）") {
                 onClose()
             }
-            browserWindowButton(symbol: detent == .large
-                                    ? "arrow.down.right.and.arrow.up.left" : "square",
-                                label: detent == .large ? "窗口化（半屏）" : "全屏（整屏）") {
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) {
-                    detent = detent == .large ? .medium : .large
+            // 窄屏只有整屏一档，窗口化按钮隐藏（点了也没处去）
+            if !narrow && horizontalSizeClass != .compact {
+                browserWindowButton(symbol: detent == .large
+                                        ? "arrow.down.right.and.arrow.up.left" : "square",
+                                    label: detent == .large ? "窗口化（半屏）" : "全屏（整屏）") {
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) {
+                        detent = detent == .large ? .medium : .large
+                    }
                 }
             }
             browserWindowButton(symbol: "xmark",
@@ -3409,7 +3559,7 @@ private struct FileBrowserView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(minHeight: 50)
-        .glassBar(border: borderColor, edge: .bottom)
+        .solidBar(border: borderColor, edge: .bottom)
     }
 
     private func browserWindowButton(symbol: String, label: String,
@@ -3461,13 +3611,14 @@ private struct FileBrowserView: View {
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.footnote.weight(.semibold))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(parentWithinRoots(of: currentDir) == nil)
             .opacity(parentWithinRoots(of: currentDir) == nil ? 0.35 : 1)
             .accessibilityLabel("上一级文件夹")
+            ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
                     ForEach(Array(breadcrumb.enumerated()), id: \.offset) { index, crumb in
@@ -3485,12 +3636,19 @@ private struct FileBrowserView: View {
                                         ? .semibold : .regular))
                                 .lineLimit(1)
                                 .padding(.horizontal, 6)
-                                .frame(minHeight: 38)
+                                .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .id(index)
                     }
                 }
+            }
+            // 目录变深时滚到末项，当前文件夹名始终可见
+            .onAppear { proxy.scrollTo(breadcrumb.count - 1, anchor: .trailing) }
+            .onChange(of: currentDir) { _, _ in
+                proxy.scrollTo(breadcrumb.count - 1, anchor: .trailing)
+            }
             }
             Spacer(minLength: 0)
         }
@@ -3506,6 +3664,9 @@ private struct FileBrowserView: View {
                 .font(.footnote)
                 .foregroundStyle(secondaryText)
             TextField("搜索", text: $searchText)
+                .onChange(of: searchText) { _, value in
+                    if value.count > 256 { searchText = String(value.prefix(256)) }
+                }
                 .textFieldStyle(.plain)
                 .font(.callout)
                 .autocorrectionDisabled()
@@ -3516,6 +3677,8 @@ private struct FileBrowserView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(secondaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除搜索")
@@ -3582,7 +3745,7 @@ private struct FileBrowserView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 10)
-                        .frame(minHeight: 42)
+                        .frame(minHeight: 44)
                         .background(active ? selectedBg : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .contentShape(Rectangle())
@@ -3613,7 +3776,7 @@ private struct FileBrowserView: View {
                         .foregroundStyle(active ? Color.white : Color.primary)
                         .lineLimit(1)
                         .padding(.horizontal, 14)
-                        .frame(minHeight: 38)
+                        .frame(minHeight: 44)
                         .background(active ? primaryBg : fieldBg, in: Capsule())
                         .overlay(Capsule().stroke(borderColor, lineWidth: 1))
                         .buttonStyle(.plain)
@@ -3641,18 +3804,30 @@ private struct FileBrowserView: View {
         }
         return filtered.sorted { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }
-            let less: Bool
+            // 严格弱序：相等时返回 false 方向由三路比较决定，不能用 !less
+            // （相等时 !less 为 true 会破坏排序契约）；同键再按名/路径定序。
+            let primary: ComparisonResult
             switch sortKey {
             case .name:
-                less = a.name.localizedStandardCompare(b.name) == .orderedAscending
+                primary = a.name.localizedStandardCompare(b.name)
             case .date:
-                less = a.modified < b.modified
+                primary = a.modified == b.modified ? .orderedSame
+                    : (a.modified < b.modified ? .orderedAscending : .orderedDescending)
             case .type:
-                less = a.typeLabel.localizedStandardCompare(b.typeLabel) == .orderedAscending
+                primary = a.typeLabel.localizedStandardCompare(b.typeLabel)
             case .size:
-                less = a.size < b.size
+                primary = a.size == b.size ? .orderedSame
+                    : (a.size < b.size ? .orderedAscending : .orderedDescending)
             }
-            return sortAscending ? less : !less
+            var result = primary
+            if result == .orderedSame {
+                result = a.name.localizedStandardCompare(b.name)
+            }
+            if result == .orderedSame {
+                result = a.url.path.localizedStandardCompare(b.url.path)
+            }
+            return sortAscending ? result == .orderedAscending
+                                 : result == .orderedDescending
         }
     }
 
@@ -3675,15 +3850,16 @@ private struct FileBrowserView: View {
                 sortHeader("修改日期", key: .date).frame(width: 96, alignment: .leading)
                 sortHeader("类型", key: .type).frame(width: 112, alignment: .leading)
             }
-            sortHeader("大小", key: .size).frame(width: 72, alignment: .trailing)
+            sortHeader("大小", key: .size, alignment: .trailing).frame(width: 72, alignment: .trailing)
         }
         .padding(.horizontal, 14)
-        .frame(minHeight: 36)
+        .frame(minHeight: 44)
         .background(sidebarBg)
         .overlay(alignment: .bottom) { Divider().overlay(borderColor) }
     }
 
-    private func sortHeader(_ title: String, key: SortKey) -> some View {
+    private func sortHeader(_ title: String, key: SortKey,
+                            alignment: Alignment = .leading) -> some View {
         Button {
             if sortKey == key {
                 sortAscending.toggle()
@@ -3693,6 +3869,7 @@ private struct FileBrowserView: View {
             }
         } label: {
             HStack(spacing: 3) {
+                if alignment == .trailing { Spacer(minLength: 0) }
                 Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(secondaryText)
@@ -3701,8 +3878,10 @@ private struct FileBrowserView: View {
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(accent)
                 }
+                if alignment != .trailing { Spacer(minLength: 0) }
             }
-            .frame(minHeight: 36)
+            // 命中区满列宽、高 44，不只文字那一小块
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: alignment)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -3882,7 +4061,7 @@ private struct FileBrowserView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .glassBar(border: borderColor, edge: .top)
+        .solidBar(border: borderColor, edge: .top)
     }
 
     private var fileNameRow: some View {
@@ -3893,6 +4072,9 @@ private struct FileBrowserView: View {
                 .fixedSize()
             TextField(mode == .saveCopy ? "新存档名.zip" : "选择或输入文件名",
                       text: $fileName)
+                .onChange(of: fileName) { _, value in
+                    if value.count > 256 { fileName = String(value.prefix(256)) }
+                }
                 .textFieldStyle(.plain)
                 .font(.callout)
                 .autocorrectionDisabled()
@@ -3955,12 +4137,18 @@ private struct FileBrowserView: View {
         .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                     foreground: .primary,
                                     border: borderColor))
+        .disabled(browserBusy || !(saveSource.map {
+            FileManager.default.fileExists(atPath: $0.path)
+        } ?? false))
         Button { onShare?() } label: {
             Label("分享", systemImage: "square.and.arrow.up")
         }
         .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                     foreground: .primary,
                                     border: borderColor))
+        .disabled(browserBusy || !(saveSource.map {
+            FileManager.default.fileExists(atPath: $0.path)
+        } ?? false))
     }
 
     @ViewBuilder
@@ -3976,6 +4164,7 @@ private struct FileBrowserView: View {
                                         foreground: .primary,
                                         border: borderColor,
                                         horizontalPadding: 24))
+            .disabled(browserBusy)
     }
 
     private var defaultTypeLabel: String {
@@ -3989,7 +4178,10 @@ private struct FileBrowserView: View {
     private var primaryEnabled: Bool {
         switch mode {
         case .saveCopy:
-            return saveSource != nil
+            return !browserBusy
+                && (saveSource.map {
+                    FileManager.default.fileExists(atPath: $0.path)
+                } ?? false)
                 && !fileName.trimmingCharacters(in: .whitespaces).isEmpty
         case .openSave, .openImage:
             return selectedPath != nil
@@ -4026,6 +4218,10 @@ private struct FileBrowserView: View {
                 return
             }
             guard let target else { return }
+            guard Self.isWithinRoots(target.standardizedFileURL) else {
+                errorText = "只能打开应用文件区里的文件。"
+                return
+            }
             let probe = BrowserEntry(url: target, name: target.lastPathComponent,
                                      isDirectory: false, size: 0,
                                      modified: .distantPast, typeLabel: "")
@@ -4041,26 +4237,51 @@ private struct FileBrowserView: View {
                 errorText = "导出文件不在了，重新导入一次再保存。"
                 return
             }
-            var name = fileName.trimmingCharacters(in: .whitespaces)
-            if name.isEmpty {
+            let typed = fileName.trimmingCharacters(in: .whitespaces)
+            if typed.isEmpty {
                 errorText = "文件名不能为空。"
                 return
             }
-            if name.contains("/") || name.contains(":") {
-                errorText = "文件名不能带 / 和 : 字符。"
+            if typed.hasPrefix(".") {
+                errorText = "文件名不能以 . 开头（隐藏文件），换个名字。"
                 return
             }
-            // 后缀精确：最终一定是 .zip（导出本体就是 zip）。
-            if (name as NSString).pathExtension.lowercased() != "zip" {
-                name = (name as NSString).deletingPathExtension + ".zip"
+            if typed.contains(where: { "/\\:*?\"<>|".contains($0) })
+                || typed.unicodeScalars.contains(where: {
+                    $0.value < 0x20 || $0.value == 0x7F
+                        || (0x80...0x9F).contains($0.value)
+                }) {
+                errorText = "文件名不能带 / \\ : * ? \" < > | 和控制字符。"
+                return
             }
-            if name == ".zip" {
-                errorText = "文件名不能为空。"
+            // 后缀与安卓统一：无扩展名补 .zip、以 . 结尾补 zip、
+            // 已有扩展名原样保留（不乱改名）。
+            let name: String
+            if !typed.contains(".") {
+                name = typed + ".zip"
+            } else if typed.hasSuffix(".") {
+                name = typed + "zip"
+            } else {
+                name = typed
+            }
+            if name.utf8.count > 240 {
+                errorText = "文件名太长了，缩短一点再保存。"
+                return
+            }
+            if !FileManager.default.fileExists(atPath: saveSource.path) {
+                errorText = "导出文件不在了，重新导入一次再保存。"
                 return
             }
             let dest = currentDir.appendingPathComponent(name)
             if dest.path == saveSource.path {
                 errorText = "这就是导出文件本身，换个名字或文件夹保存。"
+                return
+            }
+            var destIsDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: dest.path,
+                                              isDirectory: &destIsDir),
+               destIsDir.boolValue {
+                errorText = "已经有同名文件夹了，换个名字。"
                 return
             }
             if FileManager.default.fileExists(atPath: dest.path) {
@@ -4072,38 +4293,58 @@ private struct FileBrowserView: View {
     }
 
     private func performSave(to dest: URL) {
-        guard let saveSource else { return }
-        do {
-            let fm = FileManager.default
-            if fm.fileExists(atPath: dest.path) {
-                // 覆盖也走临时文件替换，失败不把原文件弄没。
-                let temp = dest.deletingLastPathComponent()
-                    .appendingPathComponent(".保存中-\(UUID().uuidString).tmp")
-                try fm.copyItem(at: saveSource, to: temp)
+        guard let saveSource, !browserBusy else { return }
+        browserBusy = true
+        errorText = nil
+        Task {
+            // 复制大文件走后台，不冻主线程；忙碌遮罩+禁用按钮防重复点
+            let ok = await Task.detached(priority: .userInitiated) { () -> Bool in
+                let fm = FileManager.default
                 do {
-                    _ = try fm.replaceItemAt(dest, withItemAt: temp)
+                    if fm.fileExists(atPath: dest.path) {
+                        // 覆盖也走临时文件替换，失败不把原文件弄没。
+                        let temp = dest.deletingLastPathComponent()
+                            .appendingPathComponent(".保存中-\(UUID().uuidString).tmp")
+                        try fm.copyItem(at: saveSource, to: temp)
+                        do {
+                            _ = try fm.replaceItemAt(dest, withItemAt: temp)
+                        } catch {
+                            try? fm.removeItem(at: temp)
+                            throw error
+                        }
+                    } else {
+                        try fm.copyItem(at: saveSource, to: dest)
+                    }
+                    return true
                 } catch {
-                    try? fm.removeItem(at: temp)
-                    throw error
+                    return false
                 }
+            }.value
+            browserBusy = false
+            if ok {
+                Haptics.success()
+                onSaved?()
+                onClose()
             } else {
-                try fm.copyItem(at: saveSource, to: dest)
+                errorText = "保存失败：这个位置可能没有写入权限，换个文件夹试试。"
             }
-            Haptics.success()
-            onSaved?()
-            onClose()
-        } catch {
-            errorText = "保存失败：这个位置可能没有写入权限，换个文件夹试试。"
         }
     }
 
     private func performDelete(_ entry: BrowserEntry) {
-        do {
-            try FileManager.default.removeItem(at: entry.url)
-            if selectedPath == entry.url.path { selectedPath = nil }
-            load()
-        } catch {
-            errorText = "删除失败：「\(entry.name)」没删掉。"
+        guard !browserBusy else { return }
+        browserBusy = true
+        Task {
+            let ok = await Task.detached(priority: .userInitiated) { () -> Bool in
+                (try? FileManager.default.removeItem(at: entry.url)) != nil
+            }.value
+            browserBusy = false
+            if ok {
+                if selectedPath == entry.url.path { selectedPath = nil }
+                load()
+            } else {
+                errorText = "删除失败：「\(entry.name)」没删掉。"
+            }
         }
     }
 

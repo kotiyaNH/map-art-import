@@ -443,6 +443,11 @@ internal fun WindowsFileDialog(
         }
         currentDir = dir
         selectedPath = null
+        // 打开模式换目录必须清文件名框：不然框里留着上个目录点选的
+        // 名字，在新目录点「打开」会开错同名文件（或报找不到）。
+        // 保存模式保留默认名，换目录保存不用重打。
+        if (mode != FileDialogMode.SAVE_COPY) fileName = ""
+        lastTapPath = null
         search = ""
         inlineError = null
         rememberLastDir(ctx, mode, dir)
@@ -467,6 +472,11 @@ internal fun WindowsFileDialog(
             }
             if (typed.contains('/') || typed.contains('\\')) {
                 inlineError = "文件名里不能带路径分隔符，换个名字"
+                return
+            }
+            // 非法字符提前拦：等写文件时才失败太晚，报错还看不懂
+            if (typed.any { it in "*?<>|:\"" }) {
+                inlineError = "文件名里不能有 * ? < > | : \"，换个名字"
                 return
             }
             if (typed.any { it.isISOControl() }) {
@@ -732,7 +742,7 @@ internal fun WindowsFileDialog(
                 ) {
                     addressBar(Modifier.fillMaxWidth())
                     OutlinedTextField(
-                        search, { search = it },
+                        search, { search = it.take(256) },
                         placeholder = { Text("搜索当前文件夹") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -754,7 +764,7 @@ internal fun WindowsFileDialog(
                 ) {
                     addressBar(Modifier.weight(1f))
                     OutlinedTextField(
-                        search, { search = it },
+                        search, { search = it.take(256) },
                         placeholder = { Text("搜索") },
                         singleLine = true,
                         modifier = Modifier.width(searchW),
@@ -771,14 +781,14 @@ internal fun WindowsFileDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // 左侧导航
+                val navW = when {
+                    veryNarrow -> 92.dp
+                    narrow -> 108.dp
+                    boxMaxW >= 1100.dp -> 220.dp
+                    else -> 184.dp
+                }
                 Column(
-                    Modifier.width(
-                        when {
-                            veryNarrow -> 92.dp
-                            narrow -> 108.dp
-                            boxMaxW >= 1100.dp -> 220.dp
-                            else -> 184.dp
-                        })
+                    Modifier.width(navW)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(10.dp))
                         .background(pal.navBg)
@@ -854,9 +864,21 @@ internal fun WindowsFileDialog(
                     val dateW = if (narrow) 92.dp else 118.dp
                     val sizeW = if (veryNarrow) 60.dp
                         else if (narrow) 66.dp else 80.dp
+                    // 列显隐按文件名剩余宽算，不按窗口档位猜：先扣掉
+                    // 导航/间距/列表内边距/图标/行内边距/大小列，
+                    // 文件名至少留 140dp 才依次显示日期、类型列
+                    val effectiveDialogW =
+                        if (maximized) boxMaxW else dialogW
+                    val listContentW = effectiveDialogW - 24.dp - navW -
+                        10.dp - 16.dp
+                    val nameFixedW = 38.dp + 10.dp + 16.dp + sizeW
+                    val showDate = listContentW - nameFixedW - dateW >=
+                        140.dp
+                    val showType = listContentW - nameFixedW -
+                        (if (showDate) dateW else 0.dp) - 118.dp >= 140.dp
                     // 列头：点按排序，升/降切换
                     Row(
-                        Modifier.fillMaxWidth().height(38.dp)
+                        Modifier.fillMaxWidth().height(44.dp)
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -867,7 +889,7 @@ internal fun WindowsFileDialog(
                             if (sortKey == SortKey.NAME) sortAsc = !sortAsc
                             else { sortKey = SortKey.NAME; sortAsc = true }
                         }
-                        if (!veryNarrow) {
+                        if (showDate) {
                             HeaderCell(
                                 pal, "修改日期", SortKey.DATE, sortKey, sortAsc,
                                 Modifier.width(dateW)
@@ -876,7 +898,7 @@ internal fun WindowsFileDialog(
                                 else { sortKey = SortKey.DATE; sortAsc = false }
                             }
                         }
-                        if (!narrow) {
+                        if (showType) {
                             Text(
                                 "类型", Modifier.width(118.dp),
                                 color = pal.muted, fontSize = 13.sp,
@@ -947,10 +969,10 @@ internal fun WindowsFileDialog(
                                 FileRow(
                                     entry = entry,
                                     pal = pal,
-                                    narrow = narrow,
+                                    showType = showType,
                                     dateW = dateW,
                                     sizeW = sizeW,
-                                    showDate = !veryNarrow,
+                                    showDate = showDate,
                                     selected = selectedPath ==
                                         entry.file.absolutePath,
                                     showThumb = mode ==
@@ -1008,7 +1030,7 @@ internal fun WindowsFileDialog(
                             maxLines = 1
                         )
                         OutlinedTextField(
-                            fileName, { fileName = it },
+                            fileName, { fileName = it.take(256) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(8.dp),
@@ -1028,8 +1050,22 @@ internal fun WindowsFileDialog(
                             )
                         ) {
                             Text(
-                                typeOptions.getOrNull(typeIndex)?.first
-                                    ?: "所有文件 (*.*)",
+                                // compact 窄屏类型下拉缩短显示，给文件名框让宽；
+                                // 下拉菜单里仍是完整选项名
+                                if (narrow && compactH) {
+                                    if (typeIndex == 0) {
+                                        when (mode) {
+                                            FileDialogMode.OPEN_IMAGE ->
+                                                "图片"
+                                            else -> "存档文件"
+                                        }
+                                    } else {
+                                        "所有文件"
+                                    }
+                                } else {
+                                    typeOptions.getOrNull(typeIndex)?.first
+                                        ?: "所有文件 (*.*)"
+                                },
                                 fontSize = 13.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -1069,7 +1105,11 @@ internal fun WindowsFileDialog(
                     nameField(Modifier.fillMaxWidth())
                     typeDropdown(Modifier.fillMaxWidth())
                 } else {
-                    val typeW = if (narrow) 190.dp else 300.dp
+                    val typeW = when {
+                        narrow && compactH -> 140.dp
+                        narrow -> 190.dp
+                        else -> 300.dp
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1094,7 +1134,14 @@ internal fun WindowsFileDialog(
                     }
                     Button(
                         onClick = { tryConfirm() },
-                        modifier = Modifier.width(132.dp).height(46.dp),
+                        // 窄屏双按钮 weight 平分 + widthIn 封顶，防溢出；
+                        // 宽屏保持固定 132dp 靠右
+                        modifier = if (narrow) {
+                            Modifier.weight(1f).widthIn(max = 132.dp)
+                                .height(46.dp)
+                        } else {
+                            Modifier.width(132.dp).height(46.dp)
+                        },
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = pal.accent,
@@ -1108,7 +1155,12 @@ internal fun WindowsFileDialog(
                     Spacer(Modifier.width(10.dp))
                     OutlinedButton(
                         onClick = { onClose() },
-                        modifier = Modifier.width(132.dp).height(46.dp),
+                        modifier = if (narrow) {
+                            Modifier.weight(1f).widthIn(max = 132.dp)
+                                .height(46.dp)
+                        } else {
+                            Modifier.width(132.dp).height(46.dp)
+                        },
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = pal.text,
@@ -1217,7 +1269,7 @@ private fun NavItem(
     onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 42.dp)
+        Modifier.fillMaxWidth().heightIn(min = 44.dp)
             .clip(RoundedCornerShape(8.dp))
             .hoverHighlight(
                 if (selected) pal.dialogSelBg else Color.Transparent,
@@ -1260,7 +1312,7 @@ private fun HeaderCell(
 private fun FileRow(
     entry: FileEntry,
     pal: ProPalette,
-    narrow: Boolean,
+    showType: Boolean,
     showDate: Boolean,
     dateW: androidx.compose.ui.unit.Dp,
     sizeW: androidx.compose.ui.unit.Dp,
@@ -1344,7 +1396,7 @@ private fun FileRow(
                 Modifier.width(dateW), color = pal.muted, fontSize = 13.sp,
                 maxLines = 1)
         }
-        if (!narrow) {
+        if (showType) {
             Text(
                 entry.typeLabel, Modifier.width(118.dp), color = pal.muted,
                 fontSize = 13.sp, maxLines = 1,
