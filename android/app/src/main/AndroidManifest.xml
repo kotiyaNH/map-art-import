@@ -12,7 +12,7 @@
     <application android:label="地图画导入" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
-        android:appCategory="game"
+        android:appCategory="productivity"
         android:theme="@style/AppTheme"
         android:supportsRtl="true"
         android:requestLegacyExternalStorage="true">

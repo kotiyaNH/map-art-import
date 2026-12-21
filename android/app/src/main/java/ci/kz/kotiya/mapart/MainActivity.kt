@@ -1881,7 +1881,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         // ---------- 左面板：项目树 + 地图块图层格 ----------
         val leftPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
             Column(
-                modifier.background(pal.panelBg)
+                modifier.clip(RoundedCornerShape(24.dp))
+                    .background(pal.panelBg)
                     .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                     .then(
                         if (overlay) Modifier.clickable(
@@ -2293,7 +2294,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         // ---------- 右属性面板 ----------
         val rightPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
             Column(
-                modifier.background(pal.panelBg)
+                modifier.clip(RoundedCornerShape(24.dp))
+                    .background(pal.panelBg)
                     .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                     .then(
                         if (overlay) Modifier.clickable(
@@ -2303,8 +2305,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         else Modifier
                     )
                     .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionTitle("属性", pal, Modifier.weight(1f))
@@ -2430,6 +2432,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 }
                 Text("保存时别覆盖原存档，默认名已带「_地图画」",
                     color = pal.muted, fontSize = 12.sp)
+                Spacer(Modifier.height(16.dp))
             }
         }
 

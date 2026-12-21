@@ -791,9 +791,9 @@ internal fun WindowsFileDialog(
                 Column(
                     Modifier.width(navW)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(percent = 50))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(pal.navBg)
-                        .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
+                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
                         .verticalScroll(rememberScrollState())
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -857,9 +857,9 @@ internal fun WindowsFileDialog(
                 // 文件列表（详细信息）
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
-                        .clip(RoundedCornerShape(percent = 50))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(pal.panelBg)
-                        .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
+                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     val dateW = if (narrow) 92.dp else 118.dp
@@ -883,6 +883,7 @@ internal fun WindowsFileDialog(
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Spacer(Modifier.width(48.dp))
                         HeaderCell(
                             pal, "名称", SortKey.NAME, sortKey, sortAsc,
                             Modifier.weight(1f)
