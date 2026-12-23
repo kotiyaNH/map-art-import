@@ -1,0 +1,62 @@
+name: Groundbox trial (iOS)
+
+# Manual trial run on the Groundbox runner; mirrors ios.yml steps
+# without publishing an artifact. Formal workflow is unchanged.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: groundbox-macos-6vcpu
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.2"
+          cache-dependency-path: tools/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ios/package-lock.json
+      - name: Install web dependencies
+        working-directory: ios
+        run: npm ci
+      - name: Web tests
+        working-directory: ios
+        run: npm test
+      - name: Build web assets
+        working-directory: ios
+        run: npm run build
+      - name: Go tests
+        working-directory: tools
+        run: go test ./...
+      - name: Build converter for iOS
+        run: |
+          mkdir -p ios/MapArtImport/Resources
+          cd tools
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build -o ../ios/MapArtImport/Resources/mapart ./cmd/mapart
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Build unsigned IPA
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project MapArtImport.xcodeproj \
+            -scheme MapArtImport \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+          mkdir -p Payload
+          cp -R "build/Build/Products/Release-iphoneos/MapArtImport.app" Payload/
+          zip -qry MapArtImport-unsigned.ipa Payload
+          ls -lh MapArtImport-unsigned.ipa
