@@ -1,7 +1,10 @@
 name: Groundbox trial (iOS)
 
-# Manual trial run on the Groundbox runner; mirrors ios.yml steps
-# without publishing an artifact. Formal workflow is unchanged.
+# Manual trial run on the Groundbox runner, without publishing an
+# artifact. Formal workflow is unchanged.
+# NOTE: ios.yml web/Go steps dropped here - repo has no package.json
+# or tools/ directory (setup-node cache path ios/package-lock.json
+# does not exist), so those formal steps are stale.
 on:
   workflow_dispatch:
 
@@ -13,32 +16,6 @@ jobs:
     runs-on: groundbox-macos-6vcpu
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.2"
-          cache-dependency-path: tools/go.mod
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: ios/package-lock.json
-      - name: Install web dependencies
-        working-directory: ios
-        run: npm ci
-      - name: Web tests
-        working-directory: ios
-        run: npm test
-      - name: Build web assets
-        working-directory: ios
-        run: npm run build
-      - name: Go tests
-        working-directory: tools
-        run: go test ./...
-      - name: Build converter for iOS
-        run: |
-          mkdir -p ios/MapArtImport/Resources
-          cd tools
-          GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build -o ../ios/MapArtImport/Resources/mapart ./cmd/mapart
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate Xcode project
