@@ -6,7 +6,7 @@ on:
     paths: ["ios/**", ".github/workflows/ios.yml"]
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: groundbox-macos-6vcpu
     defaults:
       run:
         working-directory: ios
