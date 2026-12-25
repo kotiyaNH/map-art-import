@@ -1959,7 +1959,10 @@ struct ContentView: View {
     private var amberText: Color { isDark ? Color(rgb: 0xF5C860) : Color(rgb: 0x7A5206) }
     // 系统 .red 小字压白底对比度只有约 3.5，错误文案用深一档
     private var dangerText: Color { isDark ? Color(rgb: 0xFF6961) : Color(rgb: 0xC81E1E) }
-    private var toolbarButtonBg: Color { Color(.secondarySystemBackground) }
+    private var toolbarButtonBg: Color {
+        isDark ? Color(.tertiarySystemGroupedBackground)
+               : Color(.secondarySystemBackground)
+    }
 
     private var preferredScheme: ColorScheme? {
         switch schemeChoice {
@@ -2031,6 +2034,10 @@ struct ContentView: View {
         .onChange(of: model.errorMessage) { _, newValue in
             if newValue != nil { Haptics.error() }
         }
+        .onChange(of: model.imageLabel) { _, _ in
+            zoom = 1
+            baseZoom = 1
+        }
         .onChange(of: model.gridW) { _, newValue in
             selectedCol = min(selectedCol, max(1, newValue))
             model.refreshPreview()
@@ -2098,8 +2105,17 @@ struct ContentView: View {
 
     // MARK: 标题栏
 
+    private var displayTitle: String {
+        if model.sourceImage != nil || model.saveLabel != nil {
+            return "地图画导入 · \(model.effectiveArtName)"
+        }
+        return "地图画导入"
+    }
+
     private func titleBar(layout: PanelLayout) -> some View {
-        HStack(spacing: 10) {
+        let canCollapse = layout.leftInline || layout.rightInline
+            || overlayLeft || overlayRight
+        return HStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(LinearGradient(colors: [accent, primaryBg],
                                      startPoint: .topLeading,
@@ -2110,18 +2126,20 @@ struct ContentView: View {
                     .foregroundStyle(.white))
                 .shadow(color: accent.opacity(0.35), radius: 5, y: 2)
                 .accessibilityHidden(true)
-            Text(model.effectiveArtName)
+            Text(displayTitle)
                 .font(.headline)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .truncationMode(.middle)
             Spacer(minLength: 4)
-            windowButton(symbol: "minus", label: "收起左右面板，只留画布") {
-                focusCanvas = false
-                if layout.leftInline { showLeft = false }
-                if layout.rightInline { showRight = false }
-                overlayLeft = false
-                overlayRight = false
+            if canCollapse {
+                windowButton(symbol: "minus", label: "收起左右面板，只留画布") {
+                    focusCanvas = false
+                    if layout.leftInline { showLeft = false }
+                    if layout.rightInline { showRight = false }
+                    overlayLeft = false
+                    overlayRight = false
+                }
             }
             windowButton(symbol: focusCanvas ? "arrow.down.right.and.arrow.up.left"
                                              : "square",
@@ -2381,9 +2399,12 @@ struct ContentView: View {
     // MARK: 工具栏（实色栏 + 胶囊按钮；导入生成/右面板钮固定在滚动区外）
 
     private func toolBar(layout: PanelLayout) -> some View {
-        HStack(spacing: 10) {
+        let isCompact = layout == .compact
+        let btnPad: CGFloat = isCompact ? 12 : 16
+        let iconPad: CGFloat = isCompact ? 10 : 14
+        return HStack(spacing: isCompact ? 6 : 10) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: isCompact ? 6 : 8) {
                     Button {
                         toggleLeftPanel(layout: layout)
                     } label: {
@@ -2391,14 +2412,16 @@ struct ContentView: View {
                     }
                     .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                                 foreground: .primary,
-                                                border: borderColor))
+                                                border: borderColor,
+                                                horizontalPadding: iconPad))
                     .accessibilityLabel("左面板（项目）")
                     Button { openSave() } label: {
                         Label("打开存档", systemImage: "archivebox")
                     }
                     .buttonStyle(ProButtonStyle(background: primaryBg,
                                                 foreground: .white,
-                                                border: .clear))
+                                                border: .clear,
+                                                horizontalPadding: btnPad))
                     Menu {
                         Button { chooseImageFromLibrary() } label: {
                             Label("从应用文件区选择", systemImage: "folder")
@@ -2414,10 +2437,17 @@ struct ContentView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.primary)
                             .lineLimit(1)
-                            .padding(.horizontal, 16)
+                            .minimumScaleFactor(0.8)
+                            .padding(.horizontal, btnPad)
                             .frame(minHeight: 44)
                             .background(toolbarButtonBg, in: Capsule())
                             .overlay(Capsule().stroke(borderColor, lineWidth: 1))
+                            .overlay(alignment: .top) {
+                                Capsule()
+                                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                                    .mask(LinearGradient(colors: [.white, .clear],
+                                                         startPoint: .top, endPoint: .center))
+                            }
                             .contentShape(Capsule())
                     }
                     Button { model.rotateImage() } label: {
@@ -2426,7 +2456,8 @@ struct ContentView: View {
                     }
                     .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                                 foreground: .primary,
-                                                border: borderColor))
+                                                border: borderColor,
+                                                horizontalPadding: btnPad))
                     .disabled(model.sourceImage == nil || model.rotating
                               || model.busyMessage != nil)
                     Button { saveCopy() } label: {
@@ -2434,14 +2465,16 @@ struct ContentView: View {
                     }
                     .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                                 foreground: .primary,
-                                                border: borderColor))
+                                                border: borderColor,
+                                                horizontalPadding: btnPad))
                     .disabled(model.result == nil || model.busyMessage != nil)
                     Button { shareOutput() } label: {
                         Label("分享", systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                                 foreground: .primary,
-                                                border: borderColor))
+                                                border: borderColor,
+                                                horizontalPadding: btnPad))
                     .disabled(model.result == nil || model.busyMessage != nil)
                 }
                 .padding(.vertical, 2)
@@ -2449,12 +2482,15 @@ struct ContentView: View {
             }
             // 导入生成 + 右面板钮固定在滚动区外：iPhone 窄屏不用横滑找
             Button { model.doImport() } label: {
-                Label("导入生成", systemImage: "square.grid.3x3.fill")
+                Label(isCompact ? "导入" : "导入生成",
+                      systemImage: "square.grid.3x3.fill")
             }
             .buttonStyle(ProButtonStyle(background: primaryBg,
                                         foreground: .white,
-                                        border: .clear))
+                                        border: .clear,
+                                        horizontalPadding: btnPad))
             .disabled(!model.canImport)
+            .accessibilityLabel("导入生成")
             Button {
                 toggleRightPanel(layout: layout)
             } label: {
@@ -2462,7 +2498,8 @@ struct ContentView: View {
             }
             .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                         foreground: .primary,
-                                        border: borderColor))
+                                        border: borderColor,
+                                        horizontalPadding: iconPad))
             .accessibilityLabel("右面板（属性）")
             if layout != .compact {
             VStack(alignment: .trailing, spacing: 0) {
@@ -2481,7 +2518,7 @@ struct ContentView: View {
                                 : "预计增量加 \(fmtBytes(model.estimate))")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, isCompact ? 8 : 12)
         .padding(.vertical, 6)
         .solidBar(border: borderColor, edge: .bottom)
     }
@@ -2622,7 +2659,7 @@ struct ContentView: View {
                                  ? " · 边色\(borderLabel(model.borderChoice))" : ""))
                     treeChild("背板  \(backingLabel(model.backing))")
                     treeChild(model.presetEnabled
-                              ? "背包预置  \(MapArtEngine.InventoryPreset.label(for: model.presetBlockId)) · 格 \(model.presetSlot) ×\(model.presetCount)"
+                              ? "背包预置  \(MapArtEngine.InventoryPreset.label(for: model.presetBlockId)) · \(MapArtEngine.InventoryPreset.slotLabel(model.presetSlot)) ×\(model.presetCount)"
                               : "背包预置  关")
                     treeGroupTitle("命名")
                     treeChild("模板  \(model.normalizedTemplateName)")
@@ -2696,9 +2733,12 @@ struct ContentView: View {
     }
 
     private var tileGrid: some View {
-        let columns = Array(repeating: GridItem(.flexible(minimum: 8), spacing: 4),
+        let gridSpacing: CGFloat = model.gridW > 10 ? 2 : 4
+        let showText = model.gridW <= 6
+        let corner: CGFloat = model.gridW > 10 ? 3 : 6
+        let columns = Array(repeating: GridItem(.flexible(minimum: 8), spacing: gridSpacing),
                             count: max(1, model.gridW))
-        return LazyVGrid(columns: columns, spacing: 4) {
+        return LazyVGrid(columns: columns, spacing: gridSpacing) {
             ForEach(0..<(model.gridW * model.gridH), id: \.self) { index in
                 let col = index % model.gridW + 1
                 let row = index / model.gridW + 1
@@ -2710,16 +2750,31 @@ struct ContentView: View {
                         selectedRow = row
                     }
                 } label: {
-                    Text(model.gridW <= 8 ? "\(row)-\(col)" : "")
-                        .font(.system(size: 10, weight: selected ? .bold : .regular))
-                        .foregroundStyle(selected ? Color.white : Color.primary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(selected ? primaryBg
-                                    : accent.opacity(0.16 + 0.07 * Double((col + row) % 3)),
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(selected ? accent : borderColor,
-                                    lineWidth: selected ? 2 : 1))
+                    Group {
+                        if model.gridW <= 5 {
+                            Text(showText ? "\(row)-\(col)" : "")
+                                .font(.system(size: 10, weight: selected ? .bold : .regular))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                                .foregroundStyle(selected ? Color.white : Color.primary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        } else {
+                            Text(showText ? "\(row)-\(col)" : "")
+                                .font(.system(size: 9, weight: selected ? .bold : .regular))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                                .foregroundStyle(selected ? Color.white : Color.primary)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .aspectRatio(1, contentMode: .fit)
+                        }
+                    }
+                    .background(selected ? primaryBg
+                                : accent.opacity(0.16 + 0.07 * Double((col + row) % 3)),
+                                in: RoundedRectangle(cornerRadius: corner, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .stroke(selected ? accent : borderColor,
+                                lineWidth: selected ? 2 : (model.gridW > 10 ? 0.5 : 1)))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("地图块 \(row)-\(col)")
@@ -2731,21 +2786,22 @@ struct ContentView: View {
     // MARK: 中间画布：标尺 + 最近邻预览 + 捏合缩放
 
     private var canvasArea: some View {
-        GeometryReader { geo in
-            VStack(spacing: 0) {
-                canvasScroll(size: geo.size)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Text(canvasCaption)
-                    .font(.caption)
-                    .foregroundStyle(secondaryText)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .solidBar(border: borderColor, edge: .top)
+        VStack(spacing: 0) {
+            GeometryReader { scrollGeo in
+                canvasScroll(size: scrollGeo.size)
+                    .frame(width: scrollGeo.size.width, height: scrollGeo.size.height)
             }
-            .background(canvasBg)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text(canvasCaption)
+                .font(.caption)
+                .foregroundStyle(secondaryText)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .solidBar(border: borderColor, edge: .top)
         }
+        .background(canvasBg)
     }
 
     private var canvasCaption: String {
@@ -2764,27 +2820,31 @@ struct ContentView: View {
             let pixelW = CGFloat(preview.cgImage?.width ?? model.gridW * 128)
             let pixelH = CGFloat(preview.cgImage?.height ?? model.gridH * 128)
             let aspect = pixelW / max(pixelH, 1)
-            // 适配画布（留标尺与边距），再乘缩放倍数；超出部分滚动查看。
+            // 适配画布（已扣除说明栏，仅留标尺与边距），再乘缩放倍数；超出部分滚动查看。
             let fit = fitSize(aspect: aspect, in: size)
             let displayW = fit.width * zoom
             let displayH = fit.height * zoom
             // 标尺按预览图本身的块数（设置刚改、预览重算中时旧图块数才是真的）
             let previewBlocksW = max(1, Int(pixelW) / 128)
             let previewBlocksH = max(1, Int(pixelH) / 128)
-            ScrollView([.horizontal, .vertical], showsIndicators: zoom > 1.01) {
+            let needsScroll = zoom > 1.01
+                || displayW + 68 > size.width
+                || displayH + 58 > size.height
+            ScrollView([.horizontal, .vertical], showsIndicators: needsScroll) {
                 VStack(alignment: .leading, spacing: 4) {
                     topRuler(width: displayW, blocks: previewBlocksW)
-                        .padding(.leading, 28)
+                        .padding(.leading, 32)
                     HStack(alignment: .top, spacing: 4) {
                         leftRuler(height: displayH, blocks: previewBlocksH)
-                            .frame(width: 24)
+                            .frame(width: 28)
                         previewImage(preview, width: displayW, height: displayH)
                     }
                 }
-                .padding(14)
-                .frame(minWidth: size.width, minHeight: max(0, size.height - 32))
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
+                .frame(minWidth: size.width, minHeight: max(0, size.height))
             }
-            .scrollDisabled(zoom <= 1.01)
+            .scrollDisabled(!needsScroll)
             .simultaneousGesture(magnifyGesture)
         } else if model.sourceImage != nil {
             ScrollView {
@@ -2815,8 +2875,8 @@ struct ContentView: View {
 
     /// 预览适配画布的尺寸（留标尺与边距），不含缩放倍数。
     private func fitSize(aspect: CGFloat, in size: CGSize) -> CGSize {
-        let availW = max(80, size.width - 64)
-        let availH = max(80, size.height - 110)
+        let availW = max(80, size.width - 72)
+        let availH = max(80, size.height - 62)
         var width = min(availW, availH * aspect)
         var height = width / aspect
         if height > availH {
@@ -2853,42 +2913,46 @@ struct ContentView: View {
         let cellW = width / CGFloat(blocksW)
         let cellH = height / CGFloat(blocksH)
         return ZStack(alignment: .topLeading) {
-            Image(uiImage: image)
-                .interpolation(.none) // 最近邻：像素块分明，与游戏内一致
-                .resizable()
+            ZStack(alignment: .topLeading) {
+                Image(uiImage: image)
+                    .interpolation(.none) // 最近邻：像素块分明，与游戏内一致
+                    .resizable()
+                    .frame(width: width, height: height)
+                Canvas { context, canvasSize in
+                    let cw = canvasSize.width / CGFloat(blocksW)
+                    let ch = canvasSize.height / CGFloat(blocksH)
+                    var path = Path()
+                    if blocksW > 1 {
+                        for i in 1..<blocksW {
+                            path.move(to: CGPoint(x: CGFloat(i) * cw, y: 0))
+                            path.addLine(to: CGPoint(x: CGFloat(i) * cw, y: canvasSize.height))
+                        }
+                    }
+                    if blocksH > 1 {
+                        for i in 1..<blocksH {
+                            path.move(to: CGPoint(x: 0, y: CGFloat(i) * ch))
+                            path.addLine(to: CGPoint(x: canvasSize.width, y: CGFloat(i) * ch))
+                        }
+                    }
+                    // 白+黑双描边：亮图暗图上网格都看得见
+                    context.stroke(path, with: .color(.black.opacity(0.55)), lineWidth: 3)
+                    context.stroke(path, with: .color(.white.opacity(0.85)), lineWidth: 1.5)
+                }
                 .frame(width: width, height: height)
-            Canvas { context, canvasSize in
-                let cw = canvasSize.width / CGFloat(blocksW)
-                let ch = canvasSize.height / CGFloat(blocksH)
-                var path = Path()
-                if blocksW > 1 {
-                    for i in 1..<blocksW {
-                        path.move(to: CGPoint(x: CGFloat(i) * cw, y: 0))
-                        path.addLine(to: CGPoint(x: CGFloat(i) * cw, y: canvasSize.height))
-                    }
-                }
-                if blocksH > 1 {
-                    for i in 1..<blocksH {
-                        path.move(to: CGPoint(x: 0, y: CGFloat(i) * ch))
-                        path.addLine(to: CGPoint(x: canvasSize.width, y: CGFloat(i) * ch))
-                    }
-                }
-                // 白+黑双描边：亮图暗图上网格都看得见
-                context.stroke(path, with: .color(.black.opacity(0.55)), lineWidth: 3)
-                context.stroke(path, with: .color(.white.opacity(0.85)), lineWidth: 1.5)
             }
-            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(borderColor, lineWidth: 1))
             if selectedCol <= blocksW && selectedRow <= blocksH {
                 Rectangle()
-                    .stroke(accent, lineWidth: 3)
+                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 4)
+                    .overlay(Rectangle().strokeBorder(accent, lineWidth: 2))
                     .frame(width: cellW, height: cellH)
                     .offset(x: CGFloat(selectedCol - 1) * cellW,
                             y: CGFloat(selectedRow - 1) * cellH)
+                    .allowsHitTesting(false)
             }
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(borderColor, lineWidth: 1))
         .contentShape(Rectangle())
         .onTapGesture(coordinateSpace: .local) { location in
             Haptics.selection()
@@ -2906,7 +2970,7 @@ struct ContentView: View {
     /// 顶部标尺：刻度按块，数字标块序号（0 起，与预览图一致）。
     private func topRuler(width: CGFloat, blocks: Int) -> some View {
         let blocks = max(1, blocks)
-        let labelStep = blocks > 8 ? 4 : (blocks > 4 ? 2 : 1)
+        let labelStep = blocks > 12 ? 4 : (blocks > 6 ? 2 : 1)
         return ZStack(alignment: .topLeading) {
             ForEach(0...blocks, id: \.self) { i in
                 let x = width * CGFloat(i) / CGFloat(blocks)
@@ -2917,6 +2981,8 @@ struct ContentView: View {
                 if i % labelStep == 0 || i == blocks {
                     Text("\(i)")
                         .font(.system(size: 10))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(Color.primary.opacity(0.6))
                         .frame(width: 24, alignment: .center)
                         .offset(x: x - 12, y: 0)
@@ -2930,24 +2996,26 @@ struct ContentView: View {
     /// 左侧标尺：刻度按行。
     private func leftRuler(height: CGFloat, blocks: Int) -> some View {
         let blocks = max(1, blocks)
-        let labelStep = blocks > 8 ? 4 : (blocks > 4 ? 2 : 1)
+        let labelStep = blocks > 12 ? 4 : (blocks > 6 ? 2 : 1)
         return ZStack(alignment: .topLeading) {
             ForEach(0...blocks, id: \.self) { i in
                 let y = height * CGFloat(i) / CGFloat(blocks)
                 Rectangle()
                     .fill(Color.primary.opacity(0.6))
                     .frame(width: i % labelStep == 0 ? 9 : 5, height: 1)
-                    .offset(x: 15, y: y - 0.5)
+                    .offset(x: 19, y: y - 0.5)
                 if i % labelStep == 0 || i == blocks {
                     Text("\(i)")
                         .font(.system(size: 10))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(Color.primary.opacity(0.6))
-                        .frame(width: 14, alignment: .trailing)
+                        .frame(width: 18, alignment: .trailing)
                         .offset(x: 0, y: y - 6)
                 }
             }
         }
-        .frame(width: 24, height: height, alignment: .topLeading)
+        .frame(width: 28, height: height, alignment: .topLeading)
         .accessibilityHidden(true)
     }
 
@@ -3329,7 +3397,7 @@ struct ContentView: View {
     /// 滚动（不把格子压到 44pt 以下），选中格绿色显方块简称。
     private var presetSlotGrid: some View {
         ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 6) {
                     presetSlotRow(Array(9..<18))
                     presetSlotRow(Array(18..<27))
@@ -3338,12 +3406,17 @@ struct ContentView: View {
                     presetSlotRow(Array(0..<9))
                 }
                 .padding(.vertical, 2)
+                .padding(.bottom, 4)
             }
             .onAppear {
-                proxy.scrollTo(model.presetSlot, anchor: .center)
+                let col = model.presetSlot % 9
+                let anchor: UnitPoint = col <= 2 ? .leading : (col >= 6 ? .trailing : .center)
+                proxy.scrollTo(model.presetSlot, anchor: anchor)
             }
             .onChange(of: model.presetSlot) { _, slot in
-                proxy.scrollTo(slot, anchor: .center)
+                let col = slot % 9
+                let anchor: UnitPoint = col <= 2 ? .leading : (col >= 6 ? .trailing : .center)
+                proxy.scrollTo(slot, anchor: anchor)
             }
         }
     }
@@ -3429,7 +3502,8 @@ struct ContentView: View {
     private func segmentedRow<T: Hashable>(_ label: String,
                                            selection: Binding<T>,
                                            options: [(T, String)],
-                                           caption: String? = nil) -> some View {
+                                           caption: String? = nil,
+                                           unselectedBg: Color? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(label)
@@ -3456,7 +3530,8 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(ProButtonStyle(
-                        background: selection.wrappedValue == option.0 ? primaryBg : fieldBg,
+                        background: selection.wrappedValue == option.0
+                            ? primaryBg : (unselectedBg ?? fieldBg),
                         foreground: selection.wrappedValue == option.0 ? .white : .primary,
                         border: borderColor, horizontalPadding: 6))
                 }
@@ -3626,7 +3701,7 @@ struct ContentView: View {
 
         图片带透明区域时，透明处导入后会变成黑色（地图画没有透明像素），预览里看到的就是最终效果。
 
-        iPad 外接键盘快捷键：⌘O 打开存档、⌘S 保存副本、⌘↩ 导入生成、⌘R 旋转 90°、⇧⌘C 复制模板名、⌘0 缩放 100%、⌘= 放大、⌘- 缩小。
+        说明：为排查 iOS 26 启动闪退，当前版本暂未启用外接键盘快捷键与键盘「完成」栏；输入框可通过下滑页面收起键盘。
         """
     }
 
@@ -3679,7 +3754,11 @@ struct ContentView: View {
     }
 
     private var doneSheet: some View {
-        NavigationStack {
+        let innerUnselectedBg: Color = isDark
+            ? Color(.secondarySystemGroupedBackground)
+            : Color(.systemBackground)
+        let isInjectMode = model.writeMode == .inject
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(spacing: 10) {
@@ -3753,35 +3832,17 @@ struct ContentView: View {
                             options: SaveFormat.allCases.map {
                                 ($0, $0.shortLabel)
                             },
-                            caption: "默认跟随导入格式")
+                            caption: "默认跟随导入格式",
+                            unselectedBg: innerUnselectedBg)
                         Text("\(model.exportFormat.exportLabel) · "
-                             + "\(model.exportFormat.exportDetail) · "
-                             + model.plannedOutputName)
+                             + "\(model.exportFormat.exportDetail)")
                             .font(.caption)
                             .foregroundStyle(secondaryText)
-                        writeModeRow
-                        if let message = model.exportMessage {
-                            Label(message, systemImage: "checkmark.circle.fill")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(accent)
-                        }
-                        if let exportError = model.exportError {
-                            Label(exportError,
-                                  systemImage: "exclamationmark.triangle.fill")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(dangerText)
-                        }
-                        if let busy = model.busyMessage {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                Text(busy).font(.footnote)
-                                    .foregroundStyle(secondaryText)
-                            }
-                        }
+                        writeModeRow(unselectedBg: innerUnselectedBg)
                     }
                     .padding(16)
                     .background(fieldBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    if model.writeMode == .inject {
+                    if isInjectMode {
                         Button { confirmExportAction = 1 } label: {
                             Label(model.injected
                                   ? "已直接注入（可再注入）"
@@ -3796,26 +3857,15 @@ struct ContentView: View {
                                   || model.busyMessage != nil
                                   || model.result == nil)
                     }
-                    if model.canInject && model.backupAvailable {
-                        Button { confirmExportAction = 2 } label: {
-                            Label("恢复备份（.bak）",
-                                  systemImage: "arrow.counterclockwise")
-                        }
-                        .buttonStyle(ProButtonStyle(
-                            background: toolbarButtonBg,
-                            foreground: .primary,
-                            border: borderColor,
-                            fillWidth: true))
-                        .disabled(model.busyMessage != nil)
-                    }
                     Button { saveCopy() } label: {
                         Label(model.exportSaved ? "已保存新存档（可再保存）" : "保存新存档",
                               systemImage: "square.and.arrow.down")
                     }
-                    .buttonStyle(ProButtonStyle(background: primaryBg,
-                                                foreground: .white,
-                                                border: .clear,
-                                                fillWidth: true))
+                    .buttonStyle(ProButtonStyle(
+                        background: isInjectMode ? toolbarButtonBg : primaryBg,
+                        foreground: isInjectMode ? .primary : .white,
+                        border: isInjectMode ? borderColor : .clear,
+                        fillWidth: true))
                     .disabled(model.result == nil || model.busyMessage != nil)
                     Button { shareOutput() } label: {
                         Label(model.shared ? "已分享新存档（可再分享）" : "分享新存档",
@@ -3834,6 +3884,42 @@ struct ContentView: View {
                                                     border: borderColor,
                                                     fillWidth: true))
                         .disabled(model.result == nil || model.busyMessage != nil)
+                    if model.canInject && model.backupAvailable {
+                        Button { confirmExportAction = 2 } label: {
+                            Label("恢复备份（.bak）",
+                                  systemImage: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(ProButtonStyle(
+                            background: toolbarButtonBg,
+                            foreground: .primary,
+                            border: borderColor,
+                            fillWidth: true))
+                        .disabled(model.busyMessage != nil)
+                    }
+                    if let message = model.exportMessage {
+                        Label(message, systemImage: "checkmark.circle.fill")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(accent)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(greenBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    if let exportError = model.exportError {
+                        Label(exportError,
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(dangerText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(amberBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    if let busy = model.busyMessage {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(busy).font(.footnote)
+                                .foregroundStyle(secondaryText)
+                        }
+                    }
                     Button("再导入一张（换图 / 改名后继续）") { sheet = nil }
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(accent)
@@ -3890,7 +3976,7 @@ struct ContentView: View {
 
     /// 「写到哪里」自研分段行：默认另外导出；直接注入只对应用文件区
     /// 内文件可选，外部文件置灰并说明只能另外导出。
-    private var writeModeRow: some View {
+    private func writeModeRow(unselectedBg: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("写到哪里")
@@ -3913,7 +3999,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(ProButtonStyle(
                     background: model.writeMode == .exportCopy
-                        ? primaryBg : fieldBg,
+                        ? primaryBg : unselectedBg,
                     foreground: model.writeMode == .exportCopy
                         ? .white : .primary,
                     border: borderColor, horizontalPadding: 6))
@@ -3928,7 +4014,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(ProButtonStyle(
                     background: model.writeMode == .inject
-                        ? primaryBg : fieldBg,
+                        ? primaryBg : unselectedBg,
                     foreground: model.writeMode == .inject
                         ? .white : .primary,
                     border: borderColor, horizontalPadding: 6))
@@ -4243,7 +4329,10 @@ private struct FileBrowserView: View {
     private var secondaryText: Color { .secondary }
     private var accent: Color { isDark ? Color(rgb: 0x5BD47A) : Color(rgb: 0x0A6B3C) }
     private var primaryBg: Color { isDark ? Color(rgb: 0x257A3E) : Color(rgb: 0x127A42) }
-    private var toolbarButtonBg: Color { Color(.secondarySystemBackground) }
+    private var toolbarButtonBg: Color {
+        isDark ? Color(.tertiarySystemGroupedBackground)
+               : Color(.secondarySystemBackground)
+    }
     private var dangerText: Color { isDark ? Color(rgb: 0xFF6961) : Color(rgb: 0xC81E1E) }
     // 选中态用品牌绿（旧版是 Windows 蓝）
     private var selectedBg: Color { accent.opacity(isDark ? 0.26 : 0.15) }
@@ -4259,9 +4348,8 @@ private struct FileBrowserView: View {
     private var typeFilterLabel: String {
         if typeFilter == 1 { return "所有文件 (*.*)" }
         switch mode {
-        case .openSave: return "存档文件 (*.zip;*.mcworld)"
+        case .openSave, .saveCopy: return "存档文件 (*.zip;*.mcworld)"
         case .openImage: return "图片文件"
-        case .saveCopy: return "存档文件 (*.zip)"
         }
     }
 
@@ -4591,16 +4679,22 @@ private struct FileBrowserView: View {
             HStack(spacing: 8) {
                 ForEach(AppFiles.roots, id: \.name) { root in
                     let active = matchingRoot(of: currentDir)?.name == root.name
-                    Button(root.name) { currentDir = root.url }
-                        .font(.footnote.weight(active ? .semibold : .regular))
-                        .foregroundStyle(active ? Color.white : Color.primary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .background(active ? primaryBg : fieldBg, in: Capsule())
-                        .overlay(Capsule().stroke(borderColor, lineWidth: 1))
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(active ? .isSelected : [])
+                    Button {
+                        Haptics.selection()
+                        currentDir = root.url
+                    } label: {
+                        Text(root.name)
+                            .font(.footnote.weight(active ? .semibold : .regular))
+                            .foregroundStyle(active ? Color.white : Color.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(active ? primaryBg : fieldBg, in: Capsule())
+                            .overlay(Capsule().stroke(borderColor, lineWidth: 1))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 12)
@@ -4654,16 +4748,16 @@ private struct FileBrowserView: View {
     private func matchesMode(_ entry: BrowserEntry) -> Bool {
         let ext = entry.url.pathExtension.lowercased()
         switch mode {
-        case .openSave: return ext == "zip" || ext == "mcworld"
+        case .openSave, .saveCopy: return ext == "zip" || ext == "mcworld"
         case .openImage:
             return ["png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "bmp", "tiff", "img"]
                 .contains(ext)
-        case .saveCopy: return ext == "zip"
         }
     }
 
     private func columnHeader(narrow: Bool) -> some View {
         HStack(spacing: 8) {
+            Color.clear.frame(width: 20, height: 1)
             sortHeader("名称", key: .name)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if !narrow {
@@ -4671,8 +4765,9 @@ private struct FileBrowserView: View {
                 sortHeader("类型", key: .type).frame(width: 112, alignment: .leading)
             }
             sortHeader("大小", key: .size, alignment: .trailing).frame(width: 72, alignment: .trailing)
+            Color.clear.frame(width: 12, height: 1)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .frame(minHeight: 44)
         .background(sidebarBg)
         .overlay(alignment: .bottom) { Divider().overlay(borderColor) }
@@ -4717,26 +4812,29 @@ private struct FileBrowserView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if visibleEntries.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "folder")
-                    .font(.system(size: 36))
-                    .foregroundStyle(secondaryText)
-                Text(searchText.isEmpty ? "这个文件夹是空的" : "没有符合条件的文件")
-                    .foregroundStyle(secondaryText)
-                if searchText.isEmpty && mode == .openSave {
-                    Text("外部存档先用「文件 → 从文件 App 打开存档」导入一次，副本会出现在这里。")
-                        .font(.footnote)
+            ScrollView {
+                VStack(spacing: 10) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 36))
                         .foregroundStyle(secondaryText)
-                        .multilineTextAlignment(.center)
-                }
-                if searchText.isEmpty && mode == .openImage {
-                    Text("外部图片先从相册或文件选择一次，副本会出现在这里。")
-                        .font(.footnote)
+                    Text(searchText.isEmpty ? "这个文件夹是空的" : "没有符合条件的文件")
                         .foregroundStyle(secondaryText)
-                        .multilineTextAlignment(.center)
+                    if searchText.isEmpty && mode == .openSave {
+                        Text("外部存档先用「文件 → 从文件 App 打开存档」导入一次，副本会出现在这里。")
+                            .font(.footnote)
+                            .foregroundStyle(secondaryText)
+                            .multilineTextAlignment(.center)
+                    }
+                    if searchText.isEmpty && mode == .openImage {
+                        Text("外部图片先从相册或文件选择一次，副本会出现在这里。")
+                            .font(.footnote)
+                            .foregroundStyle(secondaryText)
+                            .multilineTextAlignment(.center)
+                    }
                 }
+                .padding(24)
+                .frame(maxWidth: .infinity)
             }
-            .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
@@ -4790,11 +4888,12 @@ private struct FileBrowserView: View {
                     .font(.footnote)
                     .foregroundStyle(secondaryText)
                     .frame(width: 72, alignment: .trailing)
-                if entry.isDirectory {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(secondaryText)
-                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(secondaryText)
+                    .opacity(entry.isDirectory ? 1 : 0)
+                    .frame(width: 12)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
             .frame(minHeight: 44)
@@ -4851,19 +4950,22 @@ private struct FileBrowserView: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(dangerText)
             }
-            // 窄屏：文件名一行、类型+按钮一行，不把输入框挤没
+            // 窄屏：文件名一行、类型一行、操作按钮一行，互不挤压
             if narrow {
                 fileNameRow
                 HStack(spacing: 10) {
                     typeFilterMenu
                     Spacer(minLength: 0)
-                    primaryButtons
                 }
                 if mode == .saveCopy {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         saveExtraButtons
                         Spacer(minLength: 0)
                     }
+                }
+                HStack(spacing: 10) {
+                    Spacer(minLength: 0)
+                    primaryButtons(narrow: true)
                 }
             } else {
                 HStack(spacing: 10) {
@@ -4875,7 +4977,7 @@ private struct FileBrowserView: View {
                         saveExtraButtons
                     }
                     Spacer()
-                    primaryButtons
+                    primaryButtons(narrow: false)
                 }
             }
         }
@@ -4972,26 +5074,25 @@ private struct FileBrowserView: View {
     }
 
     @ViewBuilder
-    private var primaryButtons: some View {
+    private func primaryButtons(narrow: Bool) -> some View {
         Button(mode == .saveCopy ? "保存" : "打开") { confirmPrimary() }
             .buttonStyle(ProButtonStyle(background: primaryBg,
                                         foreground: .white,
                                         border: .clear,
-                                        horizontalPadding: 28))
+                                        horizontalPadding: narrow ? 22 : 28))
             .disabled(!primaryEnabled)
         Button("取消") { onClose() }
             .buttonStyle(ProButtonStyle(background: toolbarButtonBg,
                                         foreground: .primary,
                                         border: borderColor,
-                                        horizontalPadding: 24))
+                                        horizontalPadding: narrow ? 20 : 24))
             .disabled(browserBusy)
     }
 
     private var defaultTypeLabel: String {
         switch mode {
-        case .openSave: return "存档文件 (*.zip;*.mcworld)"
+        case .openSave, .saveCopy: return "存档文件 (*.zip;*.mcworld)"
         case .openImage: return "图片文件"
-        case .saveCopy: return "存档文件 (*.zip)"
         }
     }
 

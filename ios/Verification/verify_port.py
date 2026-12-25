@@ -3433,8 +3433,8 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "18"' in project_yml,
-          "静态: 版本 v2.0.1 build 18")
+          and 'CURRENT_PROJECT_VERSION: "19"' in project_yml,
+          "静态: 版本 v2.0.1 build 19")
 
 
 # ================= 主流程 =================

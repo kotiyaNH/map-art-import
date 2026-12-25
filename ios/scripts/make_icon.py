@@ -19,7 +19,7 @@ d.rounded_rectangle([m, m, S-m, S-m], radius=72, fill=(232, 218, 175),
                     outline=(120, 90, 50), width=30)
 d.rounded_rectangle([m+52, m+52, S-m-52, S-m-52], radius=48,
                     outline=(150, 115, 65), width=12)
-for i in range(6):
+for i in range(5):
     px = 250 + i*96; py = S-300 - i*82
     d.ellipse([px, py, px+40, py+40], fill=(90, 60, 35))
 cx, cy = S-330, 300

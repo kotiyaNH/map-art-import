@@ -22,9 +22,8 @@
   选导出格式与写到哪里、
   保存 / 分享 / 直接注入）。
 - 界面：iOS 26 原生风（实色分层：栏 systemBackground 纯实色+发丝描边、
-  按钮 secondarySystemBackground 胶囊，两层色差分开；v0.2.1 闪退修复后
-  不用材质玻璃/hover/数字动画）、SF Symbols、系统分段控件/Menu、触感
-  反馈、硬件键盘快捷键 ⌘O/⌘S/⌘↩/⌘R 等，深浅模式持久化，拼图设置与
+  按钮深浅模式分层胶囊；v0.2.1 闪退修复后不用材质玻璃/hover/数字动画，
+  快捷键与键盘「完成」栏暂缓恢复）、SF Symbols、触感反馈、深浅模式持久化，拼图设置与
   命名自动记住（进程被杀重开还在；已选存档/图片需重新选）。
   iPad 按宽度三档布局：≥1024pt 双面板内嵌三栏、700–1023pt 右面板内嵌
   左面板抽屉、窄宽（iPhone/Split View）双抽屉，画布优先不被挤没；
@@ -54,7 +53,7 @@
 - zip 解压 / 打包：`App/ZipArchive.swift`，无第三方库，中央目录解析 +
   Compression 框架流式 inflate/deflate，CRC32 校验，路径穿越防护。
 - 工程：XcodeGen（`project.yml`），包名 `ci.kz.kotiya.mapart`，最低 iOS 26，
-  版本 2.0.1 (18)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
+  版本 2.0.1 (19)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
 - 构建：`.github/workflows/ios.yml`（仓库根目录），macos + Xcode 26，未签名 IPA
   （需自签名安装），产物名 `map-art-import-ios`。
-- 图标：`scripts/make_icon.py` 生成（深绿底 + 展示框地图画 + 网格线）。
+- 图标：`scripts/make_icon.py` 生成（像素地形满幅底 + 内嵌羊皮纸藏宝图 + 虚线路径与红叉）。
