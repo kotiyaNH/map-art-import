@@ -20,9 +20,7 @@
 
 ## 许可证
 
-GPL-3.0，见 `LICENSE`；加解密引擎移植自 kotiyaNH/save-decrypt，
-见 `THIRD_PARTY_NOTICES.md`。非官方工具，与 Mojang/Microsoft/网易无关。画质（原图/均衡/省体积）、适配（裁剪/留边/拉伸）、
-背板（平滑石头/石英块/无）均为选项；结构模板名与地图画名称可单独自定义（可中文）。
+本项目以 [PolyForm Noncommercial License 1.0.0](LICENSE) 提供，并附带排除 Anthropic 的附加条款：仅限非商业用途，商用需另行取得作者书面授权；Anthropic, PBC 及其关联方、代理人未获任何授权。第三方组件按其各自许可证使用。
 
 ## 签名说明
 
