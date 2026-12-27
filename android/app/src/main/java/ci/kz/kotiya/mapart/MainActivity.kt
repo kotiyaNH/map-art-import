@@ -20,7 +20,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,18 +33,15 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
@@ -71,6 +67,28 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import io.github.neoruaa.glasmio.core.GlassColors
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.core.glasmioColorScheme
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
+import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
+import io.github.neoruaa.glasmio.ui.GlasmioSlider
+import io.github.neoruaa.glasmio.ui.GlasmioSliderTrackConfiguration
+import io.github.neoruaa.glasmio.ui.GlasmioSwitch
+import ui.feice.mochi.basic.MochiProgressBar
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
+import ui.feice.mochi.theme.ColorSchemeMode
+import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.ThemeController
 import ci.kz.kotiya.mapart.engine.MapArtEngine
 import ci.kz.kotiya.mapart.engine.SaveCryptoEngine
 import kotlinx.coroutines.CancellationException
@@ -860,30 +878,10 @@ private fun App() {
         2 -> true
         else -> isSystemInDarkTheme()
     }
-    // 同步 iOS 界面语言：浅纯白/深纯黑底、grouped 灰面板、绿强调。
-    // 布局层主要走 proPalette(dark)，这里给对话框/输入框等 Material 组件兜底同色。
-    val scheme = if (dark) darkColorScheme(
-        primary = Color(0xFF30D158), onPrimary = Color.White,
-        primaryContainer = Color(0xFF24402E), onPrimaryContainer = Color(0xFF8FE3AE),
-        tertiaryContainer = Color(0xFF4A3A12), onTertiaryContainer = Color(0xFFF2D38A),
-        background = Color(0xFF000000), onBackground = Color(0xFFFFFFFF),
-        surface = Color(0xFF1C1C1E), onSurface = Color(0xFFFFFFFF),
-        surfaceVariant = Color(0xFF2C2C2E), onSurfaceVariant = Color(0xFF98989F),
-        error = Color(0xFFFF6961),
-        outline = Color(0xFF38383A), outlineVariant = Color(0xFF2C2C2E)
-    ) else lightColorScheme(
-        primary = Color(0xFF1F9D4D), onPrimary = Color.White,
-        primaryContainer = Color(0xFFDCF0E4), onPrimaryContainer = Color(0xFF0E5C34),
-        tertiaryContainer = Color(0xFFFDF3D6), onTertiaryContainer = Color(0xFF92600A),
-        background = Color(0xFFFFFFFF), onBackground = Color(0xFF000000),
-        surface = Color(0xFFF2F2F7), onSurface = Color(0xFF000000),
-        surfaceVariant = Color(0xFFE9E9EB), onSurfaceVariant = Color(0xFF6C6C70),
-        error = Color(0xFFFF3B30),
-        outline = Color(0xFFD1D1D6), outlineVariant = Color(0xFFE5E5EA)
-    )
-    // 状态栏/导航栏图标明暗必须跟应用主题走：平台主题是深色的
-    // Theme.Material（默认白色图标），浅色界面下白图标落在近白背景上
-    // 等于看不见；深浅切换（uiMode 在 configChanges 里、不重建）也要即时翻。
+    // 双库桥接同一套橙线色：Glasmio 管玻璃面（accent 深橙），
+    // Mochi 管主题令牌与正文（种子色陶土橙、静态配色不取壁纸色，
+    // 保证橙线身份不被 Monet 带偏）。同屏只留 Glasmio 一套玻璃采样：
+    // 橙线画在 sampledContent，玻璃按钮/底栏在 overlay 折射它。
     val view = LocalView.current
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -891,12 +889,54 @@ private fun App() {
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
     }
-    MaterialTheme(colorScheme = scheme) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            MainScreen(dark, themeMode) { mode ->
-                themeMode = mode
-                mapArtPrefs(appCtx).edit().putInt("theme_mode", mode).apply()
-            }
+    val pal = orangePalette(dark)
+    GlasmioTheme(
+        isDark = dark,
+        colorScheme = glasmioColorScheme(dark, Orange.Deep),
+        colors = GlassColors(
+            isDark = dark,
+            accent = Orange.Deep,
+            content = pal.text,
+            secondaryContent = pal.muted,
+            container = pal.panelBg.copy(alpha = 0.62f),
+            prominentContainer = Orange.Deep.copy(alpha = 0.88f),
+            subtleStroke = pal.border,
+            groupedBackground = pal.appBg,
+            elevatedBackground = pal.panelBg,
+            separator = pal.border,
+            tertiaryContent = pal.muted,
+            destructive = pal.closeRed
+        )
+    ) {
+        val mochiController = remember(themeMode) {
+            ThemeController(
+                when (themeMode) {
+                    1 -> ColorSchemeMode.Light
+                    2 -> ColorSchemeMode.Dark
+                    else -> ColorSchemeMode.System
+                },
+                keyColor = Orange.Line
+            )
+        }
+        MochiTheme(
+            controller = mochiController,
+            systemBarAppearance = false
+        ) {
+            GlasmioBackdropHost(
+                modifier = Modifier.fillMaxSize(),
+                sampledContent = {
+                    Box(Modifier.fillMaxSize().background(pal.appBg)) {
+                        OrangeLines(dark)
+                    }
+                },
+                overlayContent = {
+                    MainScreen(dark, themeMode) { mode ->
+                        themeMode = mode
+                        mapArtPrefs(appCtx).edit()
+                            .putInt("theme_mode", mode).apply()
+                    }
+                }
+            )
         }
     }
 }
@@ -1190,7 +1230,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         if (step == 1 && (work.worldDir == null || image == null)) step = 0
     }
 
-    // ---------- 文件对话框回调（Windows 式自研对话框，见 FileDialog.kt） ----------
+    // ---------- 文件对话框回调（橙线自研对话框，见 FileDialog.kt） ----------
     // 对话框确认后关对话框再走原流程；忙碌中打不开对话框（openFileDialog 挡）。
 
     fun openSaveFile(
@@ -1939,7 +1979,13 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         pickerOpen = false
     }
 
-    // ---------- 电脑专业软件风 UI 状态（布局层专用，不碰导入逻辑） ----------
+    // 开屏引导：首次只自动看一遍（prefs 记），设置里可重看
+    var showOnboarding by remember {
+        mutableStateOf(
+            !mapArtPrefs(ctx).getBoolean("onboarding_seen", false))
+    }
+    var showSettings by remember { mutableStateOf(false) }
+    // ---------- 橙线 UI 状态（布局层专用，不碰导入逻辑） ----------
     var showLeft by rememberSaveable { mutableStateOf(true) }
     var showRight by rememberSaveable { mutableStateOf(true) }
     var drawerLeft by remember { mutableStateOf(false) }
@@ -1959,7 +2005,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     var confirmKind by remember { mutableStateOf<String?>(null) }
     var infoTitle by remember { mutableStateOf<String?>(null) }
     var infoBody by remember { mutableStateOf("") }
-    val pal = proPalette(dark)
+    val pal = orangePalette(dark)
     val activity = ctx as? Activity
     val selValid = selRow in 0 until gridH && selCol in 0 until gridW
     val importReady = busy == null && !rotating && !pickerOpen &&
@@ -2277,7 +2323,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         if (out == null || !out.isFile) {
             error = "导出文件不在了，重新导入一次再保存"
         } else {
-            // 先关完成页再开文件对话框：完成页是 AlertDialog，
+            // 先关完成页再开文件对话框：完成页是对话框，
             // 不关会把文件对话框盖住、保存点不到
             step = 0
             openFileDialog(
@@ -2439,7 +2485,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
     }
 
-    // ---------- 电脑专业软件风布局 ----------
+    // ---------- 橙线布局（手机底栏 / 平板三栏） ----------
     // safeContent = 状态栏+导航栏+刘海+键盘的并集：内容不钻到栏底下，
     // 键盘弹起时容器收缩、右面板滚动区能把输入框滚出来（edge-to-edge 下
     // adjustResize 不再缩窗口，没这层键盘会盖住模板名输入框）。
@@ -2480,7 +2526,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             maxWidth >= 720.dp -> 292.dp
             else -> 264.dp
         }
-        val windowKeyW = if (maxWidth < 420.dp) 44.dp else 52.dp
+        val windowKeyW = if (maxWidth < 420.dp) 48.dp else 52.dp
         SideEffect {
             layoutWide = wide
             layoutMedium = medium
@@ -2499,23 +2545,19 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         // ---------- 标题栏：图标 + 文档名 + 窗口三键（真功能） ----------
         val titleBar: @Composable () -> Unit = {
             Row(
-                Modifier.fillMaxWidth().height(44.dp)
-                    .padding(start = 12.dp),
+                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .padding(start = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier.size(28.dp).clip(CircleShape)
-                        .background(pal.accent),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("图", color = Color.White, fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold)
+                Column(Modifier.weight(1f).orangeRise(0)) {
+                    Text("地图画导入",
+                        color = pal.text, fontSize = 26.sp,
+                        fontFamily = Orange.Serif,
+                        fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("$effectiveArt · v" + BuildConfig.VERSION_NAME,
+                        color = pal.muted, fontSize = 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(Modifier.width(10.dp))
-                Text("地图画导入 — $effectiveArt.mapart",
-                    Modifier.weight(1f), color = pal.text, fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
                 // — 最小化：退到桌面（不 finish，状态全保留）
                 WindowKey("—", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
                     activity?.moveTaskToBack(true)
@@ -2542,7 +2584,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ProMenu("文件", pal, listOf(
+                OrangeMenu("文件", pal, listOf(
                     MenuEntry("打开存档…（Ctrl+O）", enabled = canPick) { openSave() },
                     MenuEntry("系统选择存档…", enabled = canPick) {
                         openSaveSystem()
@@ -2559,7 +2601,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         else confirmKind = "exit"
                     }
                 ))
-                ProMenu("编辑", pal, listOf(
+                OrangeMenu("编辑", pal, listOf(
                     MenuEntry("旋转 90°（Ctrl+R）",
                         enabled = image != null && busy == null && !rotating) {
                         rotateImage()
@@ -2569,7 +2611,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     },
                     MenuEntry("重置设置") { confirmKind = "reset" }
                 ))
-                ProMenu("导入", pal, listOf(
+                OrangeMenu("导入", pal, listOf(
                     MenuEntry("导入生成（Ctrl+Enter）", enabled = importReady) { doImport() },
                     MenuEntry("查看导入结果", enabled = work.result != null) {
                         step = 2
@@ -2585,7 +2627,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                 "预计是估算值，实际增量以导入完成后的结果为准。")
                     }
                 ))
-                ProMenu("导出", pal, listOf(
+                OrangeMenu("导出", pal, listOf(
                     MenuEntry("保存副本…（Ctrl+S）", enabled = hasOutput) { doSave() },
                     MenuEntry("分享…", enabled = hasOutput) { doShare() },
                     MenuEntry("直接注入原存档…", enabled = hasOutput) {
@@ -2604,7 +2646,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         copyTemplateName(tpl, announce = true)
                     }
                 ))
-                ProMenu("视图", pal, listOf(
+                OrangeMenu("视图", pal, listOf(
                     MenuEntry(if (wide) "左面板（项目）" else "左面板（项目）…",
                         checked = if (wide) showLeft else drawerLeft) {
                         if (wide) showLeft = !showLeft
@@ -2641,7 +2683,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         onThemeMode(2)
                     }
                 ))
-                ProMenu("工具", pal, listOf(
+                OrangeMenu("工具", pal, listOf(
                     MenuEntry("按图片比例推荐尺寸", enabled = image != null) {
                         recommendedSize()
                     },
@@ -2673,7 +2715,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         confirmKind = "clear"
                     }
                 ))
-                ProMenu("帮助", pal, listOf(
+                OrangeMenu("帮助", pal, listOf(
+                    MenuEntry("设置…") { showSettings = true },
+                    MenuEntry("重看开屏引导") { showOnboarding = true },
+                    MenuEntry(""),
                     MenuEntry("使用说明") {
                         showInfo("使用说明",
                             "1）打开存档：网易加密 zip / 解密 zip / .mcworld 都能选，" +
@@ -2729,7 +2774,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         ToolBtn("恢复文件对话框", pal, primary = true,
                             enabled = true) { dialogMinimized = false }
                     }
-                    if (!wide) {
+                    // 手机走底部玻璃导航，工具栏只在平板竖屏留项目/属性
+                    if (medium) {
                         ToolBtn("项目", pal, primary = false, enabled = true) {
                             drawerLeft = !drawerLeft; drawerRight = false
                         }
@@ -2772,9 +2818,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         // ---------- 左面板：项目树 + 地图块图层格 ----------
         val leftPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
             Column(
-                modifier.clip(RoundedCornerShape(24.dp))
+                modifier.clip(MochiRoundedRectangle(24.dp))
                     .background(pal.panelBg)
-                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+                    .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
                     .then(
                         if (overlay) Modifier.clickable(
                             interactionSource = remember {
@@ -2783,7 +2829,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         else Modifier
                     )
                     .verticalScroll(rememberScrollState())
-                    .padding(12.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2870,7 +2916,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             Box(
                                 Modifier.weight(1f)
                                     .height(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(MochiRoundedRectangle(12.dp))
                                     .hoverHighlight(
                                         if (sel) pal.accent else pal.tileBg,
                                         if (sel) pal.accent else pal.selBg)
@@ -2904,7 +2950,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         val canvasArea: @Composable (Modifier) -> Unit = { modifier ->
             BoxWithConstraints(
                 modifier.background(pal.canvasBg)
-                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+                    .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
             ) {
                 // 画布底纹：细网格，像专业软件的画布背景
                 androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
@@ -2967,10 +3013,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         if (!compactCanvas) RulerV(pal, dispH, imgH)
                         Box(
                             Modifier.size(imgW, imgH)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(MochiRoundedRectangle(8.dp))
                                 .background(pal.panelBg)
                                 .border(1.dp, pal.border,
-                                    RoundedCornerShape(8.dp))
+                                    MochiRoundedRectangle(8.dp))
                                 .pointerInput(imgW, imgH) {
                                     val imgWpx = imgW.toPx()
                                     val imgHpx = imgH.toPx()
@@ -3110,9 +3156,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         Modifier.align(Alignment.Center)
                             .padding(horizontal = 16.dp)
                             .widthIn(max = 440.dp)
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(MochiRoundedRectangle(24.dp))
                             .background(pal.panelBg.copy(alpha = 0.96f))
-                            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+                            .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
                             .padding(horizontal = 24.dp, vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -3161,8 +3207,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                 }
                             }
                         } else {
-                            CircularProgressIndicator(
-                                Modifier.size(28.dp), color = pal.accent)
+                            MochiProgressBar(
+                                Modifier.width(160.dp), color = Orange.Line)
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 if (p == null) "预览生成中…"
@@ -3178,9 +3224,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         "预览更新中…",
                         Modifier.align(Alignment.TopCenter)
                             .padding(top = 10.dp)
-                            .clip(RoundedCornerShape(percent = 50))
+                            .clip(MochiCapsule)
                             .background(pal.panelBg.copy(alpha = 0.92f))
-                            .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
+                            .border(1.dp, pal.border, MochiCapsule)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         color = pal.muted, fontSize = 13.sp, maxLines = 1)
                 }
@@ -3190,9 +3236,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         // ---------- 右属性面板 ----------
         val rightPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
             Column(
-                modifier.clip(RoundedCornerShape(24.dp))
+                modifier.clip(MochiRoundedRectangle(24.dp))
                     .background(pal.panelBg)
-                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+                    .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
                     .then(
                         if (overlay) Modifier.clickable(
                             interactionSource = remember {
@@ -3201,7 +3247,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         else Modifier
                     )
                     .verticalScroll(rememberScrollState())
-                    .padding(12.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3210,29 +3256,29 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         WindowKey("✕", pal.muted, hoverColor = pal.selBg) { drawerRight = false }
                     }
                 }
-                StepperRowPro(pal, "宽（块）", gridW) {
+                StepperRow(pal, "宽（块）", gridW) {
                     gridW = it.coerceIn(1, 16)
                 }
-                StepperRowPro(pal, "高（块）", gridH) {
+                StepperRow(pal, "高（块）", gridH) {
                     gridH = it.coerceIn(1, 16)
                 }
-                SegmentedRowPro(pal, "画质", listOf("原图", "均衡", "省体积"),
+                SegmentedRow(pal, "画质", listOf("原图", "均衡", "省体积"),
                     // 恢复出异常值时 indexOf=-1 会无选中态，与实际按
                     // 均衡(5)估算/导入不一致，兜底到均衡
                     listOf(8, 5, 4).indexOf(quantBits).takeIf { it >= 0 } ?: 1) {
                     quantBits = listOf(8, 5, 4)[it]
                 }
-                SegmentedRowPro(pal, "适配", listOf("裁剪", "留边", "拉伸"),
+                SegmentedRow(pal, "适配", listOf("裁剪", "留边", "拉伸"),
                     adapt.ordinal) {
                     adapt = Adapt.entries[it]
                 }
                 if (adapt == Adapt.FIT) {
-                    SegmentedRowPro(pal, "边色", listOf("平均色", "黑", "白"),
+                    SegmentedRow(pal, "边色", listOf("平均色", "黑", "白"),
                         borderChoice) {
                         borderChoice = it
                     }
                 }
-                SegmentedRowPro(pal, "背板", listOf("平滑石", "石英", "无"),
+                SegmentedRow(pal, "背板", listOf("平滑石", "石英", "无"),
                     listOf(MapArtEngine.Backing.SMOOTH_STONE,
                         MapArtEngine.Backing.QUARTZ,
                         MapArtEngine.Backing.NONE).indexOf(backing)
@@ -3241,14 +3287,16 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         MapArtEngine.Backing.QUARTZ,
                         MapArtEngine.Backing.NONE)[it]
                 }
-                OutlinedTextField(templateName, { templateName = it.take(256) },
-                    label = { Text("结构模板名（可中文）") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(percent = 50),
-                    isError = (templateError != null &&
+                Text("模板名（可中文）", color = pal.muted, fontSize = 13.sp)
+                MochiTextField(
+                    value = templateName,
+                    onValueChange = { templateName = it.take(256) },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "mapart:海报1",
+                    singleLine = true,
+                    error = if ((templateError != null &&
                         templateName.isNotBlank()) ||
-                        (templateTaken && !pendingMatches),
-                    colors = proFieldColors(pal))
+                        (templateTaken && !pendingMatches)) "" else null)
                 when {
                     pendingMatches -> Text(
                         "地图画已写入副本，点导入只会重新打包",
@@ -3256,25 +3304,27 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     work.pendingResult != null -> Text(
                         "副本里已有一张之前写入的地图画：换名导入会把它一起带上，" +
                             "想只要这一张就重新选原存档",
-                        color = MaterialTheme.colorScheme.error,
+                        color = pal.closeRed,
                         fontSize = 13.sp)
                     templateTaken -> Text(
                         "存档里已有同名模板，换个名字",
-                        color = MaterialTheme.colorScheme.error,
+                        color = pal.closeRed,
                         fontSize = 13.sp)
                     templateError != null && templateName.isNotBlank() -> Text(
                         templateError,
-                        color = MaterialTheme.colorScheme.error,
+                        color = pal.closeRed,
                         fontSize = 13.sp)
                 }
-                OutlinedTextField(artName, { artName = it.take(256) },
-                    label = { Text("地图画名称（可中文）") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(percent = 50),
-                    isError = artError != null,
-                    colors = proFieldColors(pal))
+                Text("地图画名（可中文）", color = pal.muted, fontSize = 13.sp)
+                MochiTextField(
+                    value = artName,
+                    onValueChange = { artName = it.take(256) },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "海报1",
+                    singleLine = true,
+                    error = if (artError != null) "" else null)
                 if (artError != null) {
-                    Text(artError, color = MaterialTheme.colorScheme.error,
+                    Text(artError, color = pal.closeRed,
                         fontSize = 13.sp)
                 }
                 Text(
@@ -3291,15 +3341,13 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         Text("开启后导入时写入玩家背包，默认关",
                             color = pal.muted, fontSize = 13.sp)
                     }
-                    Switch(
+                    GlasmioSwitch(
                         checked = presetEnabled,
                         onCheckedChange = { setPresetEnabled(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedTrackColor = pal.accent,
-                            checkedThumbColor = Color.White,
-                            uncheckedTrackColor = pal.btnBg,
-                            uncheckedThumbColor = pal.muted,
-                            uncheckedBorderColor = pal.border))
+                        onTintColor = Orange.Deep,
+                        modifier = Modifier.semantics {
+                            contentDescription = "背包预置方块开关"
+                        })
                 }
                 if (presetEnabled) {
                     Text("方块类型", color = pal.muted, fontSize = 13.sp,
@@ -3311,7 +3359,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                 val sel = block.first == presetBlockId
                                 Box(
                                     Modifier.weight(1f).height(44.dp)
-                                        .clip(RoundedCornerShape(percent = 50))
+                                        .clip(MochiCapsule)
                                         .hoverHighlight(
                                             if (sel) pal.accent else pal.btnBg,
                                             if (sel) pal.accent else pal.selBg)
@@ -3339,19 +3387,23 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         }
                     }
                     if (presetBlockId == "minecraft:structure_block") {
-                        OutlinedTextField(
+                        Text("结构名（默认填本次模板名）",
+                            color = pal.muted, fontSize = 13.sp)
+                        MochiTextField(
                             value = if (presetStructureFollow) normalizedTemplate
                                 else presetStructureName,
-                            onValueChange = { setPresetStructure(it.take(256), follow = false) },
-                            label = { Text("结构名（默认填本次模板名）") },
-                            singleLine = true, modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(percent = 50),
-                            isError = presetStructureError != null,
-                            colors = proFieldColors(pal))
+                            onValueChange = {
+                                setPresetStructure(it.take(256), follow = false)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = normalizedTemplate,
+                            singleLine = true,
+                            error = if (presetStructureError != null) ""
+                                else null)
                         when {
                             presetStructureError != null -> Text(
                                 presetStructureError,
-                                color = MaterialTheme.colorScheme.error,
+                                color = pal.closeRed,
                                 fontSize = 13.sp)
                             presetStructureFollow -> Text(
                                 "已预设为加载模式并填好尺寸，跟随本次模板名；改了就用改的",
@@ -3360,15 +3412,13 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                 Text("用上面填的结构名（留空跟随模板名）",
                                     color = pal.muted, fontSize = 13.sp,
                                     modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
+                                GlassGhostButton("恢复跟随", pal) {
                                     setPresetStructure("", follow = true)
-                                }) {
-                                    Text("恢复跟随", color = pal.accentText)
                                 }
                             }
                         }
                     }
-                    StepperRowPro(pal, "数量", presetCount,
+                    StepperRow(pal, "数量", presetCount,
                         minValue = 1, maxValue = 64) {
                         setPresetCount(it)
                     }
@@ -3376,7 +3426,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         color = pal.muted, fontSize = 13.sp,
                         fontWeight = FontWeight.Bold)
                     // 36 格：上 27 背包（9..35）+ 下 9 快捷栏（0..8），
-                    // 与游戏背包同布局；选中格绿底显方块简称。
+                    // 与游戏背包同布局；选中格橙底显方块简称。
                     val presetShort = PRESET_BLOCKS
                         .firstOrNull { it.first == presetBlockId }?.third ?: "结"
                     listOf(9..17, 18..26, 27..35, 0..8).forEachIndexed { rowIdx, slots ->
@@ -3387,7 +3437,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                 val sel = slot == presetSlot
                                 Box(
                                     Modifier.weight(1f).height(44.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(MochiRoundedRectangle(10.dp))
                                         .hoverHighlight(
                                             if (sel) pal.accent else pal.btnBg,
                                             if (sel) pal.accent else pal.selBg)
@@ -3427,42 +3477,25 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 if (missingHint != null && busy == null) {
                     Text(missingHint, color = pal.muted, fontSize = 13.sp)
                 }
-                Button(
-                    onClick = { doImport() },
-                    enabled = importReady,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    shape = RoundedCornerShape(percent = 50),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = pal.accent, contentColor = Color.White,
-                        disabledContainerColor = pal.btnBg,
-                        disabledContentColor = pal.muted)
-                ) { Text("导入生成", fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold) }
-                OutlinedButton(
-                    onClick = { doSave() },
-                    enabled = hasOutputFile && busy == null &&
-                        !pickerOpen,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(percent = 50),
-                    border = BorderStroke(1.dp, pal.border),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = pal.text,
-                        disabledContentColor = pal.muted)
-                ) { Text("保存副本", fontSize = 15.sp) }
-                OutlinedButton(
-                    onClick = { doShare() },
+                GlassPrimaryButton(
+                    "导入生成", enabled = importReady,
+                    modifier = Modifier.fillMaxWidth()
+                ) { doImport() }
+                GlassGhostButton(
+                    "保存副本", pal,
+                    enabled = hasOutputFile && busy == null && !pickerOpen,
+                    modifier = Modifier.fillMaxWidth()
+                ) { doSave() }
+                GlassGhostButton(
+                    "分享", pal,
                     enabled = hasOutputFile && busy == null,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(percent = 50),
-                    border = BorderStroke(1.dp, pal.border),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = pal.text,
-                        disabledContentColor = pal.muted)
-                ) { Text("分享", fontSize = 15.sp) }
+                    modifier = Modifier.fillMaxWidth()
+                ) { doShare() }
                 if (work.result != null) {
-                    TextButton(onClick = { step = 2 },
+                    GlassGhostButton(
+                        "查看导入结果", pal,
                         modifier = Modifier.align(Alignment.CenterHorizontally)
-                    ) { Text("查看导入结果", color = pal.accentText) }
+                    ) { step = 2 }
                 }
                 Text("完成页可选导出格式；默认另外导出，直接注入带 .bak 备份",
                     color = pal.muted, fontSize = 12.sp)
@@ -3490,20 +3523,13 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier.size(10.dp).clip(CircleShape)
-                        .background(
-                            if (busy != null) Color(0xFFE8A33D)
-                            else pal.accent)
-                )
-                Spacer(Modifier.width(8.dp))
                 Text(statusText, Modifier.weight(1f), color = pal.text,
                     fontSize = 13.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
                 if (dialogMinimized) {
                     Text(
                         "恢复文件对话框",
-                        Modifier.clip(RoundedCornerShape(12.dp))
+                        Modifier.clip(MochiRoundedRectangle(12.dp))
                             .hoverHighlight(pal.selBg, pal.dialogSelBg)
                             .clickable { dialogMinimized = false }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3535,26 +3561,22 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             }
         }
 
-        // iOS 同步：实色标题/菜单栏 + 三栏大圆角面板卡 + 状态细条，
-        // 卡片间留 12dp 间距、发丝描边分层。
-        val cardShape = RoundedCornerShape(24.dp)
+        // 橙线布局：底色与游荡线在 sampled 层，这里透明透出；
+        // 正文面板 Mochi 实色卡，菜单/底栏 Glasmio 玻璃。
+        val cardShape = MochiRoundedRectangle(24.dp)
         Column(
-            Modifier.fillMaxSize().background(pal.appBg).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.fillMaxSize()
+                .padding(horizontal = if (wide) 24.dp else 16.dp,
+                    vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Box(
-                Modifier.fillMaxWidth().shadow(2.dp, cardShape).clip(cardShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(pal.titleGradStart, pal.titleGradEnd)))
-                    .border(1.dp, pal.border, cardShape)
-            ) { titleBar() }
+            titleBar()
             // 菜单栏永不藏：tinyH（矮屏）也保留，只藏工具栏，
             // 否则打开存档/导入等功能在矮屏上没有任何入口
             Column(
-                Modifier.fillMaxWidth().shadow(2.dp, cardShape)
+                Modifier.fillMaxWidth().orangeRise(1)
                     .clip(cardShape)
-                    .background(pal.menuBg)
+                    .background(pal.menuBg.copy(alpha = 0.72f))
                     .border(1.dp, pal.border, cardShape)
             ) {
                 menuBar()
@@ -3564,28 +3586,91 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 }
             }
             Row(
-                Modifier.weight(1f).fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Modifier.weight(1f).fillMaxWidth().orangeRise(2),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 if (wide && showLeft) {
                     leftPanel(
                         Modifier.width(leftPanelW).fillMaxHeight()
-                            .shadow(2.dp, cardShape).clip(cardShape), false)
+                            .clip(cardShape), false)
                 }
                 canvasArea(
                     Modifier.weight(1f).fillMaxHeight()
-                        .shadow(2.dp, cardShape).clip(cardShape))
+                        .clip(cardShape))
                 if ((wide || medium) && showRight) {
                     rightPanel(
                         Modifier.width(rightPanelW).fillMaxHeight()
-                            .shadow(2.dp, cardShape).clip(cardShape), false)
+                            .clip(cardShape), false)
                 }
             }
-            Box(
-                Modifier.fillMaxWidth().shadow(2.dp, cardShape).clip(cardShape)
-                    .background(pal.menuBg)
-                    .border(1.dp, pal.border, cardShape)
-            ) { statusBar() }
+            if (wide || medium) {
+                Box(
+                    Modifier.fillMaxWidth().clip(cardShape)
+                        .background(pal.menuBg.copy(alpha = 0.72f))
+                        .border(1.dp, pal.border, cardShape)
+                ) { statusBar() }
+            } else {
+                // 手机悬浮玻璃底栏：项目/画布/属性/设置。
+                // 只占自身高度，不铺满全屏吞触摸，顶部按钮照常可点。
+                GlassSurface(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                    shape = MochiCapsule,
+                    emphasis = GlassEmphasis.Regular
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val navItems = listOf("项目", "画布", "属性", "设置")
+                        val navSelected = when {
+                            showSettings -> 3
+                            drawerLeft -> 0
+                            drawerRight -> 2
+                            else -> 1
+                        }
+                        navItems.forEachIndexed { i, label ->
+                            val sel = i == navSelected
+                            Box(
+                                Modifier.weight(1f).heightIn(min = 52.dp)
+                                    .clip(MochiCapsule)
+                                    .background(
+                                        if (sel) Orange.Line
+                                            .copy(alpha = 0.22f)
+                                        else Color.Transparent)
+                                    .semantics {
+                                        selected = sel
+                                        contentDescription = label
+                                    }
+                                    .clickable(role = Role.Button) {
+                                        when (i) {
+                                            0 -> {
+                                                drawerLeft = !drawerLeft
+                                                drawerRight = false
+                                            }
+                                            1 -> {
+                                                drawerLeft = false
+                                                drawerRight = false
+                                            }
+                                            2 -> {
+                                                drawerRight = !drawerRight
+                                                drawerLeft = false
+                                            }
+                                            else -> showSettings = true
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    label, fontSize = 14.sp,
+                                    color = if (sel) pal.accentText
+                                        else pal.text,
+                                    fontWeight = if (sel) FontWeight.Bold
+                                        else FontWeight.Normal)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 窄屏：左右面板收成抽屉式覆盖层，画布为主
@@ -3598,10 +3683,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             leftPanel(
                 Modifier.align(Alignment.CenterStart).fillMaxHeight()
                     .width(minOf(320.dp, maxWidth * 0.86f))
-                    .shadow(8.dp, RoundedCornerShape(
-                        topEnd = 28.dp, bottomEnd = 28.dp))
-                    .clip(RoundedCornerShape(
-                        topEnd = 28.dp, bottomEnd = 28.dp)), true)
+                    )
+                    .clip(MochiRoundedRectangle(28.dp)), true)
         }
         if (!wide && !medium && drawerRight) {
             Box(Modifier.fillMaxSize()
@@ -3612,14 +3695,12 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             rightPanel(
                 Modifier.align(Alignment.CenterEnd).fillMaxHeight()
                     .width(minOf(340.dp, maxWidth * 0.88f))
-                    .shadow(8.dp, RoundedCornerShape(
-                        topStart = 28.dp, bottomStart = 28.dp))
-                    .clip(RoundedCornerShape(
-                        topStart = 28.dp, bottomStart = 28.dp)), true)
+                    )
+                    .clip(MochiRoundedRectangle(28.dp)), true)
         }
-        // Windows 式文件对话框（最小化时保留状态不画，工具栏可恢复）
+        // 橙线文件对话框（最小化时保留状态不画，工具栏可恢复）
         fileDialog?.let { request ->
-            WindowsFileDialog(
+            MapArtFileDialog(
                 request = request,
                 pal = pal,
                 minimized = dialogMinimized,
@@ -3641,6 +3722,43 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
     }
 
+    // ---------- 设置（主题 / 重看引导 / 说明 / 关于） ----------
+    if (showSettings) {
+        OrangeDialog(
+            pal = pal, title = "设置",
+            onDismiss = { showSettings = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("主题", fontWeight = FontWeight.Bold, color = pal.text)
+                SegmentedRow(
+                    pal, "主题",
+                    listOf("跟随系统", "浅色", "深色"),
+                    themeMode
+                ) { onThemeMode(it) }
+                GlassGhostButton(
+                    "重看开屏引导", pal,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    showSettings = false
+                    showOnboarding = true
+                }
+                Text(
+                    "地图画导入 v" + BuildConfig.VERSION_NAME +
+                        " · 三格式自动识别 · 默认另外导出",
+                    color = pal.muted, fontSize = 13.sp)
+            }
+        }
+    }
+
+    // ---------- 开屏引导三帧（首次一遍，设置可重看） ----------
+    if (showOnboarding) {
+        OnboardingOverlay(dark, pal) {
+            mapArtPrefs(ctx).edit()
+                .putBoolean("onboarding_seen", true).apply()
+            showOnboarding = false
+        }
+    }
+
     // ---------- 导入完成对话框（原完成页内容全保留） ----------
     if (step == 2 && work.result != null) {
         // 显示与复制用同一份模板名（恢复场景 resultTemplate 可能为空、
@@ -3649,17 +3767,19 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             work.result?.templateName ?: ""
         }
         val r = work.result
-        AlertDialog(
-            onDismissRequest = { step = 0 },
-            title = { Text("导入完成") },
-            text = {
+        OrangeDialog(
+            pal = pal, title = "导入完成",
+            onDismiss = { step = 0 },
+            confirmLabel = "再导入一张",
+            onConfirm = { step = 0 },
+            dismissLabel = null
+        ) {
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Column(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(MochiRoundedRectangle(24.dp))
                             .background(pal.selBg)
                             .padding(horizontal = 16.dp, vertical = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3681,47 +3801,40 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             color = pal.accentText,
                             textAlign = TextAlign.Center)
                     }
-                    Button(
-                        onClick = { copyTemplateName(tpl, announce = false) },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = pal.accent,
-                            contentColor = Color.White)
-                    ) {
-                        Text(if (copied) "已复制模板名" else "复制模板名",
-                            fontSize = 16.sp)
-                    }
-                    InfoRow("地图画", "${work.resultArt} · " +
+                    GlassPrimaryButton(
+                        if (copied) "已复制模板名" else "复制模板名",
+                        modifier = Modifier.fillMaxWidth()
+                    ) { copyTemplateName(tpl, announce = false) }
+                    InfoRow(pal, "地图画", "${work.resultArt} · " +
                         "${work.resultGridW * work.resultGridH} 张" +
                         if (work.resultGridW > 0 && work.resultGridH > 0 &&
                             !(work.resultGridW == 1 && work.resultGridH == 1))
                             "（1-1…${work.resultGridH}-${work.resultGridW}）"
                         else "")
-                    InfoRow("背板", backingLabel(work.resultBacking))
+                    InfoRow(pal, "背板", backingLabel(work.resultBacking))
                     // 预计 vs 实际：预计用导入那一刻的快照
                     // （resultEstimate），之后改设置不回改；
                     // 快照为 -1（当时没算出来/旧版恢复）就只显示实际
-                    InfoRow("体积增量", r?.let {
+                    InfoRow(pal, "体积增量", r?.let {
                         "+${fmtBytes(it.dbDeltaBytes)}" +
                             if (work.resultEstimate >= 0)
                                 "（预计 +${fmtBytes(work.resultEstimate)}）"
                             else ""
                     } ?: "—")
                     if (r != null) {
-                        InfoRow("地图记录",
+                        InfoRow(pal, "地图记录",
                             "新建 ${r.newMapCount} 条 · 复用 ${r.reusedMapCount} 条")
                     }
                     // 背包预置结果：成功写方块名+格子位置，跳过写原因；
                     // 没开启预置时 presetReport 为 null、不显示这一行
                     r?.presetReport?.takeIf { it.isNotBlank() }?.let { report ->
-                        InfoRow("背包预置", report)
+                        InfoRow(pal, "背包预置", report)
                     }
                     work.outputFile?.name?.takeIf { it.isNotBlank() }?.let {
-                        InfoRow("输出文件", it)
+                        InfoRow(pal, "输出文件", it)
                     }
-                    InfoRow("导入格式", saveFormatLabel(work.sourceFormat))
-                    InfoRow("用法", "结构方块填模板名加载")
+                    InfoRow(pal, "导入格式", saveFormatLabel(work.sourceFormat))
+                    InfoRow(pal, "用法", "结构方块填模板名加载")
                     // 导出格式三选一：默认跟随导入格式，点选即按新格式重打包
                     Text("导出格式（默认跟随导入格式）",
                         fontWeight = FontWeight.Bold, color = pal.text)
@@ -3732,7 +3845,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     SaveFormat.entries.forEach { fmtOption ->
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(MochiRoundedRectangle(16.dp))
                                 .background(
                                     if (work.outputFormat == fmtOption) {
                                         pal.selBg
@@ -3746,11 +3859,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            RadioButton(
-                                selected = work.outputFormat == fmtOption,
-                                onClick = { repackExport(fmtOption) },
-                                enabled = busy == null && !pickerOpen &&
-                                    hasOutputFile)
+                            Text(if (work.outputFormat == fmtOption) "✓" else "○", color = pal.accentText,
+                                fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(saveFormatLabel(fmtOption),
                                     fontWeight = FontWeight.Bold,
@@ -3767,7 +3878,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         color = pal.text)
                     Row(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(MochiRoundedRectangle(16.dp))
                             .background(
                                 if (!destinationInject) pal.selBg else pal.btnBg)
                             .clickable(enabled = busy == null) {
@@ -3776,10 +3887,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RadioButton(
-                            selected = !destinationInject,
-                            onClick = { destinationInject = false },
-                            enabled = busy == null)
+                        Text(if (!destinationInject) "✓" else "○", color = pal.accentText,
+                                fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 12.dp))
                         Column(Modifier.weight(1f)) {
                             Text("另外导出（默认）",
                                 fontWeight = FontWeight.Bold, color = pal.text)
@@ -3789,7 +3899,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     }
                     Row(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(MochiRoundedRectangle(16.dp))
                             .background(
                                 if (destinationInject) pal.selBg else pal.btnBg)
                             .clickable(enabled = busy == null) {
@@ -3798,10 +3908,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RadioButton(
-                            selected = destinationInject,
-                            onClick = { destinationInject = true },
-                            enabled = busy == null)
+                        Text(if (destinationInject) "✓" else "○", color = pal.accentText,
+                                fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 12.dp))
                         Column(Modifier.weight(1f)) {
                             Text("直接注入原存档",
                                 fontWeight = FontWeight.Bold, color = pal.text)
@@ -3816,20 +3925,15 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     work.backupPath?.takeIf { File(it).isFile }?.let { bakPath ->
                         Text("备份：$bakPath（保留最近一份 .bak）",
                             color = pal.muted, fontSize = 13.sp)
-                        OutlinedButton(
-                            onClick = { requestRestore() },
+                        GlassGhostButton(
+                            "恢复备份（.bak）", pal,
                             enabled = busy == null && !pickerOpen,
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            shape = RoundedCornerShape(percent = 50),
-                            border = BorderStroke(1.dp, pal.border),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = pal.text,
-                                disabledContentColor = pal.muted)
-                        ) { Text("恢复备份（.bak）", fontSize = 15.sp) }
+                            modifier = Modifier.fillMaxWidth()
+                        ) { requestRestore() }
                     }
                     Column(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(MochiRoundedRectangle(24.dp))
                             .background(pal.warnBg)
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -3840,49 +3944,27 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                             "结构方块需要创造 / OP 才能拿。",
                             color = pal.warnText, fontSize = 14.sp)
                     }
-                    Button(
-                        onClick = {
-                            if (destinationInject) requestInject() else doSave()
-                        },
+                    GlassPrimaryButton(
+                        if (destinationInject) "直接注入原存档…"
+                        else "保存副本",
                         enabled = busy == null && !pickerOpen &&
                             hasOutputFile,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = pal.accent,
-                            contentColor = Color.White,
-                            disabledContainerColor = pal.btnBg,
-                            disabledContentColor = pal.muted)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            if (destinationInject) {
-                                "直接注入原存档…"
-                            } else {
-                                "保存副本"
-                            },
-                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        if (destinationInject) requestInject() else doSave()
                     }
-                    OutlinedButton(
-                        onClick = { doShare() },
+                    GlassGhostButton(
+                        "分享副本", pal,
                         enabled = busy == null && hasOutputFile,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(percent = 50),
-                        border = BorderStroke(1.dp, pal.border),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = pal.text,
-                            disabledContentColor = pal.muted)
-                    ) { Text("分享副本", fontSize = 15.sp) }
+                        modifier = Modifier.fillMaxWidth()
+                    ) { doShare() }
                     Text(
                         "另外导出默认名：" +
                             (work.outputFile?.name ?: "—") +
                             "；直接注入会先备份原文件为 .bak，失败自动恢复",
                         color = pal.muted, fontSize = 13.sp)
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { step = 0 }) { Text("再导入一张") }
-            }
-        )
+        }
     }
 
     // ---------- 二次确认（退出 / 重置设置 / 清空已选） ----------
@@ -3901,30 +3983,23 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             else -> "已选的存档副本和图片都会清掉（原存档不动），" +
                 "导入结果也一并清除，需要重新选择。"
         }
-        AlertDialog(
-            onDismissRequest = { confirmKind = null },
-            title = { Text(title) },
-            text = { Text(body) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmKind = null
-                    when (kind) {
-                        "exit" -> activity?.finish()
-                        "reset" -> resetSettings()
-                        else -> clearSelections()
-                    }
-                }) {
-                    Text(when (kind) {
-                        "exit" -> "退出"
-                        "reset" -> "重置"
-                        else -> "清空"
-                    })
-                }
+        OrangeDialog(
+            pal = pal, title = title,
+            onDismiss = { confirmKind = null },
+            confirmLabel = when (kind) {
+                "exit" -> "退出"
+                "reset" -> "重置"
+                else -> "清空"
             },
-            dismissButton = {
-                TextButton(onClick = { confirmKind = null }) { Text("取消") }
+            onConfirm = {
+                confirmKind = null
+                when (kind) {
+                    "exit" -> activity?.finish()
+                    "reset" -> resetSettings()
+                    else -> clearSelections()
+                }
             }
-        )
+        ) { Text(body, color = pal.text) }
     }
 
     // ---------- 直接注入二次确认 ----------
@@ -3936,10 +4011,15 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         } else {
             "${work.saveName}.bak（与原存档同目录）"
         }
-        AlertDialog(
-            onDismissRequest = { showInjectConfirm = false },
-            title = { Text("直接注入原存档？") },
-            text = {
+        OrangeDialog(
+            pal = pal, title = "直接注入原存档？",
+            onDismiss = { showInjectConfirm = false },
+            confirmLabel = "直接注入",
+            onConfirm = {
+                showInjectConfirm = false
+                doInject()
+            }
+        ) {
                 Text(
                     "将把地图画写回原存档「$targetLabel」" +
                         "（${saveFormatLabel(work.outputFormat)}），原文件会被替换。\n\n" +
@@ -3953,227 +4033,159 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         } else {
                             ""
                         })
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showInjectConfirm = false
-                    doInject()
-                }) { Text("直接注入") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showInjectConfirm = false }) {
-                    Text("取消")
-                }
-            }
-        )
+        }
     }
 
     // ---------- 恢复备份二次确认 ----------
     if (showRestoreConfirm) {
-        AlertDialog(
-            onDismissRequest = { showRestoreConfirm = false },
-            title = { Text("恢复备份？") },
-            text = {
+        OrangeDialog(
+            pal = pal, title = "恢复备份？",
+            onDismiss = { showRestoreConfirm = false },
+            confirmLabel = "恢复备份",
+            onConfirm = {
+                showRestoreConfirm = false
+                doRestore()
+            }
+        ) {
                 Text(
                     "将用备份 ${work.backupPath ?: ""} 覆盖原存档" +
                         "「${work.saveName}」，注入的地图画会随之消失。" +
                         "备份 .bak 本身保留，可再次恢复。")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showRestoreConfirm = false
-                    doRestore()
-                }) { Text("恢复备份") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRestoreConfirm = false }) {
-                    Text("取消")
-                }
-            }
-        )
+        }
     }
 
     // ---------- 存档来源选择（本应用对话框 / 系统选择器） ----------
     if (showSaveSource) {
-        AlertDialog(
-            onDismissRequest = { showSaveSource = false },
-            title = { Text("打开存档") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val options = if (savePickerPref == 2) {
-                        listOf(2, 1)
-                    } else {
-                        listOf(1, 2)
-                    }
-                    options.forEach { pref ->
-                        val isSystem = pref == 2
-                        Button(
-                            onClick = {
-                                showSaveSource = false
-                                if (isSystem) openSaveSystem()
-                                else openSaveInApp()
-                            },
-                            modifier = Modifier.fillMaxWidth().height(52.dp),
-                            shape = RoundedCornerShape(percent = 50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (savePickerPref == pref) {
-                                    pal.accent
-                                } else {
-                                    pal.btnBg
-                                },
-                                contentColor = if (savePickerPref == pref) {
-                                    Color.White
-                                } else {
-                                    pal.text
-                                })
+        OrangeDialog(
+            pal = pal, title = "打开存档",
+            onDismiss = { showSaveSource = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val options = if (savePickerPref == 2) listOf(2, 1)
+                    else listOf(1, 2)
+                options.forEach { pref ->
+                    val isSystem = pref == 2
+                    val label = (if (isSystem) "系统文件选择器"
+                        else "本应用文件对话框") +
+                        if (savePickerPref == pref) " · 上次用的" else ""
+                    if (savePickerPref == pref) {
+                        GlassPrimaryButton(
+                            label, modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                (if (isSystem) {
-                                    "系统文件选择器"
-                                } else {
-                                    "本应用文件对话框"
-                                }) + if (savePickerPref == pref) {
-                                    " · 上次用的"
-                                } else {
-                                    ""
-                                },
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold)
+                            showSaveSource = false
+                            if (isSystem) openSaveSystem()
+                            else openSaveInApp()
+                        }
+                    } else {
+                        GlassGhostButton(
+                            label, pal, modifier = Modifier.fillMaxWidth()
+                        ) {
+                            showSaveSource = false
+                            if (isSystem) openSaveSystem()
+                            else openSaveInApp()
                         }
                     }
-                    Text(
-                        "网易加密 zip / 解密 zip / .mcworld 都能选，按 db 魔数" +
-                            "自动识别；系统选择器免所有文件访问，直接注入靠" +
-                            "选文件时拿到的写回授权。",
-                        color = pal.muted, fontSize = 13.sp)
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showSaveSource = false }) {
-                    Text("取消")
-                }
+                Text(
+                    "网易加密 zip / 解密 zip / .mcworld 都能选，三格式" +
+                        "自动识别、加密自动解密；系统选择器免所有文件" +
+                        "访问，直接注入靠选文件时拿到的写回授权。",
+                    color = pal.muted, fontSize = 13.sp)
             }
-        )
+        }
     }
 
     // ---------- 图片来源选择（本应用对话框 / 系统选择器） ----------
     if (showImageSource) {
-        AlertDialog(
-            onDismissRequest = { showImageSource = false },
-            title = { Text("选择图片") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val options = if (imagePickerPref == 2) {
-                        listOf(2, 1)
-                    } else {
-                        listOf(1, 2)
-                    }
-                    options.forEach { pref ->
-                        val isSystem = pref == 2
-                        Button(
-                            onClick = {
-                                showImageSource = false
-                                if (isSystem) openImageSystem()
-                                else openImageInApp()
-                            },
-                            modifier = Modifier.fillMaxWidth().height(52.dp),
-                            shape = RoundedCornerShape(percent = 50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (imagePickerPref == pref) {
-                                    pal.accent
-                                } else {
-                                    pal.btnBg
-                                },
-                                contentColor = if (imagePickerPref == pref) {
-                                    Color.White
-                                } else {
-                                    pal.text
-                                })
+        OrangeDialog(
+            pal = pal, title = "选择图片",
+            onDismiss = { showImageSource = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val options = if (imagePickerPref == 2) listOf(2, 1)
+                    else listOf(1, 2)
+                options.forEach { pref ->
+                    val isSystem = pref == 2
+                    val label = (if (isSystem) "系统图片选择器（相册）"
+                        else "本应用文件对话框") +
+                        if (imagePickerPref == pref) " · 上次用的" else ""
+                    if (imagePickerPref == pref) {
+                        GlassPrimaryButton(
+                            label, modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                (if (isSystem) {
-                                    "系统图片选择器（相册）"
-                                } else {
-                                    "本应用文件对话框"
-                                }) + if (imagePickerPref == pref) {
-                                    " · 上次用的"
-                                } else {
-                                    ""
-                                },
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold)
+                            showImageSource = false
+                            if (isSystem) openImageSystem()
+                            else openImageInApp()
+                        }
+                    } else {
+                        GlassGhostButton(
+                            label, pal, modifier = Modifier.fillMaxWidth()
+                        ) {
+                            showImageSource = false
+                            if (isSystem) openImageSystem()
+                            else openImageInApp()
                         }
                     }
-                    Text("系统选择器免授权、直接从相册选；" +
-                        "本应用对话框可浏览任意文件夹里的图片。",
-                        color = pal.muted, fontSize = 13.sp)
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showImageSource = false }) {
-                    Text("取消")
-                }
+                Text("系统选择器免授权、直接从相册选；" +
+                    "本应用对话框可浏览任意文件夹里的图片。",
+                    color = pal.muted, fontSize = 13.sp)
             }
-        )
+        }
     }
 
     // ---------- 说明类对话框（菜单：预计增量/去重/使用说明/关于） ----------
     infoTitle?.let { title ->
-        AlertDialog(
-            onDismissRequest = { infoTitle = null },
-            title = { Text(title) },
-            text = {
-                Text(infoBody,
-                    Modifier.verticalScroll(rememberScrollState()))
-            },
-            confirmButton = {
-                TextButton(onClick = { infoTitle = null }) { Text("知道了") }
-            }
-        )
+        OrangeDialog(
+            pal = pal, title = title,
+            onDismiss = { infoTitle = null },
+            confirmLabel = "知道了",
+            onConfirm = { infoTitle = null },
+            dismissLabel = null
+        ) { Text(infoBody, color = pal.text) }
     }
 
     busy?.let { msg ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text("处理中") },
-            text = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(28.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Text(msg)
+        OrangeDialog(
+            pal = pal, title = "处理中",
+            onDismiss = {},
+            confirmLabel = if (busyCanCancel) {
+                if (cancelRequested) "正在取消…" else "取消"
+            } else null,
+            onConfirm = if (busyCanCancel) {
+                {
+                    cancelled.set(true)
+                    cancelRequested = true
+                    busy = "正在取消…"
                 }
-            },
-            confirmButton = {
-                if (busyCanCancel) {
-                    TextButton(
-                        onClick = {
-                            cancelled.set(true)
-                            cancelRequested = true
-                            busy = "正在取消…"
-                        },
-                        enabled = !cancelRequested
-                    ) { Text(if (cancelRequested) "正在取消…" else "取消") }
-                }
+            } else null,
+            confirmEnabled = !cancelRequested,
+            dismissLabel = null
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                MochiProgressBar(
+                    Modifier.fillMaxWidth(), color = Orange.Line)
+                Text(msg, color = pal.text)
             }
-        )
+        }
     }
     notice?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { notice = null },
-            title = { Text("完成") },
-            text = { Text(msg) },
-            confirmButton = { TextButton(onClick = { notice = null }) { Text("知道了") } }
-        )
+        OrangeDialog(
+            pal = pal, title = "完成",
+            onDismiss = { notice = null },
+            confirmLabel = "知道了",
+            onConfirm = { notice = null },
+            dismissLabel = null
+        ) { Text(msg, color = pal.text) }
     }
     error?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { error = null },
-            title = { Text("出问题了") },
-            text = { Text(msg) },
-            confirmButton = { TextButton(onClick = { error = null }) { Text("知道了") } }
-        )
+        OrangeDialog(
+            pal = pal, title = "出问题了",
+            onDismiss = { error = null },
+            confirmLabel = "知道了",
+            onConfirm = { error = null },
+            dismissLabel = null
+        ) { Text(msg, color = pal.text) }
     }
 }
 
@@ -4204,45 +4216,42 @@ private fun presetBlockLabel(blockId: String): String =
 private fun presetSlotLabel(slot: Int): String =
     if (slot < 9) "快捷栏第 ${slot + 1} 格" else "背包第 ${slot - 8} 格"
 
-/** iOS 同步配色：浅纯白底/深纯黑底、栏实色、面板 grouped 灰、发丝描边。
- *  muted 用 iOS 次级标签色（深 #98989F / 浅 #6C6C70），面板底上可读。 */
-internal class ProPalette(
-    val appBg: Color, val titleBg: Color, val menuBg: Color,
+/** 橙线配色：浅奶油纸 / 深暖黑、正文实色卡、陶土橙强调。
+ *  与 Mochi 主题种子色、Glasmio accent 同源（见 Orange 令牌）。 */
+internal class OrangePalette(
+    val appBg: Color, val menuBg: Color,
     val panelBg: Color, val canvasBg: Color, val btnBg: Color,
     val border: Color, val text: Color, val muted: Color,
     val accent: Color, val accentText: Color, val selBg: Color,
     val tileBg: Color, val inputBg: Color, val gridLine: Color,
     val warnBg: Color, val warnText: Color, val closeRed: Color,
-    val titleGradStart: Color, val titleGradEnd: Color,
     val navBg: Color, val dialogBg: Color, val dialogSelBg: Color
 )
 
-internal fun proPalette(dark: Boolean): ProPalette = if (dark) ProPalette(
-    appBg = Color(0xFF000000), titleBg = Color(0xFF000000),
-    menuBg = Color(0xFF000000), panelBg = Color(0xFF1C1C1E),
-    canvasBg = Color(0xFF000000), btnBg = Color(0xFF2C2C2E),
-    border = Color(0xFF38383A), text = Color(0xFFFFFFFF),
-    muted = Color(0xFF98989F), accent = Color(0xFF1F9D4D),
-    accentText = Color(0xFF30D158), selBg = Color(0xFF1E3A28),
-    tileBg = Color(0xFF1E3A28), inputBg = Color(0xFF2C2C2E),
+internal fun orangePalette(dark: Boolean): OrangePalette = if (dark) OrangePalette(
+    appBg = Orange.WarmBlack,
+    menuBg = Orange.WarmBlack, panelBg = Color(0xFF292524),
+    canvasBg = Color(0xFF211D1B), btnBg = Color(0xFF3A332E),
+    border = Color(0xFF453C35), text = Color(0xFFF5F0E8),
+    muted = Color(0xFFB8A99A), accent = Orange.Deep,
+    accentText = Color(0xFFF0B48E), selBg = Color(0xFF4A2E20),
+    tileBg = Color(0xFF3A2A20), inputBg = Color(0xFF332C27),
     gridLine = Color(0x1FFFFFFF), warnBg = Color(0xFF4A3A12),
     warnText = Color(0xFFF2D38A), closeRed = Color(0xFFFF6961),
-    titleGradStart = Color(0xFF000000), titleGradEnd = Color(0xFF000000),
-    navBg = Color(0xFF1C1C1E), dialogBg = Color(0xFF1C1C1E),
-    dialogSelBg = Color(0xFF123A5C)
-) else ProPalette(
-    appBg = Color(0xFFFFFFFF), titleBg = Color(0xFFFFFFFF),
-    menuBg = Color(0xFFFFFFFF), panelBg = Color(0xFFF2F2F7),
-    canvasBg = Color(0xFFFFFFFF), btnBg = Color(0xFFE9E9EB),
-    border = Color(0xFFD1D1D6), text = Color(0xFF000000),
-    muted = Color(0xFF6C6C70), accent = Color(0xFF1F9D4D),
-    accentText = Color(0xFF1B7A3D), selBg = Color(0xFFDCF0E4),
-    tileBg = Color(0xFFE2EFE6), inputBg = Color(0xFFFFFFFF),
+    navBg = Color(0xFF292524), dialogBg = Color(0xFF292524),
+    dialogSelBg = Color(0xFF4A2E20)
+) else OrangePalette(
+    appBg = Orange.Cream,
+    menuBg = Orange.Cream, panelBg = Color(0xFFFFFFFF),
+    canvasBg = Color(0xFFF3EFE6), btnBg = Color(0xFFF0E9DE),
+    border = Color(0xFFE3D9CB), text = Color(0xFF292524),
+    muted = Color(0xFF7A6F63), accent = Orange.Deep,
+    accentText = Orange.Deep, selBg = Color(0xFFF7E3D3),
+    tileBg = Color(0xFFF3E7D8), inputBg = Color(0xFFFFFFFF),
     gridLine = Color(0x14000000), warnBg = Color(0xFFFDF3D6),
-    warnText = Color(0xFF7A4D00), closeRed = Color(0xFFFF3B30),
-    titleGradStart = Color(0xFFFFFFFF), titleGradEnd = Color(0xFFFFFFFF),
-    navBg = Color(0xFFF2F2F7), dialogBg = Color(0xFFFFFFFF),
-    dialogSelBg = Color(0xFFE1F0FF)
+    warnText = Color(0xFF7A4D00), closeRed = Color(0xFFD64541),
+    navBg = Color(0xFFFFFFFF), dialogBg = Color(0xFFFFFFFF),
+    dialogSelBg = Color(0xFFF7E3D3)
 )
 
 private class MenuEntry(
@@ -4252,45 +4261,46 @@ private class MenuEntry(
     val action: () -> Unit = {}
 )
 
-/** 菜单栏一项：点开下拉，空 label 是分隔线。 */
+/** 菜单栏一项：Glasmio 玻璃菜单，空 label 是分隔线。 */
 @Composable
-private fun ProMenu(label: String, pal: ProPalette, items: List<MenuEntry>) {
+private fun OrangeMenu(label: String, pal: OrangePalette, items: List<MenuEntry>) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        Box(
-            Modifier.height(40.dp).clip(RoundedCornerShape(percent = 50))
-                .hoverHighlight(pal.btnBg, pal.selBg)
-                .clickable { expanded = true }
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(label, color = pal.text, fontSize = 15.sp)
+    val separators = items.count { it.label.isEmpty() }
+    GlasmioMenu(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        itemCount = items.size - separators,
+        separatorCount = separators,
+        reserveCheckmarkSpace = true,
+        anchor = { onClick ->
+            Box(
+                Modifier.heightIn(min = 48.dp).clip(MochiCapsule)
+                    .hoverHighlight(pal.btnBg, pal.selBg)
+                    .clickable { onClick() }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(label, color = pal.text, fontSize = 15.sp)
+            }
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = pal.panelBg
-        ) {
-            items.forEach { item ->
-                if (item.label.isEmpty()) {
-                    HorizontalDivider(color = pal.border)
-                } else {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                (if (item.checked) "✓ " else "　 ") + item.label,
-                                fontSize = 15.sp)
-                        },
-                        enabled = item.enabled,
-                        colors = MenuDefaults.itemColors(
-                            textColor = pal.text,
-                            disabledTextColor = pal.muted),
-                        onClick = {
-                            expanded = false
-                            item.action()
-                        }
-                    )
-                }
+    ) { _, close ->
+        items.forEach { item ->
+            if (item.label.isEmpty()) {
+                Box(
+                    Modifier.fillMaxWidth().height(1.dp)
+                        .padding(horizontal = 16.dp)
+                        .background(pal.border)
+                )
+            } else {
+                GlasmioMenuItem(
+                    title = item.label,
+                    onClick = {
+                        close()
+                        item.action()
+                    },
+                    checked = if (item.checked) true else null,
+                    enabled = item.enabled
+                )
             }
         }
     }
@@ -4307,7 +4317,7 @@ internal fun Modifier.hoverHighlight(base: Color, hover: Color): Modifier {
         .hoverable(interaction)
 }
 
-/** 标题栏窗口键 / 状态栏缩放键：圆形按钮，44dp 高触摸区。 */
+/** 标题栏窗口键 / 状态栏缩放键：圆形按钮，热区至少 48dp。 */
 @Composable
 internal fun WindowKey(
     symbol: String, color: Color, width: androidx.compose.ui.unit.Dp = 52.dp,
@@ -4315,12 +4325,13 @@ internal fun WindowKey(
     onClick: () -> Unit
 ) {
     Box(
-        Modifier.size(width = width, height = 44.dp)
-            .clickable { onClick() },
+        Modifier.size(width = width, height = 48.dp)
+            .semantics { contentDescription = symbol }
+            .clickable(role = Role.Button) { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Box(
-            Modifier.size(36.dp).clip(CircleShape)
+            Modifier.size(38.dp).clip(CircleShape)
                 .hoverHighlight(hoverColor, hoverColor),
             contentAlignment = Alignment.Center
         ) {
@@ -4329,59 +4340,57 @@ internal fun WindowKey(
     }
 }
 
-/** 工具栏按钮：44dp 高，手指尺寸。 */
+/** 工具栏按钮：Glasmio 玻璃，主操作 Prominent 深橙。 */
 @Composable
 private fun ToolBtn(
-    label: String, pal: ProPalette, primary: Boolean, enabled: Boolean,
+    label: String, pal: OrangePalette, primary: Boolean, enabled: Boolean,
     onClick: () -> Unit
 ) {
-    Button(
-        onClick = onClick, enabled = enabled,
-        modifier = Modifier.height(if (primary) 52.dp else 44.dp),
-        shape = RoundedCornerShape(percent = 50),
-        contentPadding = PaddingValues(
-            horizontal = if (primary) 24.dp else 18.dp, vertical = 0.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (primary) pal.accent else pal.btnBg,
-            contentColor = if (primary) Color.White else pal.text,
-            disabledContainerColor = pal.btnBg.copy(alpha = 0.5f),
-            disabledContentColor = pal.muted)
+    GlasmioButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = if (primary) 56.dp else 48.dp),
+        emphasis = if (primary) GlassEmphasis.Prominent
+            else GlassEmphasis.Regular,
+        size = GlasmioButtonSize.Large,
+        enabled = enabled
     ) {
-        Text(label, fontSize = 15.sp, maxLines = 1,
-            fontWeight = if (primary) FontWeight.Bold else FontWeight.Normal)
+        Text(
+            label, fontSize = 15.sp, maxLines = 1,
+            color = when {
+                !enabled -> pal.muted
+                primary -> Color.White
+                else -> pal.text
+            },
+            fontWeight = if (primary) FontWeight.Bold else FontWeight.Normal
+        )
     }
 }
 
 @Composable
-private fun HLine(pal: ProPalette) {
+private fun HLine(pal: OrangePalette) {
     Box(Modifier.fillMaxWidth().height(1.dp).background(pal.border))
 }
 
 @Composable
-private fun VLine(pal: ProPalette) {
-    Box(Modifier.width(1.dp).fillMaxHeight().background(pal.border))
-}
-
-@Composable
 private fun SectionTitle(
-    text: String, pal: ProPalette, modifier: Modifier = Modifier
+    text: String, pal: OrangePalette, modifier: Modifier = Modifier
 ) {
     Text(text, modifier, color = pal.muted, fontSize = 13.sp,
         fontWeight = FontWeight.Bold)
 }
 
-/** 项目树一行：图标 + 文字，选中绿底，可点。 */
+/** 项目行：图标 + 文字，选中橙底，热区至少 48dp。 */
 @Composable
 private fun TreeRow(
-    pal: ProPalette, icon: String, text: String, selected: Boolean,
+    pal: OrangePalette, icon: String, text: String, selected: Boolean,
     muted: Boolean, onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clip(MochiRoundedRectangle(16.dp))
             .hoverHighlight(
                 if (selected) pal.selBg else Color.Transparent, pal.selBg)
-            .clickable { onClick() }
+            .clickable(role = Role.Button) { onClick() }
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -4395,116 +4404,94 @@ private fun TreeRow(
 }
 
 @Composable
-private fun TreeChild(pal: ProPalette, text: String) {
+private fun TreeChild(pal: OrangePalette, text: String) {
     Text(text, Modifier.padding(start = 28.dp, top = 2.dp, bottom = 2.dp),
         color = pal.text, fontSize = 14.sp, maxLines = 1,
         overflow = TextOverflow.Ellipsis)
 }
 
-/** 属性面板只读值行：标签 + 灰底值框。 */
+/** 属性只读值行：标签 + 实色值框（Mochi 正文面）。 */
 @Composable
-private fun PropValueRow(pal: ProPalette, label: String, value: String) {
+private fun PropValueRow(pal: OrangePalette, label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = pal.muted, fontSize = 14.sp,
             modifier = Modifier.width(76.dp))
-        Box(
-            Modifier.weight(1f).heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(pal.inputBg)
-                .border(1.dp, pal.border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            contentAlignment = Alignment.CenterStart
+        MochiSurface(
+            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+            shape = MochiRoundedRectangle(14.dp),
+            color = pal.inputBg,
+            contentColor = pal.text
         ) {
-            Text(value, color = pal.text, fontSize = 14.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun StepperRowPro(
-    pal: ProPalette, label: String, value: Int,
-    minValue: Int = 1, maxValue: Int = 16, onChange: (Int) -> Unit
-) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = pal.muted, fontSize = 14.sp,
-            modifier = Modifier.width(76.dp))
-        OutlinedButton(
-            onClick = { onChange(value - 1) }, enabled = value > minValue,
-            modifier = Modifier.size(width = 52.dp, height = 44.dp),
-            contentPadding = PaddingValues(0.dp),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, pal.border),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = pal.text, disabledContentColor = pal.muted)
-        ) { Text("−", fontSize = 20.sp) }
-        Box(
-            Modifier.weight(1f).height(44.dp).padding(horizontal = 6.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(pal.inputBg)
-                .border(1.dp, pal.border, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("$value", color = pal.text, fontSize = 17.sp,
-                fontWeight = FontWeight.Bold)
-        }
-        OutlinedButton(
-            onClick = { onChange(value + 1) }, enabled = value < maxValue,
-            modifier = Modifier.size(width = 52.dp, height = 44.dp),
-            contentPadding = PaddingValues(0.dp),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, pal.border),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = pal.text, disabledContentColor = pal.muted)
-        ) { Text("＋", fontSize = 18.sp) }
-    }
-}
-
-/** 等宽分段控件：灰底轨道、选中绿底白字。 */
-@Composable
-private fun SegmentedRowPro(
-    pal: ProPalette, label: String, options: List<String>, selected: Int,
-    onSelect: (Int) -> Unit
-) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = pal.muted, fontSize = 14.sp,
-            modifier = Modifier.width(76.dp))
-        Row(
-            Modifier.weight(1f)
-                .clip(RoundedCornerShape(percent = 50))
-                .background(pal.inputBg)
-                .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            options.forEachIndexed { i, text ->
-                val sel = i == selected
-                Box(
-                    Modifier.weight(1f).height(44.dp)
-                        .clip(RoundedCornerShape(percent = 50))
-                        .hoverHighlight(
-                            if (sel) pal.accent else Color.Transparent,
-                            if (sel) pal.accent else pal.selBg)
-                        .semantics { this.selected = sel }
-                        .clickable(role = Role.RadioButton) { onSelect(i) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontSize = 14.sp,
-                        color = if (sel) Color.White else pal.text,
-                        fontWeight = if (sel) FontWeight.Bold
-                            else FontWeight.Normal
-                    )
-                }
+            Box(
+                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(value, color = pal.text, fontSize = 14.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
+/** 宽/高/数量：Glasmio 滑杆透镜 + 刻度吸附，值在右侧。 */
+@Composable
+private fun StepperRow(
+    pal: OrangePalette, label: String, value: Int,
+    minValue: Int = 1, maxValue: Int = 16, onChange: (Int) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = pal.muted, fontSize = 14.sp,
+            modifier = Modifier.width(64.dp))
+        GlasmioSlider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.roundToInt().coerceIn(minValue, maxValue)) },
+            modifier = Modifier.weight(1f)
+                .semantics { contentDescription = label },
+            valueRange = minValue.toFloat()..maxValue.toFloat(),
+            trackConfiguration = GlasmioSliderTrackConfiguration(
+                numberOfTicks = maxValue - minValue + 1,
+                allowsTickValuesOnly = true
+            ),
+            minimumTrackTintColor = Orange.Deep
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "$value", color = pal.text, fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(36.dp),
+            textAlign = TextAlign.End
+        )
+    }
+}
+
+/** 分段：Glasmio 玻璃分段透镜。 */
+@Composable
+private fun SegmentedRow(
+    pal: OrangePalette, label: String, options: List<String>, selected: Int,
+    onSelect: (Int) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = pal.muted, fontSize = 14.sp,
+            modifier = Modifier.width(64.dp))
+        GlasmioSegmentedControl(
+            items = options.mapIndexed { i, text -> i to text },
+            selected = selected,
+            onSelected = onSelect,
+            modifier = Modifier.weight(1f),
+            height = 48.dp
+        )
+    }
+}
+
 /** 画布顶部标尺：每块一刻度，隔几块标块号（0 起）。 */
 @Composable
-private fun RulerH(pal: ProPalette, blocks: Int, width: androidx.compose.ui.unit.Dp) {
+private fun RulerH(pal: OrangePalette, blocks: Int, width: androidx.compose.ui.unit.Dp) {
     androidx.compose.foundation.Canvas(Modifier.width(width).height(22.dp)) {
         val labelStep = when { blocks > 8 -> 4; blocks > 4 -> 2; else -> 1 }
         val paint = Paint()
@@ -4519,7 +4506,6 @@ private fun RulerH(pal: ProPalette, blocks: Int, width: androidx.compose.ui.unit
             drawLine(pal.muted.copy(alpha = 0.6f),
                 Offset(x, size.height - tickH), Offset(x, size.height), 1f)
             if (major) {
-                // 标签夹取：首尾标签居中画会裁掉半个字，按实测字宽夹回
                 val label = i.toString()
                 val half = paint.measureText(label) / 2f
                 val labelX = if (size.width > half * 2) {
@@ -4536,7 +4522,7 @@ private fun RulerH(pal: ProPalette, blocks: Int, width: androidx.compose.ui.unit
 
 /** 画布左侧标尺。 */
 @Composable
-private fun RulerV(pal: ProPalette, blocks: Int, height: androidx.compose.ui.unit.Dp) {
+private fun RulerV(pal: OrangePalette, blocks: Int, height: androidx.compose.ui.unit.Dp) {
     androidx.compose.foundation.Canvas(Modifier.width(30.dp).height(height)) {
         val labelStep = when { blocks > 8 -> 4; blocks > 4 -> 2; else -> 1 }
         val paint = Paint()
@@ -4551,7 +4537,6 @@ private fun RulerV(pal: ProPalette, blocks: Int, height: androidx.compose.ui.uni
             drawLine(pal.muted.copy(alpha = 0.6f),
                 Offset(size.width - tickW, y), Offset(size.width, y), 1f)
             if (major) {
-                // 基线夹取：首行标签顶部、末行标签底部都不裁半字
                 val fm = paint.fontMetrics
                 val baseline = (y + 4.dp.toPx()).coerceIn(
                     -fm.ascent,
@@ -4565,25 +4550,11 @@ private fun RulerV(pal: ProPalette, blocks: Int, height: androidx.compose.ui.uni
 }
 
 @Composable
-internal fun proFieldColors(pal: ProPalette) =
-    OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = pal.accent,
-        unfocusedBorderColor = pal.border,
-        focusedContainerColor = pal.inputBg,
-        unfocusedContainerColor = pal.inputBg,
-        focusedTextColor = pal.text,
-        unfocusedTextColor = pal.text,
-        cursorColor = pal.accent,
-        focusedLabelColor = pal.accentText,
-        unfocusedLabelColor = pal.muted
-    )
-
-@Composable
-private fun InfoRow(k: String, v: String) {
+private fun InfoRow(pal: OrangePalette, k: String, v: String) {
     Row(Modifier.fillMaxWidth()) {
-        Text(k, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(k, color = pal.muted)
         Spacer(Modifier.width(16.dp))
-        Text(v, fontWeight = FontWeight.Medium,
+        Text(v, fontWeight = FontWeight.Medium, color = pal.text,
             modifier = Modifier.weight(1f), textAlign = TextAlign.End)
     }
 }

@@ -1,14 +1,10 @@
 package ci.kz.kotiya.mapart
 
-import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.compose.foundation.Image
@@ -21,16 +17,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
+import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
+import ui.feice.mochi.basic.MochiProgressBar
+import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -40,8 +39,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -55,7 +52,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Windows 式文件对话框（自研 Compose，不走 SAF / 系统选择器）。
+ * 橙线文件对话框（自研 Compose，不走 SAF / 系统选择器）。
  * 打开存档 / 选择图片 / 保存副本共用：面包屑地址栏、搜索、左侧导航
  * （快速访问=最近目录）、详细信息列表（列头排序）、文件名 + 类型下拉。
  * 依赖「所有文件访问」权限浏览内部存储；未授权时只浏览应用专属目录，
@@ -118,34 +115,26 @@ internal fun recentDirs(ctx: Context): List<File> {
         .map { File(it) }.filter { it.isDirectory }
 }
 
-/** 是否已有浏览整个内部存储的权限（API 30+ 所有文件访问，旧系统读存储权限）。 */
+/** 是否已有浏览整个内部存储的权限（minSdk 31：所有文件访问）。 */
 internal fun hasAllFilesAccess(ctx: Context): Boolean =
-    if (Build.VERSION.SDK_INT >= 30) {
-        Environment.isExternalStorageManager()
-    } else {
-        ContextCompat.checkSelfPermission(
-            ctx, Manifest.permission.READ_EXTERNAL_STORAGE
-        ) == PackageManager.PERMISSION_GRANTED
-    }
+    Environment.isExternalStorageManager()
 
 private fun openAllFilesSettings(ctx: Context) {
-    if (Build.VERSION.SDK_INT >= 30) {
-        try {
-            // 显式 intent.xxx 赋值，不用 apply，防同名遮蔽类问题
-            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-            intent.data = Uri.parse("package:" + ctx.packageName)
-            ctx.startActivity(intent)
-            return
-        } catch (e: Exception) {
-            // 个别 ROM 不认这个 action，退到全局页再退应用详情
-        }
-        try {
-            ctx.startActivity(
-                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-            return
-        } catch (e: Exception) {
-            // 继续兜底
-        }
+    try {
+        // 显式 intent.xxx 赋值，不用 apply，防同名遮蔽类问题
+        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+        intent.data = Uri.parse("package:" + ctx.packageName)
+        ctx.startActivity(intent)
+        return
+    } catch (e: Exception) {
+        // 个别 ROM 不认这个 action，退到全局页再退应用详情
+    }
+    try {
+        ctx.startActivity(
+            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        return
+    } catch (e: Exception) {
+        // 继续兜底
     }
     try {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
@@ -153,23 +142,6 @@ private fun openAllFilesSettings(ctx: Context) {
         ctx.startActivity(intent)
     } catch (e: Exception) {
         // 连设置都打不开时保持对话框内提示条，用户可手动去系统设置
-    }
-}
-
-private fun requestLegacyStoragePermission(ctx: Context) {
-    val activity = ctx as? Activity ?: return
-    val perms = if (Build.VERSION.SDK_INT <= 28) {
-        arrayOf(
-            Manifest.permission.READ_EXTERNAL_STORAGE,
-            Manifest.permission.WRITE_EXTERNAL_STORAGE
-        )
-    } else {
-        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
-    try {
-        ActivityCompat.requestPermissions(activity, perms, 4101)
-    } catch (e: Exception) {
-        // 请求失败不崩，对话框提示条还在
     }
 }
 
@@ -266,9 +238,9 @@ private val IMAGE_EXTS = setOf(
     "png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif", "avif")
 
 @Composable
-internal fun WindowsFileDialog(
+internal fun MapArtFileDialog(
     request: FileDialogRequest,
-    pal: ProPalette,
+    pal: OrangePalette,
     minimized: Boolean,
     onMinimize: () -> Unit,
     onClose: () -> Unit,
@@ -351,8 +323,7 @@ internal fun WindowsFileDialog(
             val prefs = mapArtPrefs(ctx)
             if (!prefs.getBoolean("asked_all_files", false)) {
                 prefs.edit().putBoolean("asked_all_files", true).apply()
-                if (Build.VERSION.SDK_INT >= 30) openAllFilesSettings(ctx)
-                else requestLegacyStoragePermission(ctx)
+                openAllFilesSettings(ctx)
             }
         }
     }
@@ -407,7 +378,7 @@ internal fun WindowsFileDialog(
                     )
                 }
                 val comparator = Comparator<FileEntry> { x, y ->
-                    // 文件夹恒在前（Windows 详细信息默认习惯），组内再按列排序
+                    // 文件夹恒在前（文件管理器详细信息默认习惯），组内再按列排序
                     if (x.isDir != y.isDir) {
                         if (x.isDir) -1 else 1
                     } else {
@@ -570,7 +541,7 @@ internal fun WindowsFileDialog(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) { /* 点遮罩不关（Windows 对话框习惯），用 ✕/取消关 */ }
+            ) { /* 点遮罩不关（桌面对话框习惯），用 ✕/取消关 */ }
     ) {
         val boxMaxW = maxWidth
         val narrow = maxWidth < 680.dp
@@ -578,7 +549,7 @@ internal fun WindowsFileDialog(
         // 地址/搜索、文件名/类型改同行，列表高度不被上下栏吃光
         val veryNarrow = maxWidth < 520.dp
         val compactH = maxHeight < 560.dp
-        val cardShape = RoundedCornerShape(if (maximized) 0.dp else 28.dp)
+        val cardShape = if (maximized) RectangleShape else MochiRoundedRectangle(28.dp)
         // 平板大窗口接近全屏利用宽度；手机保持原比例
         val dialogW = when {
             maxWidth >= 1100.dp -> minOf(1320.dp, maxWidth * 0.97f)
@@ -598,7 +569,6 @@ internal fun WindowsFileDialog(
         }
         Column(
             cardModifier
-                .shadow(if (maximized) 0.dp else 18.dp, cardShape)
                 .clip(cardShape)
                 .background(pal.dialogBg)
                 .border(1.dp, pal.border, cardShape)
@@ -612,9 +582,7 @@ internal fun WindowsFileDialog(
             Row(
                 Modifier.fillMaxWidth().height(44.dp)
                     .background(
-                        Brush.horizontalGradient(
-                            listOf(pal.titleGradStart, pal.titleGradEnd)
-                        )
+                        pal.menuBg
                     )
                     .padding(start = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -652,36 +620,25 @@ internal fun WindowsFileDialog(
                         fontSize = 13.sp
                     )
                     Spacer(Modifier.width(10.dp))
-                    Button(
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= 30) {
-                                openAllFilesSettings(ctx)
-                            } else {
-                                requestLegacyStoragePermission(ctx)
-                            }
-                        },
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = pal.accent,
-                            contentColor = Color.White
-                        )
-                    ) { Text("去授权", fontSize = 14.sp) }
+                    GlassPrimaryButton("去授权") {
+                        openAllFilesSettings(ctx)
+                    }
                 }
             }
 
             // ---------- 地址栏面包屑 + 搜索 ----------
             val addressBar: @Composable (Modifier) -> Unit = { modifier ->
                 Row(
-                    modifier.height(48.dp).clip(RoundedCornerShape(percent = 50))
+                    modifier.height(48.dp).clip(MochiCapsule)
                         .background(pal.inputBg)
-                        .border(1.dp, pal.border, RoundedCornerShape(percent = 50))
+                        .border(1.dp, pal.border, MochiCapsule)
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val parent = currentDir.parentFile
                     Text(
                         "↑",
-                        Modifier.clip(RoundedCornerShape(12.dp))
+                        Modifier.clip(MochiRoundedRectangle(12.dp))
                             .hoverHighlight(
                                 Color.Transparent,
                                 if (parent != null) pal.selBg
@@ -710,7 +667,7 @@ internal fun WindowsFileDialog(
                             }
                             Text(
                                 label,
-                                Modifier.clip(RoundedCornerShape(12.dp))
+                                Modifier.clip(MochiRoundedRectangle(12.dp))
                                     .hoverHighlight(Color.Transparent, pal.selBg)
                                     .clickable { navigate(dir) }
                                     .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -731,7 +688,7 @@ internal fun WindowsFileDialog(
                     }
                     Text(
                         "↻",
-                        Modifier.clip(RoundedCornerShape(12.dp))
+                        Modifier.clip(MochiRoundedRectangle(12.dp))
                             .hoverHighlight(Color.Transparent, pal.selBg)
                             .clickable { reloadTick++ }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -746,13 +703,10 @@ internal fun WindowsFileDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     addressBar(Modifier.fillMaxWidth())
-                    OutlinedTextField(
+                    MochiTextField(
                         search, { search = it.take(256) },
-                        placeholder = { Text("搜索当前文件夹") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = proFieldColors(pal)
+                        placeholder = "搜索当前文件夹",
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             } else {
@@ -768,13 +722,10 @@ internal fun WindowsFileDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     addressBar(Modifier.weight(1f))
-                    OutlinedTextField(
+                    MochiTextField(
                         search, { search = it.take(256) },
-                        placeholder = { Text("搜索") },
-                        singleLine = true,
-                        modifier = Modifier.width(searchW),
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = proFieldColors(pal)
+                        placeholder = "搜索",
+                        modifier = Modifier.width(searchW)
                     )
                 }
             }
@@ -795,9 +746,9 @@ internal fun WindowsFileDialog(
                 Column(
                     Modifier.width(navW)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(MochiRoundedRectangle(20.dp))
                         .background(pal.navBg)
-                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                        .border(1.dp, pal.border, MochiRoundedRectangle(20.dp))
                         .verticalScroll(rememberScrollState())
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -861,9 +812,9 @@ internal fun WindowsFileDialog(
                 // 文件列表（详细信息）
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(MochiRoundedRectangle(20.dp))
                         .background(pal.panelBg)
-                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                        .border(1.dp, pal.border, MochiRoundedRectangle(20.dp))
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     val dateW = if (narrow) 92.dp else 118.dp
@@ -932,8 +883,9 @@ internal fun WindowsFileDialog(
                                 horizontalAlignment =
                                     Alignment.CenterHorizontally
                             ) {
-                                CircularProgressIndicator(
-                                    Modifier.size(28.dp), color = pal.accent)
+                                MochiProgressBar(
+                                    Modifier.width(160.dp),
+                                    color = Orange.Line)
                                 Spacer(Modifier.height(10.dp))
                                 Text(
                                     "正在读取文件夹…", color = pal.muted,
@@ -1022,7 +974,7 @@ internal fun WindowsFileDialog(
                 if (inlineError != null) {
                     Text(
                         inlineError!!,
-                        color = MaterialTheme.colorScheme.error,
+                        color = pal.closeRed,
                         fontSize = 13.sp
                     )
                 }
@@ -1035,75 +987,51 @@ internal fun WindowsFileDialog(
                             "文件名：", color = pal.text, fontSize = 14.sp,
                             maxLines = 1
                         )
-                        OutlinedTextField(
+                        MochiTextField(
                             fileName, { fileName = it.take(256) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(percent = 50),
-                            colors = proFieldColors(pal)
+                            placeholder = "文件名",
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                val typeDropdown: @Composable (Modifier) -> Unit = { modifier ->
-                    Box(modifier) {
-                        OutlinedButton(
-                            onClick = { typeMenuOpen = true },
-                            modifier = Modifier.fillMaxWidth().height(52.dp),
-                            shape = RoundedCornerShape(percent = 50),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = pal.text,
-                                containerColor = pal.inputBg
-                            )
-                        ) {
-                            Text(
-                                // compact 窄屏类型下拉缩短显示，给文件名框让宽；
-                                // 下拉菜单里仍是完整选项名
-                                if (narrow && compactH) {
-                                    if (typeIndex == 0) {
-                                        when (mode) {
-                                            FileDialogMode.OPEN_IMAGE ->
-                                                "图片"
-                                            else -> "存档文件"
-                                        }
-                                    } else {
-                                        "所有文件"
-                                    }
-                                } else {
-                                    typeOptions.getOrNull(typeIndex)?.first
-                                        ?: "所有文件 (*.*)"
-                                },
-                                fontSize = 13.sp, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text("▾", fontSize = 14.sp)
-                        }
-                        DropdownMenu(
-                            expanded = typeMenuOpen,
-                            onDismissRequest = { typeMenuOpen = false },
-                            containerColor = pal.panelBg
-                        ) {
-                            typeOptions.forEachIndexed { idx, option ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            (if (idx == typeIndex) {
-                                                "✓ "
-                                            } else {
-                                                "　 "
-                                            }) + option.first,
-                                            fontSize = 14.sp
-                                        )
-                                    },
-                                    colors = MenuDefaults.itemColors(
-                                        textColor = pal.text
-                                    ),
-                                    onClick = {
-                                        typeIndex = idx
-                                        typeMenuOpen = false
-                                    }
-                                )
+                val typeDropdown: @Composable (Modifier) -> Unit =
+                    { modifier ->
+                    val typeLabel =
+                        if (narrow && compactH) {
+                            if (typeIndex == 0) {
+                                when (mode) {
+                                    FileDialogMode.OPEN_IMAGE -> "图片"
+                                    else -> "存档文件"
+                                }
+                            } else {
+                                "所有文件"
                             }
+                        } else {
+                            typeOptions.getOrNull(typeIndex)?.first
+                                ?: "所有文件 (*.*)"
+                        }
+                    GlasmioMenu(
+                        expanded = typeMenuOpen,
+                        onExpandedChange = { typeMenuOpen = it },
+                        itemCount = typeOptions.size,
+                        reserveCheckmarkSpace = true,
+                        anchor = { onClick ->
+                            GlassGhostButton(
+                                "$typeLabel ▾", pal,
+                                modifier = modifier.heightIn(min = 52.dp)
+                            ) { onClick() }
+                        }
+                    ) { _, close ->
+                        typeOptions.forEachIndexed { idx, option ->
+                            GlasmioMenuItem(
+                                title = option.first,
+                                checked = if (idx == typeIndex) true
+                                    else null,
+                                onClick = {
+                                    typeIndex = idx
+                                    close()
+                                }
+                            )
                         }
                     }
                 }
@@ -1138,41 +1066,25 @@ internal fun WindowsFileDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Button(
-                        onClick = { tryConfirm() },
-                        // 窄屏双按钮 weight 平分 + widthIn 封顶，防溢出；
-                        // 宽屏保持固定 132dp 靠右
+                    // 窄屏双按钮 weight 平分 + widthIn 封顶，防溢出；
+                    // 宽屏保持固定 132dp 靠右。热区高 56dp。
+                    GlassPrimaryButton(
+                        confirmLabel,
                         modifier = if (narrow) {
                             Modifier.weight(1f).widthIn(max = 132.dp)
-                                .height(46.dp)
                         } else {
-                            Modifier.width(132.dp).height(46.dp)
-                        },
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = pal.accent,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text(
-                            confirmLabel, fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold)
-                    }
+                            Modifier.width(132.dp)
+                        }
+                    ) { tryConfirm() }
                     Spacer(Modifier.width(10.dp))
-                    OutlinedButton(
-                        onClick = { onClose() },
+                    GlassGhostButton(
+                        "取消", pal,
                         modifier = if (narrow) {
                             Modifier.weight(1f).widthIn(max = 132.dp)
-                                .height(46.dp)
                         } else {
-                            Modifier.width(132.dp).height(46.dp)
-                        },
-                        shape = RoundedCornerShape(percent = 50),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = pal.text,
-                            containerColor = pal.btnBg
-                        )
-                    ) { Text("取消", fontSize = 15.sp) }
+                            Modifier.width(132.dp)
+                        }
+                    ) { onClose() }
                 }
             }
         }
@@ -1182,10 +1094,15 @@ internal fun WindowsFileDialog(
     overwriteTarget?.let { target ->
         val heuristic = target.name == originalSaveName &&
             originalSaveSize > 0 && target.length() == originalSaveSize
-        AlertDialog(
-            onDismissRequest = { overwriteTarget = null },
-            title = { Text("覆盖已有文件？") },
-            text = {
+        OrangeDialog(
+            pal = pal, title = "覆盖已有文件？",
+            onDismiss = { overwriteTarget = null },
+            confirmLabel = "覆盖保存",
+            onConfirm = {
+                overwriteTarget = null
+                finish(target)
+            }
+        ) {
                 Text(
                     "「${target.name}」已经存在（${fmtBytes(target.length())}），" +
                         "保存会覆盖它。" +
@@ -1195,20 +1112,8 @@ internal fun WindowsFileDialog(
                         } else {
                             ""
                         }
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    overwriteTarget = null
-                    finish(target)
-                }) { Text("覆盖保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { overwriteTarget = null }) {
-                    Text("取消")
-                }
-            }
-        )
+                , color = pal.text)
+        }
     }
 }
 
@@ -1271,12 +1176,12 @@ private fun breadcrumbs(ctx: Context, dir: File): List<Pair<String, File>> {
 
 @Composable
 private fun NavItem(
-    pal: ProPalette, icon: String, label: String, selected: Boolean,
+    pal: OrangePalette, icon: String, label: String, selected: Boolean,
     onClick: () -> Unit
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(percent = 50))
+            .clip(MochiCapsule)
             .hoverHighlight(
                 if (selected) pal.dialogSelBg else Color.Transparent,
                 pal.dialogSelBg)
@@ -1297,14 +1202,14 @@ private fun NavItem(
 
 @Composable
 private fun HeaderCell(
-    pal: ProPalette, label: String, key: SortKey,
+    pal: OrangePalette, label: String, key: SortKey,
     sortKey: SortKey, sortAsc: Boolean, modifier: Modifier,
     alignEnd: Boolean = false, onClick: () -> Unit
 ) {
     val active = sortKey == key
     Text(
         label + if (active) (if (sortAsc) " ↑" else " ↓") else "",
-        modifier.clip(RoundedCornerShape(12.dp))
+        modifier.clip(MochiRoundedRectangle(12.dp))
             .hoverHighlight(Color.Transparent, pal.selBg)
             .clickable { onClick() }
             .padding(horizontal = 4.dp, vertical = 8.dp),
@@ -1317,7 +1222,7 @@ private fun HeaderCell(
 @Composable
 private fun FileRow(
     entry: FileEntry,
-    pal: ProPalette,
+    pal: OrangePalette,
     showType: Boolean,
     showDate: Boolean,
     dateW: androidx.compose.ui.unit.Dp,
@@ -1329,7 +1234,7 @@ private fun FileRow(
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 46.dp)
-            .clip(RoundedCornerShape(percent = 50))
+            .clip(MochiCapsule)
             .hoverHighlight(
                 if (selected) pal.dialogSelBg else Color.Transparent,
                 pal.dialogSelBg)
@@ -1339,7 +1244,7 @@ private fun FileRow(
     ) {
         // 图标 / 缩略图
         Box(
-            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
+            Modifier.size(38.dp).clip(MochiRoundedRectangle(12.dp))
                 .background(
                     if (entry.isDir) {
                         Color(0xFFF2C14E).copy(alpha = 0.85f)

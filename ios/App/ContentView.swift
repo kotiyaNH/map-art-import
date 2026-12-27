@@ -1811,13 +1811,11 @@ final class MapArtModel: ObservableObject {
     }
 }
 
-// MARK: - iOS 26 原生风界面（实色分层 + iPad 自适应三栏，逻辑不动）
+// MARK: - 橙线界面（双线游荡 + 原生 Liquid Glass + iPad 自适应三栏，逻辑不动）
 //
-// 质感（v0.2.1 闪退修复后降级现状，勿恢复材质玻璃/hover/数字动画）：
-// 标题栏/菜单栏/工具栏/状态栏用 systemBackground 纯实色 + 发丝描边，
-// 按钮保留 secondarySystemBackground 实色胶囊，两层靠色差分开不融合；
-// SF Symbols 图标、系统分段控件/Menu、触感反馈、
-// 硬件键盘快捷键（⌘O/⌘S/⌘↩/⌘R 等）。
+// 质感：陶土橙双线全屏不规律游荡（装饰层不吞触摸），正文卡实色，
+// 玻璃只给承载层（底栏/分段/主按钮/开关滑杆），iPhone 悬浮玻璃底栏、
+// iPad 三栏无底栏；衬线大标题、简约短名、深浅适配。
 // 布局按宽度三档：≥1024pt 双面板内嵌三栏；700–1023pt 右面板内嵌、
 // 左面板抽屉；iPhone / Split View 窄宽双抽屉，画布永远优先不被挤没。
 // 标题栏三键是真功能（iOS 不能真最小化/退出，不假装）：
@@ -1834,8 +1832,141 @@ private extension Color {
     }
 }
 
-/// iOS 26 胶囊实色按钮：高度 ≥44pt 保证手指能点，按下微缩 + 变淡。
-/// 名字保留 ProButtonStyle 免得动全部调用点。
+/// 胶囊按钮：高度 ≥44pt。白字主操作走原生 Liquid Glass（橙色 tint），
+/// 正文按钮实色——玻璃只给承载层，不糊满一屏。
+/// 主按钮玻璃面 / 正文按钮实色面，二选一不叠层。
+private struct OrangeButtonSurface: ViewModifier {
+    let background: Color
+    let border: Color
+    let glass: Bool
+    let pressed: Bool
+    func body(content: Content) -> some View {
+        if glass {
+            content.glassEffect(.regular.tint(background).interactive(),
+                                in: Capsule())
+        } else {
+            content
+                .background(background.opacity(pressed ? 0.72 : 1),
+                            in: Capsule())
+                .overlay(Capsule().stroke(border, lineWidth: 1))
+        }
+    }
+}
+
+/// 双根橙线完全动态游荡：控制点以不同频率/相位正弦叠加持续漂移，
+/// 一会儿左一会儿右、甩动打圈横穿，永不静止（减少动态时除外）。
+/// 地图画自己的语言：线穿过中段的地图块拼图格（带 1-1 编号的展示框墙
+/// 暗示），不抄网站/工坊构图。纯装饰，绝不吞触摸。
+private struct OrangeLinesView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// 锚点（归一化坐标）：横穿全屏、在拼图格区打圈、再甩向对侧。
+    /// 每点漂移幅度/频率/相位各不相同，轨迹永不重复成固定线。
+    private static let anchors: [(x: Double, y: Double, ax: Double, ay: Double,
+                                  fx: Double, fy: Double, phase: Double)] = [
+        (-0.06, 0.14, 0.10, 0.09, 0.31, 0.47, 0.0),
+        (0.34, 0.08, 0.22, 0.10, 0.23, 0.41, 1.7),
+        (0.82, 0.20, 0.18, 0.13, 0.37, 0.29, 3.1),
+        (0.58, 0.38, 0.26, 0.11, 0.27, 0.53, 0.6),
+        (0.30, 0.50, 0.20, 0.14, 0.43, 0.31, 2.4),
+        (0.62, 0.58, 0.24, 0.12, 0.29, 0.49, 4.2),
+        (0.88, 0.74, 0.16, 0.13, 0.39, 0.27, 1.1),
+        (0.42, 0.86, 0.25, 0.10, 0.25, 0.45, 5.0),
+        (1.06, 0.94, 0.10, 0.08, 0.33, 0.39, 2.9),
+    ]
+
+    private func points(in size: CGSize, time: Double,
+                        mirror: Bool) -> [CGPoint] {
+        Self.anchors.map { a in
+            let dx = a.ax * sin(time * a.fx * 2 * .pi + a.phase)
+                + a.ax * 0.45 * sin(time * a.fy * 3.7 + a.phase * 2.3)
+            let dy = a.ay * cos(time * a.fy * 2 * .pi + a.phase * 1.3)
+                + a.ay * 0.45 * sin(time * a.fx * 4.3 + a.phase)
+            let x = mirror ? 1 - (a.x + dx) : a.x + dx
+            return CGPoint(x: x * size.width, y: (a.y + dy) * size.height)
+        }
+    }
+
+    /// Catmull-Rom 平滑成贝塞尔，点数克制（9 点）保帧率。
+    private func smoothPath(_ pts: [CGPoint]) -> Path {
+        var path = Path()
+        guard pts.count > 2 else { return path }
+        path.move(to: pts[0])
+        for i in 0..<(pts.count - 1) {
+            let p0 = pts[max(0, i - 1)], p1 = pts[i]
+            let p2 = pts[i + 1], p3 = pts[min(pts.count - 1, i + 2)]
+            let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6,
+                             y: p1.y + (p2.y - p0.y) / 6)
+            let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6,
+                             y: p2.y - (p3.y - p1.y) / 6)
+            path.addCurve(to: p2, control1: c1, control2: c2)
+        }
+        return path
+    }
+
+    /// 地图块拼图格：4×3 展示框墙暗示 + 行-列编号，线从格间穿过。
+    private func drawTileGrid(_ context: inout GraphicsContext,
+                              size: CGSize) {
+        let cols = 4, rows = 3
+        let cell = min(size.width, size.height) * 0.16
+        let originX = (size.width - cell * CGFloat(cols)) / 2
+        let originY = size.height * 0.40
+        let stroke = Color(rgb: 0xD97757)
+            .opacity(colorScheme == .dark ? 0.13 : 0.16)
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let rect = CGRect(x: originX + CGFloat(c) * cell + 2,
+                                  y: originY + CGFloat(r) * cell + 2,
+                                  width: cell - 4, height: cell - 4)
+                context.stroke(Path(roundedRect: rect, cornerRadius: 6),
+                               with: .color(stroke), lineWidth: 1)
+                let label = Text("\(r + 1)-\(c + 1)")
+                    .font(.system(size: 8))
+                    .foregroundColor(stroke)
+                context.draw(label,
+                             at: CGPoint(x: rect.minX + 11, y: rect.maxY - 8))
+            }
+        }
+    }
+
+    private func draw(_ context: inout GraphicsContext, size: CGSize,
+                      time: Double) {
+        drawTileGrid(&context, size: size)
+        let thick = smoothPath(points(in: size, time: time, mirror: false))
+        let thin = smoothPath(points(in: size, time: time * 0.82 + 40,
+                                     mirror: true))
+        context.stroke(thin,
+                       with: .color(Color(rgb: colorScheme == .dark
+                                          ? 0xC97B54 : 0xE8A87C)
+                           .opacity(0.75)),
+                       style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+        context.stroke(thick,
+                       with: .color(Color(rgb: 0xD97757)
+                           .opacity(colorScheme == .dark ? 0.85 : 0.9)),
+                       style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+    }
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                Canvas { context, size in draw(&context, size: size, time: 0) }
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) {
+                    timeline in
+                    Canvas { context, size in
+                        draw(&context, size: size,
+                             time: timeline.date
+                                 .timeIntervalSinceReferenceDate)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct ProButtonStyle: ButtonStyle {
     let background: Color
     let foreground: Color
@@ -1852,16 +1983,10 @@ private struct ProButtonStyle: ButtonStyle {
             .foregroundStyle(foreground)
             .padding(.horizontal, horizontalPadding)
             .frame(maxWidth: fillWidth ? .infinity : nil, minHeight: 44)
-            .background(background.opacity(configuration.isPressed ? 0.72 : 1),
-                        in: Capsule())
-            .overlay(Capsule().stroke(border, lineWidth: 1))
-            .overlay(alignment: .top) {
-                // 顶部一条细亮边，深浅色都成立
-                Capsule()
-                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                    .mask(LinearGradient(colors: [.white, .clear],
-                                         startPoint: .top, endPoint: .center))
-            }
+            .modifier(OrangeButtonSurface(background: background,
+                                          border: border,
+                                          glass: foreground == .white,
+                                          pressed: configuration.isPressed))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.spring(response: 0.28, dampingFraction: 0.8),
                        value: configuration.isPressed)
@@ -1870,26 +1995,23 @@ private struct ProButtonStyle: ButtonStyle {
 }
 
 private enum InfoSheet: String, Identifiable {
-    case done, help, about, estimate, dedup, browserOpenSave, browserOpenImage, browserSave
+    case done, help, about, estimate, dedup, browserOpenSave, browserOpenImage, browserSave, onboarding, settings
     var id: String { rawValue }
 }
 
 private extension View {
-    /// 三栏卡片化：大圆角连续曲线裁切 + 描边 + 柔和阴影（面板/画布共用）。
+    /// 正文实色卡：大圆角连续曲线裁切 + 橙调描边（面板/画布共用）。
     func cardStyle(border: Color) -> some View {
         self.clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(border, lineWidth: 1))
     }
 
-    /// 实色栏：systemBackground 纯实色 + 指定边的发丝描边（不用材质，
-    /// v0.2.1 闪退修复降级）。按钮是 secondarySystemBackground，
-    /// 栏与按钮靠色差分层、不融合。edge 用 .bottom（顶栏）或 .top（状态栏）。
-    func solidBar(border: Color, edge: Alignment) -> some View {
-        self.background(Color(.systemBackground))
-            .overlay(alignment: edge) {
-                Rectangle().fill(border).frame(height: 1)
-            }
+    /// 栏面透明，让橙线从栏后游过；只留指定边发丝线分层。
+    func barSurface(border: Color, edge: Alignment) -> some View {
+        self.overlay(alignment: edge) {
+            Rectangle().fill(border).frame(height: 1)
+        }
     }
 }
 
@@ -1926,6 +2048,8 @@ struct ContentView: View {
     @State private var baseZoom: CGFloat = 1
     // 深浅色：0 跟随系统 1 浅色 2 深色，持久化冷启动保留
     @AppStorage("schemeChoice") private var schemeChoice = 0
+    // 开屏引导首次只自动看一遍，之后只能从设置重看
+    @AppStorage("orangeOnboardingSeen") private var onboardingSeen = false
     // 文件浏览器「— 收起」保留位置：记住上次目录，重开回到原处；
     // 持久化，进程被杀重开也还在（失效路径浏览器自己会回默认目录）
     @AppStorage("browserLastDir") private var browserLastDirStorage = ""
@@ -1940,28 +2064,38 @@ struct ContentView: View {
     /// 完成页二次确认：1 直接注入 2 恢复备份（sheet 内单个 alert）。
     @State private var confirmExportAction: Int?
 
-    // MARK: 配色（系统语义色打底，深浅/对比度跟系统走；绿是品牌色）
+    // MARK: 配色（橙线：奶油纸/暖黑底，陶土橙线，深橙主钮白字）
 
     private var isDark: Bool { colorScheme == .dark }
-    private var windowBg: Color { Color(.systemGroupedBackground) }
-    private var panelBg: Color { Color(.secondarySystemGroupedBackground) }
-    private var canvasBg: Color {
-        isDark ? Color(rgb: 0x101114) : Color(rgb: 0xDDE3EA)
+    private var windowBg: Color {
+        isDark ? Color(rgb: 0x1C1917) : Color(rgb: 0xFAF9F5)
     }
-    private var fieldBg: Color { Color(.tertiarySystemFill) }
-    private var borderColor: Color { Color(.separator) }
-    private var secondaryText: Color { .secondary }
-    // 浅色 accent 比旧版深一档：小字压在浅绿底上对比度才够
-    private var accent: Color { isDark ? Color(rgb: 0x5BD47A) : Color(rgb: 0x0A6B3C) }
-    private var primaryBg: Color { isDark ? Color(rgb: 0x257A3E) : Color(rgb: 0x127A42) }
-    private var greenBg: Color { accent.opacity(isDark ? 0.18 : 0.12) }
+    private var panelBg: Color {
+        isDark ? Color(rgb: 0x292524) : Color.white
+    }
+    private var canvasBg: Color {
+        isDark ? Color(rgb: 0x211D1A) : Color(rgb: 0xF3EDE3)
+    }
+    private var fieldBg: Color {
+        isDark ? Color(rgb: 0x332E2A) : Color(rgb: 0xF6F1E8)
+    }
+    private var borderColor: Color {
+        Color(rgb: 0xD97757).opacity(isDark ? 0.28 : 0.22)
+    }
+    private var secondaryText: Color {
+        isDark ? Color(rgb: 0xB8ADA2) : Color(rgb: 0x6B5D52)
+    }
+    // accent 小字压浅底用深一档橙，对比度才够
+    private var accent: Color {
+        isDark ? Color(rgb: 0xE8A87C) : Color(rgb: 0xB9552F)
+    }
+    private var primaryBg: Color { Color(rgb: 0xB9552F) }
+    private var accentBg: Color { accent.opacity(isDark ? 0.20 : 0.12) }
     private var amberBg: Color { isDark ? Color(rgb: 0x3D3010) : Color(rgb: 0xFDF3D6) }
     private var amberText: Color { isDark ? Color(rgb: 0xF5C860) : Color(rgb: 0x7A5206) }
-    // 系统 .red 小字压白底对比度只有约 3.5，错误文案用深一档
     private var dangerText: Color { isDark ? Color(rgb: 0xFF6961) : Color(rgb: 0xC81E1E) }
     private var toolbarButtonBg: Color {
-        isDark ? Color(.tertiarySystemGroupedBackground)
-               : Color(.secondarySystemBackground)
+        isDark ? Color(rgb: 0x332E2A) : Color.white
     }
 
     private var preferredScheme: ColorScheme? {
@@ -1980,20 +2114,32 @@ struct ContentView: View {
             // 矮窗口（Stage Manager / 分屏横置）：状态栏先让位给画布，
             // 信息在工具栏预计增量和右面板里都有，不丢功能
             let compactHeight = geo.size.height < 560
-            VStack(spacing: 0) {
-                titleBar(layout: layout)
-                if !focusCanvas {
-                    menuBar(layout: layout)
-                    toolBar(layout: layout)
-                }
-                mainArea(layout: layout, size: geo.size)
-                    .background(windowBg)
-                if !compactHeight {
-                    statusBar(layout: layout)
+            ZStack {
+                windowBg.ignoresSafeArea()
+                OrangeLinesView().ignoresSafeArea()
+                VStack(spacing: 0) {
+                    titleBar(layout: layout)
+                    if !focusCanvas {
+                        menuBar(layout: layout)
+                        toolBar(layout: layout)
+                    }
+                    mainArea(layout: layout, size: geo.size)
+                    if !compactHeight {
+                        statusBar(layout: layout)
+                    }
                 }
             }
-            // 安全区条带与栏同色（systemBackground 实色），不露异色边
-            .background(Color(.systemBackground).ignoresSafeArea())
+            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+                       value: overlayLeft)
+            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+                       value: overlayRight)
+            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+                       value: focusCanvas)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if layout == .compact && !focusCanvas {
+                    bottomNav(layout: layout)
+                }
+            }
         }
         .tint(accent)
         .preferredColorScheme(preferredScheme)
@@ -2023,6 +2169,11 @@ struct ContentView: View {
         }
         .sheet(item: $sheet) { item in
             sheetContent(item)
+        }
+        .onAppear {
+            if !onboardingSeen && sheet == nil {
+                sheet = .onboarding
+            }
         }
         .onChange(of: model.step) { _, newStep in
             // 导入成功（模型把 step 置 2）就弹完成信息，内容与旧完成页一致。
@@ -2096,7 +2247,7 @@ struct ContentView: View {
         }
         .padding(24)
         .frame(maxWidth: 420)
-        .background(Color(.secondarySystemBackground),
+        .background(panelBg,
                     in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
             .stroke(borderColor, lineWidth: 1))
@@ -2116,7 +2267,7 @@ struct ContentView: View {
         let canCollapse = layout.leftInline || layout.rightInline
             || overlayLeft || overlayRight
         return HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(LinearGradient(colors: [accent, primaryBg],
                                      startPoint: .topLeading,
                                      endPoint: .bottomTrailing))
@@ -2127,7 +2278,7 @@ struct ContentView: View {
                 .shadow(color: accent.opacity(0.35), radius: 5, y: 2)
                 .accessibilityHidden(true)
             Text(displayTitle)
-                .font(.headline)
+                .font(.system(.title3, design: .serif).weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .truncationMode(.middle)
@@ -2163,7 +2314,7 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(minHeight: 50)
-        .solidBar(border: borderColor, edge: .bottom)
+        .barSurface(border: borderColor, edge: .bottom)
     }
 
     /// 圆形实色小按钮（视觉 36pt、命中 44pt）。
@@ -2178,13 +2329,63 @@ struct ContentView: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(danger ? dangerText : Color.primary)
                 .frame(width: 36, height: 36)
-                .background(Color(.tertiarySystemFill), in: Circle())
+                .background(fieldBg, in: Circle())
                 .overlay(Circle().stroke(borderColor, lineWidth: 1))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    // MARK: 悬浮玻璃底栏（iPhone 单栏；iPad 三栏无底栏）
+
+    private func bottomNav(layout: PanelLayout) -> some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 4) {
+                navItem("项目", symbol: "folder",
+                        selected: overlayLeft) {
+                    toggleLeftPanel(layout: layout)
+                }
+                navItem("画布", symbol: "map",
+                        selected: !overlayLeft && !overlayRight) {
+                    Haptics.tap()
+                    overlayLeft = false
+                    overlayRight = false
+                }
+                navItem("属性", symbol: "slider.horizontal.3",
+                        selected: overlayRight) {
+                    toggleRightPanel(layout: layout)
+                }
+                navItem("设置", symbol: "gearshape", selected: false) {
+                    Haptics.tap()
+                    sheet = .settings
+                }
+            }
+            .padding(6)
+            .glassEffect(.regular.interactive(), in: Capsule())
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+    }
+
+    private func navItem(_ title: String, symbol: String, selected: Bool,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: symbol)
+                    .font(.body.weight(.medium))
+                Text(title).font(.caption2.weight(selected ? .semibold : .regular))
+            }
+            .foregroundStyle(selected ? accent : Color.primary.opacity(0.72))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(selected ? accentBg : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: 菜单栏（每项都是真功能）
@@ -2204,7 +2405,7 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
         }
-        .solidBar(border: borderColor, edge: .bottom)
+        .barSurface(border: borderColor, edge: .bottom)
     }
 
     private func menuLabel(_ title: String) -> some View {
@@ -2214,8 +2415,7 @@ struct ContentView: View {
             .lineLimit(1)
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
-            .background(fieldBg, in: Capsule())
-            .overlay(Capsule().stroke(borderColor, lineWidth: 1))
+            .glassEffect(.regular.interactive(), in: Capsule())
             .contentShape(Capsule())
     }
 
@@ -2393,6 +2593,13 @@ struct ContentView: View {
             Button { sheet = .about } label: {
                 Label("关于地图画导入", systemImage: "info.circle")
             }
+            Divider()
+            Button { sheet = .settings } label: {
+                Label("设置", systemImage: "gearshape")
+            }
+            Button { sheet = .onboarding } label: {
+                Label("重看开屏引导", systemImage: "play.circle")
+            }
         } label: { menuLabel("帮助") }
     }
 
@@ -2440,14 +2647,8 @@ struct ContentView: View {
                             .minimumScaleFactor(0.8)
                             .padding(.horizontal, btnPad)
                             .frame(minHeight: 44)
-                            .background(toolbarButtonBg, in: Capsule())
-                            .overlay(Capsule().stroke(borderColor, lineWidth: 1))
-                            .overlay(alignment: .top) {
-                                Capsule()
-                                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                                    .mask(LinearGradient(colors: [.white, .clear],
-                                                         startPoint: .top, endPoint: .center))
-                            }
+                            .glassEffect(.regular.interactive(),
+                                         in: Capsule())
                             .contentShape(Capsule())
                     }
                     Button { model.rotateImage() } label: {
@@ -2520,7 +2721,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, isCompact ? 8 : 12)
         .padding(.vertical, 6)
-        .solidBar(border: borderColor, edge: .bottom)
+        .barSurface(border: borderColor, edge: .bottom)
     }
 
     // MARK: 主区域：三档布局（内嵌面板 / 抽屉），画布优先
@@ -2620,7 +2821,7 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("项目")
-                    .font(.footnote.weight(.semibold))
+                    .font(.system(.headline, design: .serif).weight(.semibold))
                     .foregroundStyle(secondaryText)
                 VStack(alignment: .leading, spacing: 2) {
                     treeRow(icon: "archivebox",
@@ -2696,7 +2897,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 8)
         .frame(minHeight: 38)
-        .background(highlighted ? greenBg : Color.clear,
+        .background(highlighted ? accentBg : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(Rectangle())
     }
@@ -2799,7 +3000,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .solidBar(border: borderColor, edge: .top)
+                .barSurface(border: borderColor, edge: .top)
         }
         .background(canvasBg)
     }
@@ -3047,7 +3248,7 @@ struct ContentView: View {
         }
         .padding(28)
         .frame(maxWidth: 460)
-        .background(Color(.secondarySystemBackground),
+        .background(panelBg,
                     in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
             .strokeBorder(secondaryText.opacity(0.40),
@@ -3082,8 +3283,7 @@ struct ContentView: View {
                 .lineLimit(1)
                 .padding(.horizontal, 16)
                 .frame(minHeight: 44)
-                .background(toolbarButtonBg, in: Capsule())
-                .overlay(Capsule().stroke(borderColor, lineWidth: 1))
+                .glassEffect(.regular.interactive(), in: Capsule())
                 .contentShape(Capsule())
         }
     }
@@ -3094,9 +3294,19 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("属性")
-                    .font(.footnote.weight(.semibold))
+                    .font(.system(.headline, design: .serif).weight(.semibold))
                     .foregroundStyle(secondaryText)
                 propertyRow("宽（块）") { compactStepper(value: $model.gridW, label: "宽") }
+                propertyRow("宽滑杆") {
+                    Slider(value: Binding(
+                        get: { Double(model.gridW) },
+                        set: { model.gridW = Int($0.rounded()) }),
+                           in: 1...16, step: 1)
+                        .tint(accent)
+                        .frame(minHeight: 44)
+                        .accessibilityLabel("宽滑杆")
+                        .accessibilityValue("\(model.gridW) 块")
+                }
                 propertyRow("高（块）") { compactStepper(value: $model.gridH, label: "高") }
                 segmentedRow("画质", selection: $model.quantBits,
                              options: [(8, "原图"), (5, "均衡"), (4, "省体积")],
@@ -3394,7 +3604,7 @@ struct ContentView: View {
     }
 
     /// 36 格点选：每格 44×44pt 命中区，9 列在窄面板里横向
-    /// 滚动（不把格子压到 44pt 以下），选中格绿色显方块简称。
+    /// 滚动（不把格子压到 44pt 以下），选中格深橙显方块简称。
     private var presetSlotGrid: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: true) {
@@ -3536,6 +3746,8 @@ struct ContentView: View {
                         border: borderColor, horizontalPadding: 6))
                 }
             }
+            .padding(4)
+            .glassEffect(.regular, in: Capsule())
         }
     }
 
@@ -3602,10 +3814,6 @@ struct ContentView: View {
 
     private func statusBar(layout: PanelLayout) -> some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(model.busyMessage == nil ? accent : Color.orange)
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
             Text(statusText)
                 .font(.caption)
                 .lineLimit(1)
@@ -3629,7 +3837,7 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(minHeight: 34)
-        .solidBar(border: borderColor, edge: .top)
+        .barSurface(border: borderColor, edge: .top)
     }
 
     private var statusText: String {
@@ -3662,6 +3870,8 @@ struct ContentView: View {
             infoSheet(title: "预计增量说明", body: estimateText)
         case .dedup:
             infoSheet(title: "去重说明", body: dedupText)
+        case .onboarding: onboardingSheet
+        case .settings: settingsSheet
         case .browserOpenSave:
             FileBrowserView(mode: .openSave, lastDir: browserLastDir,
                             onOpen: { url in
@@ -3730,6 +3940,132 @@ struct ContentView: View {
         return text
     }
 
+    // MARK: 开屏引导三帧（首次只看一遍，设置可重看）
+
+    private var onboardingSheet: some View {
+        ZStack {
+            windowBg.ignoresSafeArea()
+            OrangeLinesView().ignoresSafeArea()
+            VStack(spacing: 16) {
+                TabView {
+                    onboardingPage(title: "地图画导入",
+                                   body: "网易加密、解密 zip、.mcworld\n三种存档自动识别，加密自动解密")
+                    onboardingPage(title: "拼成一面墙",
+                                   body: "相同地图块只写一次，省体积\n背板可选，模板名进游戏填")
+                    onboardingPage(title: "挂进存档",
+                                   body: "另外导出不碰原存档；直接注入自动备份\n背包预置结构方块，进游戏直接加载")
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                Button {
+                    onboardingSeen = true
+                    sheet = nil
+                } label: {
+                    Text("开始")
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                }
+                .buttonStyle(ProButtonStyle(background: primaryBg,
+                                            foreground: .white,
+                                            border: .clear,
+                                            fillWidth: true))
+                .padding(.horizontal, 24)
+                .padding(.bottom, 24)
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        .interactiveDismissDisabled(!onboardingSeen)
+    }
+
+    private func onboardingPage(title: String, body: String) -> some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Text(title)
+                .font(.system(.largeTitle, design: .serif).weight(.semibold))
+            Text(body)
+                .font(.callout)
+                .foregroundStyle(secondaryText)
+                .multilineTextAlignment(.center)
+                .lineSpacing(5)
+            Spacer()
+            Spacer()
+        }
+        .padding(.horizontal, 32)
+    }
+
+    // MARK: 设置（深浅、重看引导、说明、版本）
+
+    private var settingsSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("外观")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(secondaryText)
+                    segmentedRow("深浅模式",
+                                 selection: $schemeChoice,
+                                 options: [(0, "跟随系统"), (1, "浅色"),
+                                           (2, "深色")])
+                    Text("引导")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(secondaryText)
+                    Button {
+                        sheet = nil
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.45) {
+                            sheet = .onboarding
+                        }
+                    } label: {
+                        Label("重看开屏引导", systemImage: "play.circle")
+                    }
+                    .buttonStyle(ProButtonStyle(
+                        background: toolbarButtonBg, foreground: .primary,
+                        border: borderColor, fillWidth: true))
+                    Button {
+                        sheet = nil
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.45) {
+                            sheet = .help
+                        }
+                    } label: {
+                        Label("使用说明", systemImage: "questionmark.circle")
+                    }
+                    .buttonStyle(ProButtonStyle(
+                        background: toolbarButtonBg, foreground: .primary,
+                        border: borderColor, fillWidth: true))
+                    Button {
+                        sheet = nil
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.45) {
+                            sheet = .about
+                        }
+                    } label: {
+                        Label("关于地图画导入", systemImage: "info.circle")
+                    }
+                    .buttonStyle(ProButtonStyle(
+                        background: toolbarButtonBg, foreground: .primary,
+                        border: borderColor, fillWidth: true))
+                    Text("地图画导入 v\(MapArtModel.appVersion)")
+                        .font(.caption)
+                        .foregroundStyle(secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .padding(24)
+            }
+            .background(panelBg)
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { sheet = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+    }
+
     private func infoSheet(title: String, body: String) -> some View {
         NavigationStack {
             ScrollView {
@@ -3754,9 +4090,7 @@ struct ContentView: View {
     }
 
     private var doneSheet: some View {
-        let innerUnselectedBg: Color = isDark
-            ? Color(.secondarySystemGroupedBackground)
-            : Color(.systemBackground)
+        let innerUnselectedBg: Color = panelBg
         let isInjectMode = model.writeMode == .inject
         return NavigationStack {
             ScrollView {
@@ -3778,7 +4112,7 @@ struct ContentView: View {
                     }
                     .padding(20)
                     .frame(maxWidth: .infinity)
-                    .background(greenBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(accentBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     Button { model.copyTemplateName() } label: {
                         Label(model.copied ? "已复制模板名" : "复制模板名",
                               systemImage: model.copied ? "checkmark" : "doc.on.doc")
@@ -3902,7 +4236,7 @@ struct ContentView: View {
                             .foregroundStyle(accent)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)
-                            .background(greenBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(accentBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     if let exportError = model.exportError {
                         Label(exportError,
@@ -4021,6 +4355,8 @@ struct ContentView: View {
                 .disabled(!model.canInject)
                 .opacity(model.canInject ? 1 : 0.45)
             }
+            .padding(4)
+            .glassEffect(.regular, in: Capsule())
             Text(model.canInject
                  ? "直接注入写回「\(model.injectTargetName ?? "原存档")」，"
                    + "注入前自动备份原文件为 .bak，临时校验后原子替换，"
@@ -4222,7 +4558,7 @@ struct ContentView: View {
 //
 // 功能照旧：标题栏三键、地址栏面包屑、搜索、左侧快速访问、
 // 详细信息列表（列头排序）、文件名 + 类型下拉、打开/保存/取消；
-// 质感：实色标题栏（systemBackground）、圆形按钮、胶囊 chips、系统语义色。
+// 质感：橙线同语言——奶油纸/暖黑底、实色卡、玻璃承载层、圆形按钮。
 // 窄屏（iPhone）只给整屏 detent，窗口化按钮隐藏（medium 会溢出）。
 // iOS 沙盒限制：只能浏览应用自己的文件区（Documents 及其子目录 + 临时区），
 // 不能浏览整个设备；外部文件经系统选择器导入一次后副本在应用文件区，
@@ -4322,19 +4658,26 @@ private struct FileBrowserView: View {
     // MARK: 配色（与主界面同一套，深浅对比度够）
 
     private var isDark: Bool { colorScheme == .dark }
-    private var panelBg: Color { Color(.secondarySystemGroupedBackground) }
-    private var sidebarBg: Color { Color(.systemGroupedBackground) }
-    private var fieldBg: Color { Color(.tertiarySystemFill) }
+    private var panelBg: Color {
+        isDark ? Color(rgb: 0x292524) : Color.white
+    }
+    private var sidebarBg: Color {
+        isDark ? Color(rgb: 0x1C1917) : Color(rgb: 0xFAF9F5)
+    }
+    private var fieldBg: Color {
+        isDark ? Color(rgb: 0x332E2A) : Color(rgb: 0xF6F1E8)
+    }
     private var borderColor: Color { Color(.separator) }
     private var secondaryText: Color { .secondary }
-    private var accent: Color { isDark ? Color(rgb: 0x5BD47A) : Color(rgb: 0x0A6B3C) }
-    private var primaryBg: Color { isDark ? Color(rgb: 0x257A3E) : Color(rgb: 0x127A42) }
+    private var accent: Color {
+        isDark ? Color(rgb: 0xE8A87C) : Color(rgb: 0xB9552F)
+    }
+    private var primaryBg: Color { Color(rgb: 0xB9552F) }
     private var toolbarButtonBg: Color {
-        isDark ? Color(.tertiarySystemGroupedBackground)
-               : Color(.secondarySystemBackground)
+        isDark ? Color(rgb: 0x332E2A) : Color.white
     }
     private var dangerText: Color { isDark ? Color(rgb: 0xFF6961) : Color(rgb: 0xC81E1E) }
-    // 选中态用品牌绿（旧版是 Windows 蓝）
+    // 选中态用陶土橙
     private var selectedBg: Color { accent.opacity(isDark ? 0.26 : 0.15) }
 
     private var title: String {
@@ -4385,7 +4728,7 @@ private struct FileBrowserView: View {
                         Color.black.opacity(0.25)
                         ProgressView("处理中…")
                             .padding(20)
-                            .background(Color(.secondarySystemBackground),
+                            .background(panelBg,
                                         in: RoundedRectangle(cornerRadius: 16,
                                                              style: .continuous))
                     }
@@ -4399,8 +4742,7 @@ private struct FileBrowserView: View {
                              selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
-        // 安全区条带与标题/底部栏同色（systemBackground 实色）
-        .background(Color(.systemBackground).ignoresSafeArea())
+        .background(sidebarBg.ignoresSafeArea())
         .onChange(of: horizontalSizeClass) { _, newValue in
             if newValue == .compact { detent = .large }
         }
@@ -4467,7 +4809,7 @@ private struct FileBrowserView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .frame(minHeight: 50)
-        .solidBar(border: borderColor, edge: .bottom)
+        .barSurface(border: borderColor, edge: .bottom)
     }
 
     private func browserWindowButton(symbol: String, label: String,
@@ -4481,7 +4823,7 @@ private struct FileBrowserView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(danger ? dangerText : Color.primary)
                 .frame(width: 36, height: 36)
-                .background(Color(.tertiarySystemFill), in: Circle())
+                .background(fieldBg, in: Circle())
                 .overlay(Circle().stroke(borderColor, lineWidth: 1))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -4983,7 +5325,7 @@ private struct FileBrowserView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .solidBar(border: borderColor, edge: .top)
+        .barSurface(border: borderColor, edge: .top)
     }
 
     private var fileNameRow: some View {

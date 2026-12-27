@@ -1,16 +1,29 @@
 # 地图画导入（安卓 + iOS）
 
-把图片导入网易/基岩版解密存档为地图画：直写锁定 scale 0 地图记录 +
+![地图画导入 v2.0.1](docs/release-banner-v2.0.1.svg)
+
+把图片导入网易/基岩版存档为地图画：直写锁定 scale 0 地图记录 +
 结构模板（默认带背板），不生成父级链、块去重、颜色量化，存档体积增量小。
 游戏内放结构方块、填模板名加载整面展示框墙。
 
-双端功能逐项一致，包名同为 `ci.kz.kotiya.mapart`。
+当前版本 v2.0.1（安卓 versionCode 19、iOS build 20）。双端功能逐项一致，
+包名同为 `ci.kz.kotiya.mapart`。手机单栏、平板三栏。
 
-- `android/`：安卓版（Kotlin + Jetpack Compose Material 3 原生，无 WebView），
-  见 `android/README.md`。构建工作流 `.github/workflows/android.yml`，
-  改动 `android/**` 时触发，产物 `map-art-import-android`（debug APK，覆盖安装）。
-- `ios/`：iOS 版（SwiftUI 原生，最低 iOS 26），见 `ios/README.md`。
-  构建工作流 `.github/workflows/ios.yml`，改动 `ios/**` 时触发，
+## 设计
+
+橙线设计：陶土橙双线不规律游荡串联内容、奶油纸/暖黑深浅双版、衬线
+大标题、大留白。按钮、底栏、分段、开关滑杆为液态玻璃；正文为实色卡。
+开屏引导首次只看一遍，设置里可重看。
+
+- `android/`：安卓版（Kotlin + Jetpack Compose，无 WebView），
+  **需安卓 12 以上**。界面双库：Mochi Compose 0.7.0 管主题令牌与正文
+  实色卡/列表/设置，Glasmio 0.1.7 管玻璃按钮/底栏/分段/开关滑杆透镜/
+  菜单/Sheet。见 `android/README.md`。构建走 Colab；GitHub 工作流
+  `.github/workflows/android.yml` 只留手动兜底（push 不自动触发），
+  产物 `map-art-import-android`（APK，覆盖安装）。
+- `ios/`：iOS 版（SwiftUI 原生 Liquid Glass，最低 iOS 26），
+  见 `ios/README.md`。构建走 Groundbox，工作流
+  `.github/workflows/ios.yml`，改动 `ios/**` 时触发，
   产物 `map-art-import-ios`（未签名 IPA，需自签名安装）。
 
 导入支持网易加密存档、解密 zip、国际版 .mcworld 三种格式（按内容自动识别，

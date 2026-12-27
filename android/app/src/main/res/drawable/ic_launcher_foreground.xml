@@ -10,10 +10,6 @@
     <path android:fillColor="#2EFFFFFF" android:pathData="M54,27 L59,27 L47,81 L43,81 z"/>
     <path android:strokeColor="#967341" android:strokeWidth="1.6" android:fillColor="#00000000"
         android:pathData="M42,33 h24 a9,9 0 0 1 9,9 v24 a9,9 0 0 1 -9,9 h-24 a9,9 0 0 1 -9,-9 v-24 a9,9 0 0 1 9,-9 z"/>
-    <path android:fillColor="#5A3C23" android:pathData="M38,70 a2.1,2.1 0 1,0 0.1,0 z"/>
-    <path android:fillColor="#5A3C23" android:pathData="M44,64 a2.1,2.1 0 1,0 0.1,0 z"/>
-    <path android:fillColor="#5A3C23" android:pathData="M50,58 a2.1,2.1 0 1,0 0.1,0 z"/>
-    <path android:fillColor="#5A3C23" android:pathData="M56,52 a2.1,2.1 0 1,0 0.1,0 z"/>
     <path android:strokeColor="#C82828" android:strokeWidth="4.6" android:strokeLineCap="round"
         android:pathData="M63,38 L73,48 M73,38 L63,48"/>
     <path android:strokeColor="#785A32" android:strokeWidth="3.2" android:fillColor="#00000000"

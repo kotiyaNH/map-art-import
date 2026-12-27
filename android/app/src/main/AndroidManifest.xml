@@ -1,21 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <!-- Windows 式文件对话框直接浏览内部存储（不走 SAF）：
-         API 30+ 用所有文件访问，旧系统用读写存储权限 -->
+    <!-- 本应用文件对话框直接浏览内部存储（不走 SAF）：
+         minSdk 31 起只用所有文件访问 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
     <application android:label="地图画导入" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:appCategory="productivity"
         android:theme="@style/AppTheme"
-        android:supportsRtl="true"
-        android:requestLegacyExternalStorage="true">
+        android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection|density"
             android:resizeableActivity="true"

@@ -40,9 +40,9 @@ android {
 
     defaultConfig {
         applicationId = "ci.kz.kotiya.mapart"
-        minSdk = 26
+        minSdk = 31
         targetSdk = 37
-        versionCode = 18
+        versionCode = 19
         versionName = "2.0.1"
     }
 
@@ -73,8 +73,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     buildFeatures {
@@ -83,13 +83,26 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
+}
+
 dependencies {
-    val bom = platform("androidx.compose:compose-bom:2024.12.01")
+    val bom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(bom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // 最新两个库：Mochi Compose 0.7.0（官方 feice11，MC 工坊同款坐标；
+    // 管主题令牌/正文实色卡/列表设置/G2 连续圆角）
+    implementation("io.github.feice11:mochi-compose:0.7.0")
+    // Glasmio 0.1.7（NEORUAA，Apache-2.0；管玻璃按钮/底栏/分段/
+    // 开关滑杆透镜/菜单，只加 glasmio-ui，绝不加 glasmio-icons
+    // ——其 SF Symbols 几何含 Apple 版权内容，图标走自有集）
+    implementation("io.github.neoruaa.glasmio:glasmio-ui:0.1.7")
 }
