@@ -59,7 +59,7 @@ android {
     // 注意：assets 裁剪走 ignoreAssetsPattern，packaging.resources
     // .excludes 只管 Java resources，实测裁不掉 assets（76MiB 包）。
     androidResources {
-        ignoreAssetsPattern += "glasmio/sfcompose/*"
+        ignoreAssetsPattern += "*.sfc"
     }
 
     signingConfigs {
