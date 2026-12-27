@@ -3683,7 +3683,6 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             leftPanel(
                 Modifier.align(Alignment.CenterStart).fillMaxHeight()
                     .width(minOf(320.dp, maxWidth * 0.86f))
-                    )
                     .clip(MochiRoundedRectangle(28.dp)), true)
         }
         if (!wide && !medium && drawerRight) {
@@ -3695,7 +3694,6 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             rightPanel(
                 Modifier.align(Alignment.CenterEnd).fillMaxHeight()
                     .width(minOf(340.dp, maxWidth * 0.88f))
-                    )
                     .clip(MochiRoundedRectangle(28.dp)), true)
         }
         // 橙线文件对话框（最小化时保留状态不画，工具栏可恢复）
