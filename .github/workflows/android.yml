@@ -1,9 +1,7 @@
-name: Build Map Art Import APK
+name: 【地图画导入·安卓】构建APK（手动兜底）
+# 安卓正式构建走 Colab；此处只留手动兜底，push 不自动触发，避免重复烧额度。
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ["android/**", ".github/workflows/android.yml"]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,7 +13,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
       - name: Restore Gradle wrapper
         run: |
           chmod +x ./gradlew
