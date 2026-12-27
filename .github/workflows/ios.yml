@@ -1,4 +1,4 @@
-name: Build unsigned IPA
+name: 【地图画导入·iOS】Groundbox构建IPA
 on:
   workflow_dispatch:
   push:
