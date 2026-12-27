@@ -47,7 +47,7 @@ struct OnboardingSheet: View {
             Spacer()
             Text(title)
                 .font(.system(.largeTitle, design: .serif).weight(.semibold))
-            Text(body)
+            Text(text)
                 .font(.callout)
                 .foregroundStyle(ink.secondary)
                 .multilineTextAlignment(.center)
@@ -136,13 +136,13 @@ struct SettingsSheet: View {
 struct TextSheet: View {
     let ink: Ink
     let title: String
-    let body: String
+    let text: String
     @Binding var sheet: InfoSheet?
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text(body)
+                Text(text)
                     .font(.callout)
                     .lineSpacing(5)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -162,6 +162,7 @@ struct TextSheet: View {
 }
 
 /// 说明文案（预计/去重带当前动态数值）。
+@MainActor
 enum InfoTexts {
     static var about: String {
         "地图画导入 v\(MapArtStore.appVersion)\n\n把图片拼成地图画墙，写入存档副本，生成结构模板，进游戏用结构方块一次加载整面墙。\n\n三种格式都能打开：网易加密存档（自动解密）、解密 zip、国际版 .mcworld；完成页导出三选一，默认跟随导入格式。默认另外导出、原存档不动；从应用文件区打开的存档可直接注入（先备份 .bak、失败回滚）。"

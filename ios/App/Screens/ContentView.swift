@@ -800,16 +800,16 @@ struct ContentView: View {
                       sheet: $sheet)
         case .help:
             TextSheet(ink: ink, title: "使用说明",
-                      body: InfoTexts.help, sheet: $sheet)
+                      text: InfoTexts.help, sheet: $sheet)
         case .about:
             TextSheet(ink: ink, title: "关于地图画导入",
-                      body: InfoTexts.about, sheet: $sheet)
+                      text: InfoTexts.about, sheet: $sheet)
         case .estimate:
             TextSheet(ink: ink, title: "预计增量说明",
-                      body: InfoTexts.estimate(store: store), sheet: $sheet)
+                      text: InfoTexts.estimate(store: store), sheet: $sheet)
         case .dedup:
             TextSheet(ink: ink, title: "去重说明",
-                      body: InfoTexts.dedup(store: store), sheet: $sheet)
+                      text: InfoTexts.dedup(store: store), sheet: $sheet)
         case .onboarding:
             OnboardingSheet(ink: ink, onboardingSeen: $onboardingSeen,
                             sheet: $sheet)
