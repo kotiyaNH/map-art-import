@@ -1909,7 +1909,7 @@ private struct OrangeLinesView: View {
     private func drawTileGrid(_ context: inout GraphicsContext,
                               size: CGSize) {
         let cols = 4, rows = 3
-        let cell = min(size.width, size.height) * 0.16
+        let cell = max(12, min(size.width, size.height) * 0.16)
         let originX = (size.width - cell * CGFloat(cols)) / 2
         let originY = size.height * 0.40
         let stroke = Color(rgb: 0xD97757)
@@ -1932,9 +1932,12 @@ private struct OrangeLinesView: View {
 
     private func draw(_ context: inout GraphicsContext, size: CGSize,
                       time: Double) {
+        // 首帧布局尺寸可能为 0：负宽高矩形会让 CoreGraphics 断言闪退，先守卫
+        guard size.width > 8, size.height > 8 else { return }
+        let t = time.truncatingRemainder(dividingBy: 3600)
         drawTileGrid(&context, size: size)
-        let thick = smoothPath(points(in: size, time: time, mirror: false))
-        let thin = smoothPath(points(in: size, time: time * 0.82 + 40,
+        let thick = smoothPath(points(in: size, time: t, mirror: false))
+        let thin = smoothPath(points(in: size, time: t * 0.82 + 40,
                                      mirror: true))
         context.stroke(thin,
                        with: .color(Color(rgb: colorScheme == .dark
@@ -2170,9 +2173,13 @@ struct ContentView: View {
         .sheet(item: $sheet) { item in
             sheetContent(item)
         }
-        .onAppear {
+        .task {
+            // 首帧未入窗口层级就呈现 sheet 会触发呈现竞态闪退，等界面站稳再弹
             if !onboardingSeen && sheet == nil {
-                sheet = .onboarding
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                if !onboardingSeen && sheet == nil {
+                    sheet = .onboarding
+                }
             }
         }
         .onChange(of: model.step) { _, newStep in
@@ -2415,7 +2422,8 @@ struct ContentView: View {
             .lineLimit(1)
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
-            .glassEffect(.regular.interactive(), in: Capsule())
+            .background(fieldBg, in: Capsule())
+            .overlay(Capsule().stroke(borderColor, lineWidth: 1))
             .contentShape(Capsule())
     }
 
@@ -2647,8 +2655,8 @@ struct ContentView: View {
                             .minimumScaleFactor(0.8)
                             .padding(.horizontal, btnPad)
                             .frame(minHeight: 44)
-                            .glassEffect(.regular.interactive(),
-                                         in: Capsule())
+                            .background(fieldBg, in: Capsule())
+                            .overlay(Capsule().stroke(borderColor, lineWidth: 1))
                             .contentShape(Capsule())
                     }
                     Button { model.rotateImage() } label: {
@@ -3283,7 +3291,8 @@ struct ContentView: View {
                 .lineLimit(1)
                 .padding(.horizontal, 16)
                 .frame(minHeight: 44)
-                .glassEffect(.regular.interactive(), in: Capsule())
+                .background(fieldBg, in: Capsule())
+                .overlay(Capsule().stroke(borderColor, lineWidth: 1))
                 .contentShape(Capsule())
         }
     }
@@ -3747,7 +3756,8 @@ struct ContentView: View {
                 }
             }
             .padding(4)
-            .glassEffect(.regular, in: Capsule())
+            .background(fieldBg, in: Capsule())
+            .overlay(Capsule().stroke(borderColor, lineWidth: 1))
         }
     }
 
@@ -4356,7 +4366,8 @@ struct ContentView: View {
                 .opacity(model.canInject ? 1 : 0.45)
             }
             .padding(4)
-            .glassEffect(.regular, in: Capsule())
+            .background(fieldBg, in: Capsule())
+            .overlay(Capsule().stroke(borderColor, lineWidth: 1))
             Text(model.canInject
                  ? "直接注入写回「\(model.injectTargetName ?? "原存档")」，"
                    + "注入前自动备份原文件为 .bak，临时校验后原子替换，"
