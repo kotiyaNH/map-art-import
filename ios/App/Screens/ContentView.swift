@@ -1,0 +1,977 @@
+import SwiftUI
+
+// MARK: - 根界面（从零重写）
+//
+// 三档布局：≥1024 双面板内嵌三栏；700–1023 右内嵌左抽屉；<700 双抽屉
+// + 悬浮玻璃底栏四项。标题栏三键是真功能（iOS 不能真最小化/退出，
+// 不假装）：— 收起左右面板只留画布；▢ 专注画布开关（连菜单/工具栏
+// 一起收）；✕ 清空当前项目（先确认）。
+// 首屏极简：首帧只出静态界面，橙线延迟淡入（TimelineView 不抢首帧、
+// 无复杂 Canvas 首帧），引导延迟呈现防呈现竞态闪退。
+// 单一 alert + 单一 sheet；UIKit 选择器走 PickerPresenter 从顶层呈现。
+
+struct ContentView: View {
+    @StateObject private var store = MapArtStore()
+    @Environment(\.colorScheme) private var colorScheme
+
+    // 面板/布局状态
+    @State private var showLeft = true
+    @State private var showRight = true
+    @State private var focusCanvas = false
+    @State private var overlayLeft = false
+    @State private var overlayRight = false
+    // 选中地图块（1 起，行/列）
+    @State private var selectedCol = 1
+    @State private var selectedRow = 1
+    // 画布缩放（捏合真缩放，状态栏显示百分比）
+    @State private var zoom: CGFloat = 1
+    @State private var baseZoom: CGFloat = 1
+    // 深浅色：0 跟随系统 1 浅色 2 深色，持久化冷启动保留
+    @AppStorage("schemeChoice") private var schemeChoice = 0
+    // 开屏引导首次只自动看一遍，之后只能从设置重看
+    @AppStorage("orangeOnboardingSeen") private var onboardingSeen = false
+    // 调试二分开关（设置页）：再闪退可当场关橙线/关引导定位
+    @AppStorage("debugDisableLines") private var debugDisableLines = false
+    @AppStorage("debugDisableOnboarding") private var debugDisableOnboarding = false
+    @State private var linesVisible = false
+    // 文件浏览器「— 收起」保留位置：记住上次目录，重开回到原处；
+    // 持久化，进程被杀重开也还在（失效路径浏览器自己会回默认目录）
+    @AppStorage("browserLastDir") private var browserLastDirStorage = ""
+    private var browserLastDir: Binding<String?> {
+        Binding(get: { browserLastDirStorage.isEmpty ? nil : browserLastDirStorage },
+                set: { browserLastDirStorage = $0 ?? "" })
+    }
+    // 弹窗：单一 sheet + 单一 alert
+    @State private var sheet: InfoSheet?
+    @State private var confirmingClear = false
+
+    private var ink: Ink { Ink(scheme: colorScheme) }
+
+    private var actions: ScreenActions {
+        ScreenActions(openSave: openSave,
+                      chooseImageFromLibrary: chooseImageFromLibrary,
+                      choosePhoto: choosePhoto,
+                      chooseImageFile: chooseImageFile,
+                      saveCopy: saveCopy,
+                      saveCopyToFilesApp: saveCopyToFilesApp,
+                      shareOutput: shareOutput,
+                      showDone: { sheet = .done })
+    }
+
+    // MARK: 主体
+
+    var body: some View {
+        GeometryReader { geo in
+            let tier = PanelLayout.forWidth(geo.size.width)
+            // 矮窗口（Stage Manager / 分屏横置）：状态栏先让位给画布，
+            // 信息在工具栏预计增量和右面板里都有，不丢功能
+            let compactHeight = geo.size.height < 560
+            ZStack {
+                ink.window.ignoresSafeArea()
+                if !debugDisableLines {
+                    OrangeLinesView().ignoresSafeArea()
+                        .opacity(linesVisible ? 1 : 0)
+                }
+                VStack(spacing: 0) {
+                    titleBar(tier: tier)
+                    if !focusCanvas {
+                        menuBar(tier: tier)
+                        toolBar(tier: tier)
+                    }
+                    mainArea(tier: tier, size: geo.size)
+                    if !compactHeight {
+                        statusBar(tier: tier)
+                    }
+                }
+            }
+            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+                       value: overlayLeft)
+            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+                       value: overlayRight)
+            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+                       value: focusCanvas)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if tier == .compact && !focusCanvas {
+                    bottomNav(tier: tier)
+                }
+            }
+        }
+        .tint(ink.accent)
+        .preferredColorScheme(Palette.preferredScheme(choice: schemeChoice))
+        // 状态栏永远显示，不隐藏。
+        .statusBarHidden(false)
+        // 外部文件打开：入口 onOpenURL 转发通知，这里关 sheet 再走业务层
+        .onReceive(NotificationCenter.default
+            .publisher(for: .mapArtOpenURL)) { note in
+            guard let url = note.object as? URL else { return }
+            sheet = nil
+            store.openExternalSave(url: url)
+        }
+        .overlay { busyOverlay }
+        .alert(alertTitle, isPresented: alertBinding) {
+            if confirmingClear {
+                Button("清空项目", role: .destructive) {
+                    confirmingClear = false
+                    store.clearProject()
+                    selectedCol = 1
+                    selectedRow = 1
+                    zoom = 1
+                    baseZoom = 1
+                }
+                Button("取消", role: .cancel) { confirmingClear = false }
+            } else {
+                Button("知道了", role: .cancel) { store.errorMessage = nil }
+            }
+        } message: {
+            Text(alertMessage)
+        }
+        .sheet(item: $sheet) { item in
+            sheetContent(item)
+        }
+        .task {
+            // 橙线延迟 0.3s 淡入：首帧先出静态界面，TimelineView 不抢首帧
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            withAnimation(.easeIn(duration: 0.6)) { linesVisible = true }
+            // 首帧未入窗口层级就呈现 sheet 会触发呈现竞态闪退，等界面站稳再弹
+            if !onboardingSeen && !debugDisableOnboarding && sheet == nil {
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                if !onboardingSeen && !debugDisableOnboarding && sheet == nil {
+                    sheet = .onboarding
+                }
+            }
+        }
+        .onChange(of: store.step) { _, newStep in
+            // 导入成功（业务层把 step 置 2）就弹完成信息。
+            if newStep == 2 {
+                Haptics.success()
+                sheet = .done
+            }
+        }
+        .onChange(of: store.errorMessage) { _, newValue in
+            if newValue != nil { Haptics.error() }
+        }
+        .onChange(of: store.imageLabel) { _, _ in
+            zoom = 1
+            baseZoom = 1
+        }
+        .onChange(of: store.gridW) { _, newValue in
+            selectedCol = min(selectedCol, max(1, newValue))
+            store.refreshPreview()
+        }
+        .onChange(of: store.gridH) { _, newValue in
+            selectedRow = min(selectedRow, max(1, newValue))
+            store.refreshPreview()
+        }
+        .onChange(of: store.quantBits) { _, _ in store.refreshPreview() }
+        .onChange(of: store.adapt) { _, _ in store.refreshPreview() }
+        .onChange(of: store.borderChoice) { _, _ in store.refreshPreview() }
+        .onChange(of: store.backing) { _, _ in store.refreshPreview() }
+        // 预置开关影响预计增量（多一条玩家记录），重算估算
+        .onChange(of: store.presetEnabled) { _, _ in store.refreshPreview() }
+    }
+
+    // MARK: 根 alert / 忙碌遮罩
+
+    private var alertTitle: String {
+        confirmingClear ? "清空当前项目？" : "出问题了"
+    }
+    private var alertMessage: String {
+        confirmingClear
+            ? "已选的存档、图片、导入结果和拼图设置都会清掉，回到初始状态。原存档文件不会被动。"
+            : (store.errorMessage ?? "")
+    }
+    private var alertBinding: Binding<Bool> {
+        Binding(get: { confirmingClear || store.errorMessage != nil },
+                set: { if !$0 { confirmingClear = false; store.errorMessage = nil } })
+    }
+
+    @ViewBuilder
+    private var busyOverlay: some View {
+        if let message = store.busyMessage {
+            ZStack {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                // 大字号/矮窗口时卡片可滚动，不溢出屏幕
+                ScrollView { busyCard(message: message) }
+                    .padding(32)
+            }
+        }
+    }
+
+    private func busyCard(message: String) -> some View {
+        VStack(spacing: 16) {
+            Text("处理中").font(.headline)
+            HStack(spacing: 14) {
+                ProgressView()
+                Text(message)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            // 不可取消的操作不显示取消钮，免得点了没反应
+            if store.busyCancellable {
+                Button("取消", role: .cancel) { store.cancelBusy() }
+                    .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                                foreground: .primary,
+                                                border: ink.border))
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 420)
+        .background(ink.panel,
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .stroke(ink.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.22), radius: 24, y: 8)
+    }
+
+    // MARK: 标题栏
+
+    private var displayTitle: String {
+        if store.sourceImage != nil || store.saveLabel != nil {
+            return "地图画导入 · \(store.effectiveArtName)"
+        }
+        return "地图画导入"
+    }
+
+    private func titleBar(tier: PanelLayout) -> some View {
+        let canCollapse = tier.leftInline || tier.rightInline
+            || overlayLeft || overlayRight
+        return HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LinearGradient(colors: [ink.accent, ink.primary],
+                                     startPoint: .topLeading,
+                                     endPoint: .bottomTrailing))
+                .frame(width: 28, height: 28)
+                .overlay(Image(systemName: "map.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white))
+                .shadow(color: ink.accent.opacity(0.35), radius: 5, y: 2)
+                .accessibilityHidden(true)
+            Text(displayTitle)
+                .font(.system(.title3, design: .serif).weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            if canCollapse {
+                WindowButton(ink: ink, symbol: "minus",
+                             label: "收起左右面板，只留画布") {
+                    focusCanvas = false
+                    if tier.leftInline { showLeft = false }
+                    if tier.rightInline { showRight = false }
+                    overlayLeft = false
+                    overlayRight = false
+                }
+            }
+            WindowButton(ink: ink,
+                         symbol: focusCanvas
+                             ? "arrow.down.right.and.arrow.up.left" : "square",
+                         label: focusCanvas ? "退出专注画布，恢复面板" : "专注画布") {
+                toggleFocusCanvas()
+            }
+            WindowButton(ink: ink, symbol: "xmark",
+                         label: "清空当前项目", danger: true) {
+                if store.busyMessage == nil {
+                    confirmingClear = true
+                } else {
+                    store.errorMessage = "正在处理中，等它完成再清空项目"
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .frame(minHeight: 50)
+        .barSurface(border: ink.border, edge: .bottom)
+    }
+
+    private func toggleFocusCanvas() {
+        focusCanvas.toggle()
+        overlayLeft = false
+        overlayRight = false
+        if !focusCanvas {
+            showLeft = true
+            showRight = true
+        }
+    }
+
+    // MARK: 悬浮玻璃底栏（compact 单栏；iPad 三栏无底栏）
+
+    private func bottomNav(tier: PanelLayout) -> some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 4) {
+                navItem("项目", symbol: "folder", selected: overlayLeft) {
+                    toggleLeftPanel(tier: tier)
+                }
+                navItem("画布", symbol: "map",
+                        selected: !overlayLeft && !overlayRight) {
+                    Haptics.tap()
+                    overlayLeft = false
+                    overlayRight = false
+                }
+                navItem("属性", symbol: "slider.horizontal.3",
+                        selected: overlayRight) {
+                    toggleRightPanel(tier: tier)
+                }
+                navItem("设置", symbol: "gearshape", selected: false) {
+                    Haptics.tap()
+                    sheet = .settings
+                }
+            }
+            .padding(6)
+            .glassBarSurface()
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+    }
+
+    private func navItem(_ title: String, symbol: String, selected: Bool,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: symbol)
+                    .font(.body.weight(.medium))
+                Text(title)
+                    .font(.caption2.weight(selected ? .semibold : .regular))
+            }
+            .foregroundStyle(selected ? ink.accent
+                             : Color.primary.opacity(0.72))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(selected ? ink.accentBg : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: 菜单栏七组（每项都是真功能，窄屏横滑不截断）
+
+    private func menuBar(tier: PanelLayout) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                fileMenu
+                editMenu
+                importMenu
+                exportMenu
+                viewMenu(tier: tier)
+                toolsMenu
+                helpMenu
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+        }
+        .barSurface(border: ink.border, edge: .bottom)
+    }
+
+    private var fileMenu: some View {
+        Menu {
+            Button { openSave() } label: {
+                Label("打开存档…", systemImage: "archivebox")
+            }
+            Button { openSaveFromFilesApp() } label: {
+                Label("从文件 App 打开存档…", systemImage: "folder")
+            }
+            Menu("选择图片") { ImageSourceMenuItems(actions: actions) }
+            Divider()
+            Button(role: .destructive) { confirmingClear = true } label: {
+                Label("清空项目…", systemImage: "trash")
+            }
+            .disabled(store.busyMessage != nil)
+        } label: { CapsuleMenuLabel(ink: ink, title: "文件") }
+    }
+
+    private var editMenu: some View {
+        Menu {
+            Button { store.rotateImage() } label: {
+                Label("旋转 90°", systemImage: "rotate.right")
+            }
+            .disabled(store.sourceImage == nil || store.rotating
+                      || store.busyMessage != nil)
+            Button { store.copyTemplateName() } label: {
+                Label("复制模板名", systemImage: "doc.on.doc")
+            }
+            .disabled(store.result == nil)
+            Divider()
+            Button { store.resetSettings() } label: {
+                Label("重置拼图设置", systemImage: "arrow.counterclockwise")
+            }
+            .disabled(store.busyMessage != nil)
+        } label: { CapsuleMenuLabel(ink: ink, title: "编辑") }
+    }
+
+    private var importMenu: some View {
+        Menu {
+            Button { store.doImport() } label: {
+                Label("导入生成", systemImage: "square.grid.3x3.fill")
+            }
+            .disabled(!store.canImport)
+            Button { sheet = .done } label: {
+                Label("查看导入结果", systemImage: "checkmark.circle")
+            }
+            .disabled(store.result == nil)
+            Divider()
+            Button { sheet = .estimate } label: {
+                Label("预计增量说明", systemImage: "chart.bar")
+            }
+        } label: { CapsuleMenuLabel(ink: ink, title: "导入") }
+    }
+
+    private var exportMenu: some View {
+        Menu {
+            Button { saveCopy() } label: {
+                Label("保存副本到应用文件区…",
+                      systemImage: "square.and.arrow.down")
+            }
+            .disabled(store.result == nil || store.busyMessage != nil)
+            Button { saveCopyToFilesApp() } label: {
+                Label("保存到文件 App…", systemImage: "folder")
+            }
+            .disabled(store.result == nil || store.busyMessage != nil)
+            Button { shareOutput() } label: {
+                Label("分享新存档", systemImage: "square.and.arrow.up")
+            }
+            .disabled(store.result == nil || store.busyMessage != nil)
+            Divider()
+            Button { store.copyTemplateName() } label: {
+                Label("复制模板名", systemImage: "doc.on.doc")
+            }
+            .disabled(store.result == nil)
+        } label: { CapsuleMenuLabel(ink: ink, title: "导出") }
+    }
+
+    private func viewMenu(tier: PanelLayout) -> some View {
+        Menu {
+            Button(leftPanelVisible(tier: tier) ? "隐藏左面板" : "显示左面板") {
+                toggleLeftPanel(tier: tier)
+            }
+            Button(rightPanelVisible(tier: tier) ? "隐藏右面板" : "显示右面板") {
+                toggleRightPanel(tier: tier)
+            }
+            Button(focusCanvas ? "退出专注画布" : "专注画布") {
+                toggleFocusCanvas()
+            }
+            Divider()
+            schemeButton("跟随系统", choice: 0)
+            schemeButton("浅色", choice: 1)
+            schemeButton("深色", choice: 2)
+            Divider()
+            Button("放大画布") { setZoom(zoom * 1.25) }
+            Button("缩小画布") { setZoom(zoom / 1.25) }
+            Button("缩放 100%") { setZoom(1) }
+        } label: { CapsuleMenuLabel(ink: ink, title: "视图") }
+    }
+
+    @ViewBuilder
+    private func schemeButton(_ title: String, choice: Int) -> some View {
+        Button {
+            Haptics.selection()
+            schemeChoice = choice
+        } label: {
+            if schemeChoice == choice {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    private var toolsMenu: some View {
+        Menu {
+            Button { store.applyRecommendedGrid() } label: {
+                Label("按图片比例推荐尺寸", systemImage: "aspectratio")
+            }
+            .disabled(store.sourceImage == nil || store.busyMessage != nil)
+            Menu("留边边色") {
+                borderButton("平均色", choice: 0)
+                borderButton("黑", choice: 1)
+                borderButton("白", choice: 2)
+            }
+            .disabled(store.adapt != .fit)
+            Divider()
+            Button("清空已选存档与图片") { store.clearSelectedFiles() }
+                .disabled((store.saveLabel == nil && store.sourceImage == nil)
+                          || store.busyMessage != nil)
+            Button { store.refreshPreview() } label: {
+                Label("重新计算预览", systemImage: "arrow.clockwise")
+            }
+            .disabled(store.sourceImage == nil)
+            Divider()
+            Button { sheet = .dedup } label: {
+                Label("去重说明", systemImage: "square.on.square")
+            }
+        } label: { CapsuleMenuLabel(ink: ink, title: "工具") }
+    }
+
+    @ViewBuilder
+    private func borderButton(_ title: String, choice: Int) -> some View {
+        Button {
+            Haptics.selection()
+            store.borderChoice = choice
+        } label: {
+            if store.borderChoice == choice {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    private var helpMenu: some View {
+        Menu {
+            Button { sheet = .help } label: {
+                Label("使用说明", systemImage: "questionmark.circle")
+            }
+            Button { sheet = .about } label: {
+                Label("关于地图画导入", systemImage: "info.circle")
+            }
+            Divider()
+            Button { sheet = .settings } label: {
+                Label("设置", systemImage: "gearshape")
+            }
+            Button { sheet = .onboarding } label: {
+                Label("重看开屏引导", systemImage: "play.circle")
+            }
+        } label: { CapsuleMenuLabel(ink: ink, title: "帮助") }
+    }
+
+    // MARK: 工具栏（导入生成/右面板钮固定在滚动区外，窄屏不用横滑找）
+
+    private func toolBar(tier: PanelLayout) -> some View {
+        let isCompact = tier == .compact
+        let btnPad: CGFloat = isCompact ? 12 : 16
+        let iconPad: CGFloat = isCompact ? 10 : 14
+        return HStack(spacing: isCompact ? 6 : 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: isCompact ? 6 : 8) {
+                    Button { toggleLeftPanel(tier: tier) } label: {
+                        Image(systemName: "sidebar.left")
+                    }
+                    .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                                foreground: .primary,
+                                                border: ink.border,
+                                                horizontalPadding: iconPad))
+                    .accessibilityLabel("左面板（项目）")
+                    Button { openSave() } label: {
+                        Label("打开存档", systemImage: "archivebox")
+                    }
+                    .buttonStyle(ProButtonStyle(background: ink.primary,
+                                                foreground: .white,
+                                                border: .clear,
+                                                horizontalPadding: btnPad))
+                    Menu {
+                        ImageSourceMenuItems(actions: actions)
+                    } label: {
+                        CapsuleMenuLabel(ink: ink, title: "选择图片",
+                                         symbol: "photo",
+                                         horizontalPadding: btnPad)
+                    }
+                    Button { store.rotateImage() } label: {
+                        Label(store.rotating ? "旋转中…" : "旋转 90°",
+                              systemImage: "rotate.right")
+                    }
+                    .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                                foreground: .primary,
+                                                border: ink.border,
+                                                horizontalPadding: btnPad))
+                    .disabled(store.sourceImage == nil || store.rotating
+                              || store.busyMessage != nil)
+                    Button { saveCopy() } label: {
+                        Label("保存副本", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                                foreground: .primary,
+                                                border: ink.border,
+                                                horizontalPadding: btnPad))
+                    .disabled(store.result == nil || store.busyMessage != nil)
+                    Button { shareOutput() } label: {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                                foreground: .primary,
+                                                border: ink.border,
+                                                horizontalPadding: btnPad))
+                    .disabled(store.result == nil || store.busyMessage != nil)
+                }
+                .padding(.vertical, 2)
+                .padding(.horizontal, 2)
+            }
+            Button { store.doImport() } label: {
+                Label(isCompact ? "导入" : "导入生成",
+                      systemImage: "square.grid.3x3.fill")
+            }
+            .buttonStyle(ProButtonStyle(background: ink.primary,
+                                        foreground: .white,
+                                        border: .clear,
+                                        horizontalPadding: btnPad))
+            .disabled(!store.canImport)
+            .accessibilityLabel("导入生成")
+            Button { toggleRightPanel(tier: tier) } label: {
+                Image(systemName: "sidebar.right")
+            }
+            .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                        foreground: .primary,
+                                        border: ink.border,
+                                        horizontalPadding: iconPad))
+            .accessibilityLabel("右面板（属性）")
+            if tier != .compact {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text("预计增量")
+                        .font(.caption2)
+                        .foregroundStyle(ink.secondary)
+                    Text(store.estimate < 0 ? "—"
+                         : "+\(fmtBytes(store.estimate))")
+                        .font(.headline)
+                        .foregroundStyle(ink.accent)
+                        .lineLimit(1)
+                }
+                .fixedSize()
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(store.estimate < 0
+                                    ? "预计增量未计算"
+                                    : "预计增量加 \(fmtBytes(store.estimate))")
+            }
+        }
+        .padding(.horizontal, isCompact ? 8 : 12)
+        .padding(.vertical, 6)
+        .barSurface(border: ink.border, edge: .bottom)
+    }
+
+    // MARK: 主区域三档组装（内嵌面板 / 抽屉+遮罩），画布优先
+
+    private func leftPanelVisible(tier: PanelLayout) -> Bool {
+        tier.leftInline ? (showLeft && !focusCanvas) : overlayLeft
+    }
+    private func rightPanelVisible(tier: PanelLayout) -> Bool {
+        tier.rightInline ? (showRight && !focusCanvas) : overlayRight
+    }
+    private func toggleLeftPanel(tier: PanelLayout) {
+        Haptics.tap()
+        if tier.leftInline {
+            focusCanvas = false
+            showLeft.toggle()
+        } else {
+            overlayLeft.toggle()
+            if overlayLeft { overlayRight = false }
+        }
+    }
+    private func toggleRightPanel(tier: PanelLayout) {
+        Haptics.tap()
+        if tier.rightInline {
+            focusCanvas = false
+            showRight.toggle()
+        } else {
+            overlayRight.toggle()
+            if overlayRight { overlayLeft = false }
+        }
+    }
+
+    private func mainArea(tier: PanelLayout, size: CGSize) -> some View {
+        // 面板宽度随窗口走但有上下限：大 iPad 面板不无限宽，画布吃余量；
+        // 刚够内嵌时面板收窄，画布不被挤没
+        let leftWidth = min(284, max(240, size.width * 0.24))
+        let rightWidth = min(324, max(280, size.width * 0.27))
+        let showOverlayLeft = !tier.leftInline && !focusCanvas && overlayLeft
+        let showOverlayRight = !tier.rightInline && !focusCanvas && overlayRight
+        return ZStack {
+            HStack(spacing: 10) {
+                if tier.leftInline && showLeft && !focusCanvas {
+                    projectPanel
+                        .frame(width: leftWidth)
+                        .frame(maxHeight: .infinity)
+                        .cardStyle(border: ink.border)
+                }
+                canvasPanel
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .cardStyle(border: ink.border)
+                if tier.rightInline && showRight && !focusCanvas {
+                    propertyPanel
+                        .frame(width: rightWidth)
+                        .frame(maxHeight: .infinity)
+                        .cardStyle(border: ink.border)
+                }
+            }
+            .padding(10)
+            if showOverlayLeft || showOverlayRight {
+                // 遮罩只盖主区域，不蔓延到标题/工具/状态栏；点按关双抽屉
+                Color.black.opacity(0.28)
+                    .onTapGesture {
+                        overlayLeft = false
+                        overlayRight = false
+                    }
+                if showOverlayLeft {
+                    HStack(spacing: 0) {
+                        projectPanel
+                            .frame(width: min(320, size.width * 0.88))
+                            .frame(maxHeight: .infinity)
+                            .cardStyle(border: ink.border)
+                            .shadow(color: .black.opacity(0.30),
+                                    radius: 22, x: 8)
+                            .padding(8)
+                        Spacer(minLength: 0)
+                    }
+                    .accessibilityAddTraits(.isModal)
+                }
+                if showOverlayRight {
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        propertyPanel
+                            .frame(width: min(340, size.width * 0.90))
+                            .frame(maxHeight: .infinity)
+                            .cardStyle(border: ink.border)
+                            .shadow(color: .black.opacity(0.30),
+                                    radius: 22, x: -8)
+                            .padding(8)
+                    }
+                    .accessibilityAddTraits(.isModal)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var projectPanel: some View {
+        ProjectPanel(store: store, ink: ink, actions: actions,
+                     selectedCol: $selectedCol, selectedRow: $selectedRow)
+    }
+
+    private var propertyPanel: some View {
+        PropertyPanel(store: store, ink: ink, actions: actions)
+    }
+
+    private var canvasPanel: some View {
+        CanvasPanel(store: store, ink: ink, actions: actions,
+                    selectedCol: $selectedCol, selectedRow: $selectedRow,
+                    zoom: $zoom, baseZoom: $baseZoom)
+    }
+
+    // MARK: 底部状态栏
+
+    private func statusBar(tier: PanelLayout) -> some View {
+        HStack(spacing: 8) {
+            Text(statusText)
+                .font(.caption)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            Text("缩放 \(Int((zoom * 100).rounded()))%")
+                .font(.caption)
+                .foregroundStyle(ink.secondary)
+                .fixedSize()
+            Text("坐标 \(selectedRow),\(selectedCol)")
+                .font(.caption)
+                .foregroundStyle(ink.secondary)
+                .fixedSize()
+            if tier != .compact {
+                Text("v\(MapArtStore.appVersion)")
+                    .font(.caption)
+                    .foregroundStyle(ink.secondary)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .frame(minHeight: 34)
+        .barSurface(border: ink.border, edge: .top)
+    }
+
+    private var statusText: String {
+        if let message = store.busyMessage {
+            return "忙碌 · \(message)"
+        }
+        var parts = ["就绪"]
+        if store.saveLabel != nil { parts.append("存档已载入") }
+        parts.append("\(store.gridW * store.gridH) 块地图")
+        if let result = store.result {
+            parts.append("去重后新增 \(result.newMapCount) 块 · 复用 \(result.reusedMapCount) 块")
+        } else if store.estimate >= 0 {
+            parts.append("预计 +\(fmtBytes(store.estimate))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: sheet 路由
+
+    @ViewBuilder
+    private func sheetContent(_ item: InfoSheet) -> some View {
+        switch item {
+        case .done:
+            DoneSheet(store: store, ink: ink, actions: actions,
+                      sheet: $sheet)
+        case .help:
+            TextSheet(ink: ink, title: "使用说明",
+                      body: InfoTexts.help, sheet: $sheet)
+        case .about:
+            TextSheet(ink: ink, title: "关于地图画导入",
+                      body: InfoTexts.about, sheet: $sheet)
+        case .estimate:
+            TextSheet(ink: ink, title: "预计增量说明",
+                      body: InfoTexts.estimate(store: store), sheet: $sheet)
+        case .dedup:
+            TextSheet(ink: ink, title: "去重说明",
+                      body: InfoTexts.dedup(store: store), sheet: $sheet)
+        case .onboarding:
+            OnboardingSheet(ink: ink, onboardingSeen: $onboardingSeen,
+                            sheet: $sheet)
+        case .settings:
+            SettingsSheet(ink: ink, schemeChoice: $schemeChoice,
+                          debugDisableLines: $debugDisableLines,
+                          debugDisableOnboarding: $debugDisableOnboarding,
+                          sheet: $sheet)
+        case .browserOpenSave:
+            FileBrowserView(mode: .openSave, lastDir: browserLastDir,
+                            onOpen: { url in
+                                sheet = nil
+                                store.openLibrarySave(url: url)
+                            },
+                            onClose: { sheet = nil })
+        case .browserOpenImage:
+            FileBrowserView(mode: .openImage, lastDir: browserLastDir,
+                            onOpen: { url in
+                                sheet = nil
+                                store.openLibraryImage(url: url)
+                            },
+                            onClose: { sheet = nil })
+        case .browserSave:
+            FileBrowserView(mode: .saveCopy, lastDir: browserLastDir,
+                            saveSource: store.outputURL,
+                            onSaved: { store.exportSaved = true },
+                            onSaveToFilesApp: { saveCopyToFilesApp() },
+                            onShare: { shareOutput() },
+                            onClose: { sheet = nil })
+        }
+    }
+
+    // MARK: 动作（呈现逻辑收口，业务走 store / PickerPresenter）
+
+    private func setZoom(_ value: CGFloat) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) {
+            zoom = min(4, max(0.5, value))
+        }
+        baseZoom = zoom
+    }
+
+    /// 「打开存档」进自研文件浏览器（应用文件区）；外部存档走系统选择器。
+    private func openSave() {
+        guard store.busyMessage == nil else {
+            store.errorMessage = "正在处理中，等它完成再打开存档"
+            return
+        }
+        sheet = .browserOpenSave
+    }
+
+    private func openSaveFromFilesApp() {
+        guard store.busyMessage == nil else {
+            store.errorMessage = "正在处理中，等它完成再打开存档"
+            return
+        }
+        if !PickerPresenter.presentSavePicker(onPick: { url in
+            store.pickSave(url: url)
+        }) { store.errorMessage = "选择器没打开，稍后再试一次" }
+    }
+
+    private func chooseImageFromLibrary() {
+        guard store.busyMessage == nil else {
+            store.errorMessage = "正在处理中，等它完成再选图片"
+            return
+        }
+        sheet = .browserOpenImage
+    }
+
+    private func choosePhoto() {
+        guard store.busyMessage == nil else {
+            store.errorMessage = "正在处理中，等它完成再选图片"
+            return
+        }
+        if !PickerPresenter.presentPhotoPicker(
+            onData: { data in store.loadImage(data: data, name: nil) },
+            onError: { store.photoLoadFailed() },
+            onStarted: { store.photoLoadStarted() }) {
+            store.errorMessage = "选择器没打开，稍后再试一次"
+        }
+    }
+
+    private func chooseImageFile() {
+        guard store.busyMessage == nil else {
+            store.errorMessage = "正在处理中，等它完成再选图片"
+            return
+        }
+        if !PickerPresenter.presentImageFilePicker(onPick: { url in
+            store.loadImageFile(url: url)
+        }) { store.errorMessage = "选择器没打开，稍后再试一次" }
+    }
+
+    /// 「保存副本」进自研浏览器保存模式（存到应用文件区指定名）；
+    /// 导出格式改过先重新打包（prepareOutput），完成页内失败显示在
+    /// exportError，不弹根 alert。从完成弹窗里点时先关弹窗再换 sheet，
+    /// 避免 sheet 叠 sheet。
+    private func saveCopy() {
+        store.prepareOutput { [self] ok in
+            guard ok else {
+                if sheet == nil {
+                    store.errorMessage = store.exportError
+                        ?? "导出文件不在了，重新导入一次再保存"
+                }
+                return
+            }
+            if sheet == nil {
+                sheet = .browserSave
+            } else {
+                sheet = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    sheet = .browserSave
+                }
+            }
+        }
+    }
+
+    /// 保存到文件 App（系统导出；格式改过先重新打包）。
+    private func saveCopyToFilesApp() {
+        store.prepareOutput { [self] ok in
+            guard ok, let out = store.outputURL else {
+                if sheet == nil {
+                    store.errorMessage = store.exportError
+                        ?? "导出文件不在了，重新导入一次再保存"
+                }
+                return
+            }
+            presentAfterSheetDismissed {
+                if !PickerPresenter.presentExport(url: out, onSaved: {
+                    store.exportSaved = true
+                }) {
+                    store.errorMessage = "保存界面没打开，稍后再试一次"
+                }
+            }
+        }
+    }
+
+    private func shareOutput() {
+        store.prepareOutput { [self] ok in
+            guard ok, let out = store.outputURL else {
+                if sheet == nil {
+                    store.errorMessage = store.exportError
+                        ?? "导出文件不在了，重新导入一次再分享"
+                }
+                return
+            }
+            presentAfterSheetDismissed {
+                if !PickerPresenter.presentShare(url: out, onShared: {
+                    store.shared = true
+                }) {
+                    store.errorMessage = "分享界面没打开，稍后再试一次"
+                }
+            }
+        }
+    }
+
+    /// 从完成弹窗里保存/分享时先关弹窗，等消失动画结束再弹 UIKit 选择器，
+    /// 否则根界面已有 presented 的 sheet，选择器会被挡住弹不出来。
+    private func presentAfterSheetDismissed(_ action: @escaping () -> Void) {
+        if sheet == nil {
+            action()
+        } else {
+            sheet = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { action() }
+        }
+    }
+}

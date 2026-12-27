@@ -3369,11 +3369,11 @@ def crypto_tests(work_root):
           "恢复备份写回原文件且 .bak 保留")
 
     # 静态核对 Swift 侧：GPL 头、魔数/密钥、注入入口、默认另外导出、
-    # 闪退回退项不加回、版本 2.0.1 (22)
+    # 闪退回退项不加回、版本 2.0.1 (23)、新结构 Core/Screens/Design/Engine
     here = Path(__file__).resolve().parent
     crypto_swift = (here.parent / "App" / "Engine" / "SaveCrypto.swift").read_text(
         encoding="utf-8")
-    # 重建拆分后：UI/模型源码在 Model/Theme/Views，拼接后静态核对
+    # 真重建后：源码在 Core/Screens/Design/Engine，拼接后静态核对
     content_swift = "\n".join(
         q.read_text(encoding="utf-8")
         for q in sorted((here.parent / "App").rglob("*.swift")))
@@ -3435,8 +3435,55 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "22"' in project_yml,
-          "静态: 版本 v2.0.1 build 22")
+          and 'CURRENT_PROJECT_VERSION: "23"' in project_yml,
+          "静态: 版本 v2.0.1 build 23")
+    # 新结构：sources 四层、旧 Theme/Model/Views 不再引用
+    for layer in ("App/Core", "App/Screens", "App/Design", "App/Engine"):
+        check("- path: " + layer in project_yml,
+              "静态: project.yml sources 含 " + layer)
+    for old in ("App/Theme", "App/Model", "App/Views"):
+        check(old not in project_yml,
+              "静态: project.yml 不再引用旧层 " + old)
+    design_dir = here.parent / "App" / "Design"
+    design_swift = "\n".join(
+        q.read_text(encoding="utf-8")
+        for q in sorted(design_dir.glob("*.swift")))
+    check(not (here.parent / "App" / "Theme").exists(),
+          "静态: 旧 App/Theme 已删除")
+    for needle, label in (
+            ("0xFAF9F5", "浅底奶油纸 #FAF9F5"),
+            ("0x1C1917", "深底暖黑 #1C1917"),
+            ("0x292524", "深卡 #292524"),
+            ("0xD97757", "陶土橙 #D97757"),
+            ("0xB9552F", "深橙 #B9552F"),
+            ("enum Palette", "Palette 配色真源"),
+            ("struct OrangeLinesView", "OrangeLinesView 沿用旧名"),
+            ("TimelineView", "橙线 TimelineView 动态"),
+            ("Canvas", "橙线 Canvas 绘制"),
+            ("size.width > 8", "橙线零尺寸守卫"),
+            ("accessibilityReduceMotion", "橙线减少动态静态"),
+            ("allowsHitTesting(false)", "橙线不吞触摸"),
+            ("struct ProButtonStyle", "ProButtonStyle 沿用旧名"),
+            ("struct SegmentedRow", "分段组件"),
+            ("struct CompactStepper", "步进组件"),
+            ("func cardStyle", "实色卡 cardStyle"),
+            ("func glassBarSurface", "底栏玻璃修饰"),
+            ("mapArtOpenURL", "入口打开文件通知名")):
+        check(needle in design_swift, "静态: Design " + label)
+    check(design_swift.count("glassEffect(") == 2,
+          "静态: glassEffect 在 Design 内仅主钮 + 底栏两处（实际 %d）"
+          % design_swift.count("glassEffect("))
+    entry_swift = (here.parent / "App" / "MapArtImportApp.swift").read_text(
+        encoding="utf-8")
+    for needle, label in (
+            ("WindowGroup", "入口 WindowGroup"),
+            ("ContentView()", "入口挂 ContentView"),
+            ("Palette.terracotta", "入口陶土橙 tint"),
+            ("schemeChoice", "入口 schemeChoice 深浅选择"),
+            ("preferredColorScheme", "入口应用深浅选择"),
+            ("onOpenURL", "入口 onOpenURL"),
+            ("mapArtOpenURL", "入口转发打开文件通知")):
+        check(needle in entry_swift, "静态: 入口 " + label)
 
 
 # ================= 主流程 =================

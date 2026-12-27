@@ -21,9 +21,12 @@
   背包预置方块（默认关，见下）、预计增量实时算）→ 导入完成（复制模板名、
   选导出格式与写到哪里、
   保存 / 分享 / 直接注入）。
-- 界面：橙线风格（双根陶土橙线全屏游荡、奶油纸/暖黑底、衬线大标题；
-  正文卡实色、原生 Liquid Glass 只给承载层：悬浮底栏/分段/主按钮/
-  开关滑杆；iPhone 单栏+悬浮玻璃底栏（项目/画布/属性/设置），
+- 界面：橙线风格（双根陶土橙线全屏动态游荡、无圆点、延迟淡入、
+  减少动态时静态；奶油纸 #FAF9F5 / 暖黑 #1C1917 底、卡白 / #292524、
+  陶土橙 #D97757、深橙 #B9552F 主钮，配色真源 `App/Design/Palette.swift`；
+  正文卡实色、原生 Liquid Glass 全 App 只两处：主按钮 + 悬浮底栏
+  （`App/Design/Components.swift`），分段 / 步进 / 开关滑杆一律实色；
+  iPhone 单栏+悬浮玻璃底栏（项目/画布/属性/设置），
   开屏引导三帧首次只看一遍、设置可重看）、SF Symbols、触感反馈、
   深浅模式持久化，拼图设置与
   命名自动记住（进程被杀重开还在；已选存档/图片需重新选）。
@@ -55,7 +58,12 @@
 - zip 解压 / 打包：`App/Engine/ZipArchive.swift`，无第三方库，中央目录解析 +
   Compression 框架流式 inflate/deflate，CRC32 校验，路径穿越防护。
 - 工程：XcodeGen（`project.yml`），包名 `ci.kz.kotiya.mapart`，最低 iOS 26，
-  版本 2.0.1 (22)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
+  版本 2.0.1 (23)。源码分四层：`App/Core`（模型 / 文件 / 选择器）、
+  `App/Screens`（界面）、`App/Design`（配色 / 橙线 / 通用组件）、
+  `App/Engine`（引擎）；入口 `App/MapArtImportApp.swift` 只挂 ContentView、
+  陶土橙 tint、深浅选择（schemeChoice）与 onOpenURL 通知转发
+  （`.mapArtOpenURL`，object 为 URL）。`xcodegen generate` 后用 Xcode
+  打开 `MapArtImport.xcodeproj`。
 - 构建：`.github/workflows/ios.yml`（仓库根目录），macos + Xcode 26，未签名 IPA
   （需自签名安装），产物名 `map-art-import-ios`。
 - 图标：`scripts/make_icon.py` 生成（奶油纸底 + 双根橙线游荡 + 地图块拼图）。
