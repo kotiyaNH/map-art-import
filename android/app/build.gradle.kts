@@ -51,15 +51,15 @@ android {
         }
     }
 
-    packaging {
-        resources {
-            // Glasmio 的 glasmio-glass 把 glasmio-icons 列为传递依赖，
-            // 其 SF Symbols 字形数据 sfc 共 75 个约 72MiB 且含 Apple
-            // CoreGlyphs 几何（不在 Apache-2.0 内）。本应用不用任何
-            // SF 图标（自有图标集），裁掉字形数据、保留 icons 类，
-            // 同时解决包体与版权。菜单勾选标记真机待验（方案 A 未验项）。
-            excludes += "assets/glasmio/sfcompose/**"
-        }
+    // Glasmio 的 glasmio-glass 把 glasmio-icons 列为传递依赖，
+    // 其 SF Symbols 字形数据 sfc 共 75 个约 72MiB 且含 Apple
+    // CoreGlyphs 几何（不在 Apache-2.0 内）。本应用不用任何
+    // SF 图标（自有图标集），裁掉字形数据、保留 icons 类，
+    // 同时解决包体与版权。菜单勾选标记真机待验（方案 A 未验项）。
+    // 注意：assets 裁剪走 ignoreAssetsPattern，packaging.resources
+    // .excludes 只管 Java resources，实测裁不掉 assets（76MiB 包）。
+    androidResources {
+        ignoreAssetsPattern += "glasmio/sfcompose/*"
     }
 
     signingConfigs {
