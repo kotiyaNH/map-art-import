@@ -6,7 +6,7 @@
 - 三格式导入/导出：导入按 db 文件魔数自动识别（不看后缀）——网易加密
   存档内置解密（魔数 0x801D3001 + 8 字节密钥循环 XOR，默认密钥
   "88329851"、自定义密钥用 CURRENT 明文反推，核心移植自存档解密
-  kotiyaNH/save-decrypt，`App/SaveCrypto.swift` 文件头 GPL-3.0 声明）、
+  kotiyaNH/save-decrypt，`App/Engine/SaveCrypto.swift` 文件头 GPL-3.0 声明）、
   解密 zip、国际版 .mcworld 明文直读；旧版 AES 加密明确报错。
   完成页导出三选一（网易加密版 / 解密 zip / 国际版 .mcworld，
   默认跟随导入格式，命名 海报1-地图画-加密.zip / 海报1-地图画.zip /
@@ -50,12 +50,12 @@
   照常（不合成默认玩家），完成页显示预置结果或跳过原因。生存模式
   需创造 / OP 才能使用这些方块。开关/方块/格子/数量/结构名跟随
   全部持久化。
-- 引擎：`App/MapArtEngine.swift`（扫描 / 去重 / 量化 / 写 SSTable +
+- 引擎：`App/Engine/MapArtEngine.swift`（扫描 / 去重 / 量化 / 写 SSTable +
   结构模板 + 背包预置 patch）。
-- zip 解压 / 打包：`App/ZipArchive.swift`，无第三方库，中央目录解析 +
+- zip 解压 / 打包：`App/Engine/ZipArchive.swift`，无第三方库，中央目录解析 +
   Compression 框架流式 inflate/deflate，CRC32 校验，路径穿越防护。
 - 工程：XcodeGen（`project.yml`），包名 `ci.kz.kotiya.mapart`，最低 iOS 26，
-  版本 2.0.1 (21)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
+  版本 2.0.1 (22)。`xcodegen generate` 后用 Xcode 打开 `MapArtImport.xcodeproj`。
 - 构建：`.github/workflows/ios.yml`（仓库根目录），macos + Xcode 26，未签名 IPA
   （需自签名安装），产物名 `map-art-import-ios`。
 - 图标：`scripts/make_icon.py` 生成（奶油纸底 + 双根橙线游荡 + 地图块拼图）。

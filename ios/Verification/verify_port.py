@@ -3369,13 +3369,15 @@ def crypto_tests(work_root):
           "恢复备份写回原文件且 .bak 保留")
 
     # 静态核对 Swift 侧：GPL 头、魔数/密钥、注入入口、默认另外导出、
-    # 闪退回退项不加回、版本 2.0.1 (21)
+    # 闪退回退项不加回、版本 2.0.1 (22)
     here = Path(__file__).resolve().parent
-    crypto_swift = (here.parent / "App" / "SaveCrypto.swift").read_text(
+    crypto_swift = (here.parent / "App" / "Engine" / "SaveCrypto.swift").read_text(
         encoding="utf-8")
-    content_swift = (here.parent / "App" / "ContentView.swift").read_text(
-        encoding="utf-8")
-    zip_swift = (here.parent / "App" / "ZipArchive.swift").read_text(
+    # 重建拆分后：UI/模型源码在 Model/Theme/Views，拼接后静态核对
+    content_swift = "\n".join(
+        q.read_text(encoding="utf-8")
+        for q in sorted((here.parent / "App").rglob("*.swift")))
+    zip_swift = (here.parent / "App" / "Engine" / "ZipArchive.swift").read_text(
         encoding="utf-8")
     project_yml = (here.parent / "project.yml").read_text(encoding="utf-8")
     for needle, label in (
@@ -3433,8 +3435,8 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "21"' in project_yml,
-          "静态: 版本 v2.0.1 build 21")
+          and 'CURRENT_PROJECT_VERSION: "22"' in project_yml,
+          "静态: 版本 v2.0.1 build 22")
 
 
 # ================= 主流程 =================
@@ -3444,7 +3446,7 @@ def main():
     src_db = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         home, "workspace/minecraft-map-art-import/prototype-db/db")
     here = Path(__file__).resolve().parent
-    swift_path = here.parent / "App" / "MapArtEngine.swift"
+    swift_path = here.parent / "App" / "Engine" / "MapArtEngine.swift"
     # 同仓整合后安卓引擎在 ../../android/；兼容旧的独立源码目录
     java_candidates = [
         here.parent.parent / "android/app/src/main/java/ci/kz/kotiya/mapart"

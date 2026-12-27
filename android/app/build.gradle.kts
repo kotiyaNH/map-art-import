@@ -42,8 +42,24 @@ android {
         applicationId = "ci.kz.kotiya.mapart"
         minSdk = 31
         targetSdk = 37
-        versionCode = 19
+        versionCode = 20
         versionName = "2.0.1"
+        // 只出 arm64-v8a 单包（主流机型+kotiya 设备全覆盖，省其余 ABI 的 .so）；
+        // 选 ndk.abiFilters 而非 splits：单 APK 不分包，安装/分发口径不变。
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    packaging {
+        resources {
+            // Glasmio 的 glasmio-glass 把 glasmio-icons 列为传递依赖，
+            // 其 SF Symbols 字形数据 sfc 共 75 个约 72MiB 且含 Apple
+            // CoreGlyphs 几何（不在 Apache-2.0 内）。本应用不用任何
+            // SF 图标（自有图标集），裁掉字形数据、保留 icons 类，
+            // 同时解决包体与版权。菜单勾选标记真机待验（方案 A 未验项）。
+            excludes += "assets/glasmio/sfcompose/**"
+        }
     }
 
     signingConfigs {
@@ -65,7 +81,12 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             if (fixedKeystoreFile != null) {
                 signingConfig = signingConfigs.getByName("fixed")
             }

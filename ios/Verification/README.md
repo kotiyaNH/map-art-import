@@ -1,6 +1,6 @@
 # 引擎移植验证说明
 
-`App/MapArtEngine.swift` 是安卓版 `MapArtEngine.java` 的忠实移植。
+`App/Engine/MapArtEngine.swift` 是安卓版 `MapArtEngine.java` 的忠实移植。
 本机（Linux VM）无 Swift 工具链（`swift --version` 查无此命令），
 因此 Swift 代码本身**未编译、未运行**；验证分两层：
 
@@ -15,7 +15,7 @@ python3 Verification/verify_port.py
   下不可达；安卓预置解析器内部异常「玩家 NBT 解析失败 @ 」在
   Swift 版照工坊用无文案 PresetParseFailure、原因写报告）、
   无 UI 依赖、括号配平、SHA-256 回退常量表、背包预置
-  常量/API/UI 文案与持久化键、闪退回退项未加回、版本 2.0.1 (21)。
+  常量/API/UI 文案与持久化键、闪退回退项未加回、版本 2.0.1 (22)。
 - 原语镜像：CRC32C 已知向量、纯 Swift SHA-256/inflate 回退的
   算法镜像（对 zlib 各等级原始 DEFLATE 流、stored 流、以及
   prototype-db 真实压缩块）、stored-block 编码、zlib 封装剥头尾
@@ -45,14 +45,14 @@ python3 Verification/verify_port.py
   x=1、默认关闭不写玩家、10 种隐藏方块 states/tag、
   slot/count 夹回、不支持方块跳过、异常 Inventory
   （>36/重复 Slot/缺 Slot/重复 Selected）放弃预置。
-- 网易加解密往返（镜像 `App/SaveCrypto.swift`，核心移植自存档解密
+- 网易加解密往返（镜像 `App/Engine/SaveCrypto.swift`，核心移植自存档解密
   DecryptEngine）：默认密钥/自定义密钥（CURRENT 明文反推）/长
   MANIFEST 号往返逐字节还原、.log 撞魔数不误判、LOCK/.log 不加密、
   旧版 AES 魔数/混合状态/坏 CURRENT/MANIFEST 缺失明确报错、
   全空正文往返、三格式（网易加密 zip/解密 zip/.mcworld）按 db
   魔数识别、直接注入镜像（临时校验→.bak 备份→原子替换、校验失败
   不碰原文件不覆盖旧备份、恢复备份）、静态核对 GPL-3.0 头/命名/
-  默认另外导出/导出跟随导入格式/闪退回退项未加回/版本 2.0.1 (21)。
+  默认另外导出/导出跟随导入格式/闪退回退项未加回/版本 2.0.1 (22)。
 - 存档块压缩类型实测：type 4 共 5,736 块、type 0 共 2 块，
   无 snappy/zlib 封装块。type 4 = 原始 DEFLATE
   （Java `Deflater(9, nowrap=true)`），Apple Compression 的
@@ -67,7 +67,7 @@ python3 Verification/verify_port.py
 ## 2. Swift 命令行测试（待有工具链时跑）
 
 ```
-swiftc -O App/MapArtEngine.swift Verification/EngineTestMain.swift \
+swiftc -O App/Engine/MapArtEngine.swift Verification/EngineTestMain.swift \
     -o /tmp/mapart-engine-test
 /tmp/mapart-engine-test [prototype-db/db 路径]
 ```
@@ -81,7 +81,7 @@ Swift 实测增量应与 Python 镜像同量级（Compression 5 级
 ## 未验证
 
 - Swift 源码编译（本机无工具链）：API 已与 UI 侧
-  `ContentView.swift` 调用逐项对齐，但类型/语法错误只能靠
+  `Views/RootView.swift` 等拆分文件 调用逐项对齐，但类型/语法错误只能靠
   首次 Xcode/CI 构建暴露。
 - Compression 框架实际压缩字节数与 `compression_*_buffer`
   行为（格式口径已查证为原始 DEFLATE）。
