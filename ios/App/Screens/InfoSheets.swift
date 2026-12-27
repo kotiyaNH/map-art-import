@@ -47,7 +47,7 @@ struct OnboardingSheet: View {
             Spacer()
             Text(title)
                 .font(.system(.largeTitle, design: .serif).weight(.semibold))
-            Text(text)
+            Text(body)
                 .font(.callout)
                 .foregroundStyle(ink.secondary)
                 .multilineTextAlignment(.center)
