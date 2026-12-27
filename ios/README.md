@@ -26,12 +26,17 @@
   陶土橙 #D97757、深橙 #B9552F 主钮，配色真源 `App/Design/Palette.swift`；
   正文卡实色、原生 Liquid Glass 全 App 只两处：主按钮 + 悬浮底栏
   （`App/Design/Components.swift`），分段 / 步进 / 开关滑杆一律实色；
-  iPhone 单栏+悬浮玻璃底栏（项目/画布/属性/设置），
+  iPhone 模块化原生单栏：原生 TabView（系统 Liquid Glass 底栏）
+  四页（项目/画布/属性/设置）+ NavigationStack + List/Form/Section
+  模块流（打开存档/选择图片/拼图设置/命名/背包预置/导入生成/
+  完成导出各成模块，共享同一 store），菜单收进各页「更多」，
+  不保留电脑样（无标题栏/菜单栏/工具栏/抽屉），
   开屏引导三帧首次只看一遍、设置可重看）、SF Symbols、触感反馈、
   深浅模式持久化，拼图设置与
   命名自动记住（进程被杀重开还在；已选存档/图片需重新选）。
-  iPad 按宽度三档布局：≥1024pt 双面板内嵌三栏、700–1023pt 右面板内嵌
-  左面板抽屉、窄宽（iPhone/Split View）双抽屉，画布优先不被挤没；
+  iPad 按宽度布局：≥1024pt 原生 NavigationSplitView 三栏、
+  700–1023pt 右面板内嵌左面板抽屉、窄宽（iPhone/Split View）
+  走手机模块化单栏，画布优先不被挤没；
   工具栏「导入生成」与右面板钮固定在滚动区外，窄屏不用横滑找；
   矮窗口自动收状态栏。文件浏览器（沙盒版：面包屑/搜索/快速访问/
   详细信息排序/文件名+类型；iPhone 窄屏只整屏 detent、窗口化按钮隐藏，
@@ -58,7 +63,7 @@
 - zip 解压 / 打包：`App/Engine/ZipArchive.swift`，无第三方库，中央目录解析 +
   Compression 框架流式 inflate/deflate，CRC32 校验，路径穿越防护。
 - 工程：XcodeGen（`project.yml`），包名 `ci.kz.kotiya.mapart`，最低 iOS 26，
-  版本 2.0.1 (23)。源码分四层：`App/Core`（模型 / 文件 / 选择器）、
+  版本 2.0.1 (24)。源码分四层：`App/Core`（模型 / 文件 / 选择器）、
   `App/Screens`（界面）、`App/Design`（配色 / 橙线 / 通用组件）、
   `App/Engine`（引擎）；入口 `App/MapArtImportApp.swift` 只挂 ContentView、
   陶土橙 tint、深浅选择（schemeChoice）与 onOpenURL 通知转发

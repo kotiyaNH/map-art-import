@@ -57,7 +57,9 @@ struct ProjectPanel: View {
                 Text("图层 / 地图块")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(ink.secondary)
-                tileGrid
+                TileGridView(store: store, ink: ink,
+                             selectedCol: $selectedCol,
+                             selectedRow: $selectedRow)
                 Text("已选 \(selectedRow)-\(selectedCol)（行-列）· 第 \(selectedRow) 行第 \(selectedCol) 列")
                     .font(.caption)
                     .foregroundStyle(ink.secondary)
@@ -121,8 +123,18 @@ struct ProjectPanel: View {
             .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
     }
 
+}
+
+
+/// 图层格模块：W×H 地图块点选（左面板与手机项目页共用）。
+struct TileGridView: View {
+    @ObservedObject var store: MapArtStore
+    let ink: Ink
+    @Binding var selectedCol: Int
+    @Binding var selectedRow: Int
+
     /// 图层格：W≤6 显示行-列字、W>10 间距 2/圆角 3，选中深橙白字。
-    private var tileGrid: some View {
+    var body: some View {
         let gridSpacing: CGFloat = store.gridW > 10 ? 2 : 4
         let showText = store.gridW <= 6
         let corner: CGFloat = store.gridW > 10 ? 3 : 6
@@ -479,7 +491,7 @@ struct PresetSection: View {
             Text("上 27 格是背包，下 9 格是快捷栏；格子可左右滑动。")
                 .font(.caption)
                 .foregroundStyle(ink.secondary)
-            slotGrid
+            presetSlotGrid
         }
         VStack(alignment: .leading, spacing: 4) {
             Text("\(MapArtEngine.InventoryPreset.slotLabel(store.presetSlot)) · 该格原物品会被替换掉")
@@ -496,7 +508,7 @@ struct PresetSection: View {
 
     /// 36 格点选：每格 44×44 命中，9 列横向滚动不压小，
     /// 选中格深橙显方块一字简称，出现/变更自动滚到选中列。
-    private var slotGrid: some View {
+    private var presetSlotGrid: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 6) {

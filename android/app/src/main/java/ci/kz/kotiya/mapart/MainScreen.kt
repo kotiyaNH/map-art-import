@@ -123,7 +123,7 @@ import ui.feice.mochi.theme.ThemeController
  * 主屏编排（2026-12-28 重建）：App 双库主题桥接 + MainScreen 全部状态机。
  * 组件在 Theme.kt，工作逻辑在 Work.kt，文件浏览器在 FileBrowser.kt，
  * 引擎 engine/ 原样。行为基线 FEATURES.md 安卓 A–J，丢失 0：
- * 手机状态栏（缩放百分比）与宽高/数量步进恢复，底栏与状态栏并存。
+ * 手机模块化单栏四页（项目/画布/属性/设置），只有平板≥840dp 三栏多窗口。
  */
 
 @Composable
@@ -368,10 +368,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     // ---- UI 状态（布局层，进程恢复） ----
     var showLeft by rememberSaveable { mutableStateOf(true) }
     var showRight by rememberSaveable { mutableStateOf(true) }
-    var drawerLeft by remember { mutableStateOf(false) }
-    var drawerRight by remember { mutableStateOf(false) }
+    // 手机模块 Tab：0 项目 / 1 画布 / 2 属性 / 3 设置（平板三栏不用）
+    var phoneTab by rememberSaveable { mutableIntStateOf(1) }
     var layoutWide by remember { mutableStateOf(false) }
-    var layoutMedium by remember { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     var panX by rememberSaveable { mutableFloatStateOf(0f) }
@@ -1590,31 +1589,27 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
     }
 
-    // ---- 返回键分层：文件对话框→忙碌吞→左抽屉→右抽屉→退全屏→关完成页 ----
+    // ---- 返回键分层：文件对话框→忙碌吞→手机非画布页回画布→退全屏→关完成页 ----
     // 引导返回由 OnboardingOverlay 自行拦截（不退出应用）
-    val drawerLeftVisible = drawerLeft && !layoutWide
-    val drawerRightVisible = drawerRight && !layoutWide && !layoutMedium
     BackHandler(
-        enabled = step > 0 || busy != null || drawerLeftVisible ||
-            drawerRightVisible || fullscreen || fileDialog != null
+        enabled = step > 0 || busy != null || fullscreen ||
+            fileDialog != null || (!layoutWide && phoneTab != 1)
     ) {
         when {
             fileDialog != null -> closeFileDialog()
             busy != null -> Unit
-            drawerLeftVisible -> drawerLeft = false
-            drawerRightVisible -> drawerRight = false
+            !layoutWide && phoneTab != 1 -> phoneTab = 1
             fullscreen -> fullscreen = false
             else -> step = 0
         }
     }
 
-    // ================= 布局：wide≥840 三栏 / medium 600–839 / 手机<600 =================
+    // ================= 布局：平板≥840 三栏多窗口 / 手机<840 模块化单栏 =================
     BoxWithConstraints(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeContent)
     ) {
         val boxMaxW = maxWidth
         val wide = maxWidth >= 840.dp
-        val medium = !wide && maxWidth >= 600.dp
         val density = LocalDensity.current
         val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
         val layoutHeight = maxHeight + imeBottomDp // 键盘弹起不算矮屏
@@ -1629,24 +1624,10 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             maxWidth >= 1280.dp -> 336.dp
             maxWidth >= 1100.dp -> 308.dp
             maxWidth >= 920.dp -> 284.dp
-            wide -> 260.dp
-            maxWidth >= 720.dp -> 292.dp
-            else -> 264.dp
+            else -> 260.dp
         }
         val windowKeyW = if (maxWidth < 420.dp) 48.dp else 52.dp
-        SideEffect {
-            layoutWide = wide
-            layoutMedium = medium
-        }
-        // 抽屉跨断点变内嵌栏后清标记，缩回窄屏不自己弹出来
-        LaunchedEffect(wide, medium) {
-            if (wide) {
-                drawerLeft = false
-                drawerRight = false
-            } else if (medium) {
-                drawerRight = false
-            }
-        }
+        SideEffect { layoutWide = wide }
         val cardShape = MochiRoundedRectangle(24.dp)
 
         // ---------- 标题栏：衬线大字 + 画名·版本 + 窗口三键 ----------
@@ -1667,17 +1648,19 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                WindowKey("—", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
-                    activity?.moveTaskToBack(true)
-                }
-                WindowKey("▢", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
-                    fullscreen = !fullscreen
-                }
-                WindowKey("✕", pal.closeRed, width = windowKeyW, hoverColor = pal.selBg) {
-                    if (busy != null) {
-                        error = "正在处理中，先取消或等它完成再退出"
-                    } else {
-                        confirmKind = "exit"
+                if (wide) {
+                    WindowKey("—", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
+                        activity?.moveTaskToBack(true)
+                    }
+                    WindowKey("▢", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
+                        fullscreen = !fullscreen
+                    }
+                    WindowKey("✕", pal.closeRed, width = windowKeyW, hoverColor = pal.selBg) {
+                        if (busy != null) {
+                            error = "正在处理中，先取消或等它完成再退出"
+                        } else {
+                            confirmKind = "exit"
+                        }
                     }
                 }
             }
@@ -1757,26 +1740,16 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 ))
                 OrangeMenu("视图", pal, listOf(
                     MenuEntry(
-                        if (wide) "左面板（项目）" else "左面板（项目）…",
-                        checked = if (wide) showLeft else drawerLeft
+                        if (wide) "左面板（项目）" else "项目页",
+                        checked = if (wide) showLeft else phoneTab == 0
                     ) {
-                        if (wide) {
-                            showLeft = !showLeft
-                        } else {
-                            drawerLeft = !drawerLeft
-                            drawerRight = false
-                        }
+                        if (wide) showLeft = !showLeft else phoneTab = 0
                     },
                     MenuEntry(
-                        if (wide || medium) "右面板（属性）" else "右面板（属性）…",
-                        checked = if (wide || medium) showRight else drawerRight
+                        if (wide) "右面板（属性）" else "属性页",
+                        checked = if (wide) showRight else phoneTab == 2
                     ) {
-                        if (wide || medium) {
-                            showRight = !showRight
-                        } else {
-                            drawerRight = !drawerRight
-                            drawerLeft = false
-                        }
+                        if (wide) showRight = !showRight else phoneTab = 2
                     },
                     MenuEntry(""),
                     MenuEntry("放大画布") { zoom = (zoom * 1.25f).coerceIn(0.25f, 4f) },
@@ -1827,7 +1800,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     ) { confirmKind = "clear" }
                 ))
                 OrangeMenu("帮助", pal, listOf(
-                    MenuEntry("设置…") { showSettings = true },
+                    MenuEntry("设置…") {
+                        if (wide) showSettings = true else phoneTab = 3
+                    },
                     MenuEntry("重看开屏引导") { showOnboarding = true },
                     MenuEntry(""),
                     MenuEntry("使用说明") { showInfo("使用说明", usageText()) },
@@ -1850,15 +1825,6 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     if (dialogMinimized) {
                         ToolBtn("恢复文件对话框", pal, primary = true, enabled = true) {
                             dialogMinimized = false
-                        }
-                    }
-                    if (medium) { // 手机走底栏，medium 工具栏留项目/属性
-                        ToolBtn("项目", pal, primary = false, enabled = true) {
-                            drawerLeft = !drawerLeft
-                            drawerRight = false
-                        }
-                        ToolBtn("属性", pal, primary = false, enabled = true) {
-                            showRight = !showRight
                         }
                     }
                     ToolBtn(
@@ -1890,36 +1856,17 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
 
         // ---------- 左面板：项目树 + 图层格 ----------
-        val leftPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
+        val leftPanel: @Composable (Modifier) -> Unit = { modifier ->
             Column(
                 modifier.clip(MochiRoundedRectangle(24.dp))
                     .background(pal.panelBg)
                     .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
-                    .then(
-                        if (overlay) {
-                            Modifier.clickable(
-                                interactionSource = remember {
-                                    androidx.compose.foundation.interaction
-                                        .MutableInteractionSource()
-                                },
-                                indication = null
-                            ) {}
-                        } else {
-                            Modifier
-                        }
-                    )
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionTitle("项目", pal, Modifier.weight(1f))
-                    if (overlay) {
-                        WindowKey("✕", pal.muted, hoverColor = pal.selBg) {
-                            drawerLeft = false
-                        }
-                    }
-                }
+                SectionTitle("项目", pal)
+                SectionTitle("存档与图片", pal)
                 TreeRow(
                     pal, "▣",
                     if (work.worldDir != null) {
@@ -1974,13 +1921,9 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     )
                 }
                 Spacer(Modifier.height(6.dp))
+                SectionTitle("拼图与命名概览", pal)
                 TreeRow(pal, "▦", "拼图设置", selected = false, muted = false) {
-                    if (wide || medium) {
-                        showRight = true
-                    } else {
-                        drawerRight = true
-                        drawerLeft = false
-                    }
+                    if (wide) showRight = true else phoneTab = 2
                 }
                 TreeChild(pal, "尺寸  $gridW × $gridH")
                 TreeChild(pal, "画质  $quantLabel")
@@ -1999,12 +1942,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                 )
                 Spacer(Modifier.height(6.dp))
                 TreeRow(pal, "✎", "命名", selected = false, muted = false) {
-                    if (wide || medium) {
-                        showRight = true
-                    } else {
-                        drawerRight = true
-                        drawerLeft = false
-                    }
+                    if (wide) showRight = true else phoneTab = 2
                 }
                 TreeChild(pal, "模板  $normalizedTemplate")
                 TreeChild(
@@ -2324,36 +2262,17 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
         }
 
         // ---------- 右面板：全部设置 ----------
-        val rightPanel: @Composable (Modifier, Boolean) -> Unit = { modifier, overlay ->
+        val rightPanel: @Composable (Modifier) -> Unit = { modifier ->
             Column(
                 modifier.clip(MochiRoundedRectangle(24.dp))
                     .background(pal.panelBg)
                     .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
-                    .then(
-                        if (overlay) {
-                            Modifier.clickable(
-                                interactionSource = remember {
-                                    androidx.compose.foundation.interaction
-                                        .MutableInteractionSource()
-                                },
-                                indication = null
-                            ) {}
-                        } else {
-                            Modifier
-                        }
-                    )
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionTitle("属性", pal, Modifier.weight(1f))
-                    if (overlay) {
-                        WindowKey("✕", pal.muted, hoverColor = pal.selBg) {
-                            drawerRight = false
-                        }
-                    }
-                }
+                SectionTitle("属性", pal)
+                SectionTitle("拼图设置", pal)
                 StepperRow(pal, "宽（块）", gridW) { gridW = it.coerceIn(1, 16) }
                 StepperRow(pal, "高（块）", gridH) { gridH = it.coerceIn(1, 16) }
                 SegmentedRow(
@@ -2377,6 +2296,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     pal, "背板", listOf("平滑石", "石英", "无"),
                     backingOptions.indexOf(backing).takeIf { it >= 0 } ?: 0
                 ) { backing = backingOptions[it] }
+                HLine(pal)
+                SectionTitle("命名", pal)
                 Text("模板名（可中文）", color = pal.muted, fontSize = 13.sp)
                 MochiTextField(
                     value = templateName,
@@ -2431,6 +2352,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                     color = pal.muted, fontSize = 13.sp
                 )
                 HLine(pal)
+                SectionTitle("背包预置", pal)
                 // 背包预置：开关默认关，展开 9 方块/结构名/数量/36 格
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -2600,6 +2522,8 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         color = pal.muted, fontSize = 13.sp
                     )
                 }
+                HLine(pal)
+                SectionTitle("导入生成与完成导出", pal)
                 PropValueRow(
                     pal, "预计增量",
                     if (backing == MapArtEngine.Backing.NONE) {
@@ -2710,49 +2634,225 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
             }
         }
 
-        // ---------- 主列组装 ----------
+        // ---------- 手机设置页：设置/帮助/更多操作模块（菜单栏入口全收这里） ----------
+        val phoneSettingsPage: @Composable (Modifier) -> Unit = { modifier ->
+            val canPick = busy == null && !pickerOpen
+            val hasOutput = hasOutputFile && busy == null
+            Column(
+                modifier.clip(cardShape)
+                    .background(pal.panelBg)
+                    .border(1.dp, pal.border, cardShape)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SectionTitle("设置", pal)
+                SegmentedRow(
+                    pal, "主题", listOf("跟随系统", "浅色", "深色"), themeMode
+                ) { onThemeMode(it) }
+                HLine(pal)
+                SectionTitle("帮助", pal)
+                GlassGhostButton("重看开屏引导", pal, modifier = Modifier.fillMaxWidth()) {
+                    showOnboarding = true
+                }
+                GlassGhostButton("使用说明", pal, modifier = Modifier.fillMaxWidth()) {
+                    showInfo("使用说明", usageText())
+                }
+                GlassGhostButton("关于", pal, modifier = Modifier.fillMaxWidth()) {
+                    showInfo("关于", aboutText())
+                }
+                HLine(pal)
+                SectionTitle("更多操作", pal)
+                GlassGhostButton(
+                    "系统选择存档…", pal, enabled = canPick,
+                    modifier = Modifier.fillMaxWidth()
+                ) { openSaveSystem() }
+                GlassGhostButton(
+                    "系统选择图片…", pal, enabled = canPick,
+                    modifier = Modifier.fillMaxWidth()
+                ) { openImageSystem() }
+                GlassGhostButton(
+                    if (rotating) "旋转中…" else "旋转 90°（Ctrl+R）", pal,
+                    enabled = image != null && busy == null && !rotating,
+                    modifier = Modifier.fillMaxWidth()
+                ) { rotateImage() }
+                GlassGhostButton(
+                    "按图片比例推荐尺寸", pal, enabled = image != null,
+                    modifier = Modifier.fillMaxWidth()
+                ) { image?.let { recommendedSizeFor(it) } }
+                GlassGhostButton(
+                    "复制模板名", pal,
+                    enabled = templateError == null || work.result != null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val tpl = work.resultTemplate.ifBlank {
+                        work.result?.templateName ?: normalizedTemplate
+                    }
+                    copyTemplateName(tpl, announce = true)
+                }
+                GlassGhostButton(
+                    "保存副本…（Ctrl+S）", pal, enabled = hasOutput,
+                    modifier = Modifier.fillMaxWidth()
+                ) { doSave() }
+                GlassGhostButton(
+                    "分享…", pal, enabled = hasOutput,
+                    modifier = Modifier.fillMaxWidth()
+                ) { doShare() }
+                GlassGhostButton(
+                    "直接注入原存档…", pal, enabled = hasOutput,
+                    modifier = Modifier.fillMaxWidth()
+                ) { requestInject() }
+                GlassGhostButton(
+                    "恢复备份（.bak）…", pal,
+                    enabled = busy == null &&
+                        work.backupPath?.let { File(it).isFile } == true,
+                    modifier = Modifier.fillMaxWidth()
+                ) { requestRestore() }
+                GlassGhostButton(
+                    "查看导入结果", pal, enabled = work.result != null,
+                    modifier = Modifier.fillMaxWidth()
+                ) { step = 2 }
+                GlassGhostButton(
+                    "预计增量说明", pal, modifier = Modifier.fillMaxWidth()
+                ) {
+                    showInfo(
+                        "预计增量说明",
+                        "预计增量 = 去重后真正要新写的地图记录 + 结构模板" +
+                            "（含背板时还有背板方块，开启背包预置时含预置写入）" +
+                            "的大致体积，导入前先算账。\n\n" +
+                            "• 画面相同的地图块只写一份，其余复用，不重复占体积。\n" +
+                            "• 画质越低（省体积 4bit）像素种类越少、去重率越高，" +
+                            "增量越小；原图 8bit 增量最大。\n" +
+                            "• 背板选「无」能省一点，但墙面背后没有支撑方块。\n\n" +
+                            "预计是估算值，实际增量以导入完成后的结果为准。"
+                    )
+                }
+                GlassGhostButton(
+                    "引擎去重说明", pal, modifier = Modifier.fillMaxWidth()
+                ) {
+                    showInfo(
+                        "引擎去重说明",
+                        "导入时引擎逐块比对画面：与存档里已有地图、或本次拼图里" +
+                            "其他块画面完全相同的地图块，不再新写记录，" +
+                            "模板直接引用已有的那张。\n\n" +
+                            "所以纯色/重复图案多的图增量很小，照片类图增量接近" +
+                            "块数上限。降低画质（均衡 5bit / 省体积 4bit）会让" +
+                            "相近颜色合并、重复率上升，体积明显变小，" +
+                            "代价是颜色略有损失——预览里看到的就是游戏里的像素。\n\n" +
+                            "导入完成后状态栏会显示去重后真正新增的块数。"
+                    )
+                }
+                GlassGhostButton(
+                    if (fullscreen) "退出全屏沉浸" else "全屏沉浸", pal,
+                    modifier = Modifier.fillMaxWidth()
+                ) { fullscreen = !fullscreen }
+                GlassGhostButton(
+                    "清空已选（存档 + 图片）", pal,
+                    enabled = busy == null && !rotating &&
+                        (work.worldDir != null || image != null),
+                    modifier = Modifier.fillMaxWidth()
+                ) { confirmKind = "clear" }
+                GlassGhostButton(
+                    "重置设置", pal, modifier = Modifier.fillMaxWidth()
+                ) { confirmKind = "reset" }
+                GlassGhostButton(
+                    "退出", pal, modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (busy != null) {
+                        error = "正在处理中，先取消或等它完成再退出"
+                    } else {
+                        confirmKind = "exit"
+                    }
+                }
+                Text(
+                    "地图画导入 v" + BuildConfig.VERSION_NAME +
+                        " · 三格式自动识别 · 默认另外导出",
+                    color = pal.muted, fontSize = 13.sp
+                )
+            }
+        }
+
+        // ---------- 主列组装：平板三栏多窗口 / 手机模块化单栏 ----------
         Column(
             Modifier.fillMaxSize()
                 .padding(horizontal = if (wide) 24.dp else 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             titleBar()
-            Column(
-                Modifier.fillMaxWidth().orangeRise(1)
-                    .clip(cardShape)
-                    .background(pal.menuBg.copy(alpha = 0.72f))
-                    .border(1.dp, pal.border, cardShape)
-            ) {
-                menuBar() // 菜单永不藏，矮屏只藏工具栏
-                if (!compactH) {
-                    HLine(pal)
-                    toolBar()
+            if (wide) {
+                Column(
+                    Modifier.fillMaxWidth().orangeRise(1)
+                        .clip(cardShape)
+                        .background(pal.menuBg.copy(alpha = 0.72f))
+                        .border(1.dp, pal.border, cardShape)
+                ) {
+                    menuBar() // 平板菜单永不藏，矮屏只藏工具栏
+                    if (!compactH) {
+                        HLine(pal)
+                        toolBar()
+                    }
+                }
+                Row(
+                    Modifier.weight(1f).fillMaxWidth().orangeRise(2),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    if (showLeft) {
+                        leftPanel(
+                            Modifier.width(leftPanelW).fillMaxHeight().clip(cardShape)
+                        )
+                    }
+                    canvasArea(Modifier.weight(1f).fillMaxHeight().clip(cardShape))
+                    if (showRight) {
+                        rightPanel(
+                            Modifier.width(rightPanelW).fillMaxHeight().clip(cardShape)
+                        )
+                    }
+                }
+            } else {
+                // 手机：单栏纵向模块流，四页全屏切换，无抽屉无桌面面板压缩
+                Box(Modifier.weight(1f).fillMaxWidth().orangeRise(1)) {
+                    when (phoneTab) {
+                        0 -> leftPanel(Modifier.fillMaxSize())
+                        2 -> rightPanel(Modifier.fillMaxSize())
+                        3 -> phoneSettingsPage(Modifier.fillMaxSize())
+                        else -> Column(
+                            Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            canvasArea(
+                                Modifier.weight(1f).fillMaxWidth().clip(cardShape)
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                GlassGhostButton(
+                                    "打开存档", pal,
+                                    enabled = busy == null && !pickerOpen,
+                                    modifier = Modifier.weight(1f)
+                                ) { openSave() }
+                                GlassGhostButton(
+                                    "选择图片", pal,
+                                    enabled = busy == null && !pickerOpen,
+                                    modifier = Modifier.weight(1f)
+                                ) { openImage() }
+                                GlassPrimaryButton(
+                                    "导入生成", enabled = importReady,
+                                    modifier = Modifier.weight(1f)
+                                ) { doImport() }
+                            }
+                        }
+                    }
                 }
             }
-            Row(
-                Modifier.weight(1f).fillMaxWidth().orangeRise(2),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                if (wide && showLeft) {
-                    leftPanel(
-                        Modifier.width(leftPanelW).fillMaxHeight().clip(cardShape), false
-                    )
-                }
-                canvasArea(Modifier.weight(1f).fillMaxHeight().clip(cardShape))
-                if ((wide || medium) && showRight) {
-                    rightPanel(
-                        Modifier.width(rightPanelW).fillMaxHeight().clip(cardShape), false
-                    )
-                }
-            }
-            // 状态栏全档常显（手机恢复：缩放百分比看得见）
+            // 状态栏全档常显（手机缩放百分比看得见）
             Box(
                 Modifier.fillMaxWidth().clip(cardShape)
                     .background(pal.menuBg.copy(alpha = 0.72f))
                     .border(1.dp, pal.border, cardShape)
             ) { statusBar() }
-            if (!wide && !medium) {
-                // 手机悬浮玻璃底栏：只占自身高度，不吞顶部触摸
+            if (!wide) {
+                // 手机悬浮玻璃底栏 Tab：只占自身高度，不吞顶部触摸
                 GlassSurface(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
                     shape = MochiCapsule,
@@ -2762,100 +2862,40 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
                         Modifier.fillMaxWidth().padding(6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val navItems = listOf("项目", "画布", "属性", "设置")
-                        val navSelected = when {
-                            showSettings -> 3
-                            drawerLeft -> 0
-                            drawerRight -> 2
-                            else -> 1
-                        }
-                        navItems.forEachIndexed { i, label ->
-                            val sel = i == navSelected
-                            Box(
-                                Modifier.weight(1f).heightIn(min = 52.dp)
-                                    .clip(MochiCapsule)
-                                    .background(
-                                        if (sel) {
-                                            Orange.Line.copy(alpha = 0.22f)
+                        listOf("项目", "画布", "属性", "设置")
+                            .forEachIndexed { i, label ->
+                                val sel = i == phoneTab
+                                Box(
+                                    Modifier.weight(1f).heightIn(min = 52.dp)
+                                        .clip(MochiCapsule)
+                                        .background(
+                                            if (sel) {
+                                                Orange.Line.copy(alpha = 0.22f)
+                                            } else {
+                                                Color.Transparent
+                                            }
+                                        )
+                                        .semantics {
+                                            selected = sel
+                                            contentDescription = label
+                                        }
+                                        .clickable(role = Role.Tab) { phoneTab = i },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        label, fontSize = 14.sp,
+                                        color = if (sel) pal.accentText else pal.text,
+                                        fontWeight = if (sel) {
+                                            FontWeight.Bold
                                         } else {
-                                            Color.Transparent
+                                            FontWeight.Normal
                                         }
                                     )
-                                    .semantics {
-                                        selected = sel
-                                        contentDescription = label
-                                    }
-                                    .clickable(role = Role.Button) {
-                                        when (i) {
-                                            0 -> {
-                                                drawerLeft = !drawerLeft
-                                                drawerRight = false
-                                            }
-                                            1 -> {
-                                                drawerLeft = false
-                                                drawerRight = false
-                                            }
-                                            2 -> {
-                                                drawerRight = !drawerRight
-                                                drawerLeft = false
-                                            }
-                                            else -> showSettings = true
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    label, fontSize = 14.sp,
-                                    color = if (sel) pal.accentText else pal.text,
-                                    fontWeight = if (sel) {
-                                        FontWeight.Bold
-                                    } else {
-                                        FontWeight.Normal
-                                    }
-                                )
+                                }
                             }
-                        }
                     }
                 }
             }
-        }
-
-        // ---------- 抽屉 + 遮罩（点遮罩关，面板本体不透传） ----------
-        if (!wide && drawerLeft) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .clickable(
-                        interactionSource = remember {
-                            androidx.compose.foundation.interaction.MutableInteractionSource()
-                        },
-                        indication = null
-                    ) { drawerLeft = false }
-            )
-            leftPanel(
-                Modifier.align(Alignment.CenterStart).fillMaxHeight()
-                    .width(minOf(320.dp, maxWidth * 0.86f))
-                    .clip(MochiRoundedRectangle(28.dp)),
-                true
-            )
-        }
-        if (!wide && !medium && drawerRight) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .clickable(
-                        interactionSource = remember {
-                            androidx.compose.foundation.interaction.MutableInteractionSource()
-                        },
-                        indication = null
-                    ) { drawerRight = false }
-            )
-            rightPanel(
-                Modifier.align(Alignment.CenterEnd).fillMaxHeight()
-                    .width(minOf(340.dp, maxWidth * 0.88f))
-                    .clip(MochiRoundedRectangle(28.dp)),
-                true
-            )
         }
 
         // ---------- 文件对话框（最小化保留状态，工具栏/状态栏恢复） ----------
@@ -2883,7 +2923,7 @@ private fun MainScreen(dark: Boolean, themeMode: Int, onThemeMode: (Int) -> Unit
     }
 
     // ================= 对话框层 =================
-    if (showSettings) {
+    if (showSettings && layoutWide) {
         OrangeDialog(pal = pal, title = "设置", onDismiss = { showSettings = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("主题", fontWeight = FontWeight.Bold, color = pal.text)

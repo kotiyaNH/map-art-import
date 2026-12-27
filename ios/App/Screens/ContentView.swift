@@ -2,8 +2,11 @@ import SwiftUI
 
 // MARK: - 根界面（从零重写）
 //
-// 三档布局：≥1024 双面板内嵌三栏；700–1023 右内嵌左抽屉；<700 双抽屉
-// + 悬浮玻璃底栏四项。标题栏三键是真功能（iOS 不能真最小化/退出，
+// 布局：iPhone（<700）模块化原生单栏——原生 TabView 四页
+// （项目/画布/属性/设置）+ NavigationStack + List/Form 模块流，
+// 见 PhoneModules.swift，不保留电脑样；iPad ≥1024 原生
+// NavigationSplitView 三栏，700–1023 右内嵌左抽屉。
+// 标题栏三键是真功能（iOS 不能真最小化/退出，
 // 不假装）：— 收起左右面板只留画布；▢ 专注画布开关（连菜单/工具栏
 // 一起收）；✕ 清空当前项目（先确认）。
 // 首屏极简：首帧只出静态界面，橙线延迟淡入（TimelineView 不抢首帧、
@@ -20,6 +23,7 @@ struct ContentView: View {
     @State private var focusCanvas = false
     @State private var overlayLeft = false
     @State private var overlayRight = false
+    @State private var splitVisibility: NavigationSplitViewVisibility = .all
     // 选中地图块（1 起，行/列）
     @State private var selectedCol = 1
     @State private var selectedRow = 1
@@ -55,7 +59,15 @@ struct ContentView: View {
                       saveCopy: saveCopy,
                       saveCopyToFilesApp: saveCopyToFilesApp,
                       shareOutput: shareOutput,
-                      showDone: { sheet = .done })
+                      showDone: { sheet = .done },
+                      openSaveFromFilesApp: openSaveFromFilesApp,
+                      requestClear: {
+                          if store.busyMessage == nil {
+                              confirmingClear = true
+                          } else {
+                              store.errorMessage = "正在处理中，等它完成再清空项目"
+                          }
+                      })
     }
 
     // MARK: 主体
@@ -72,15 +84,29 @@ struct ContentView: View {
                     OrangeLinesView().ignoresSafeArea()
                         .opacity(linesVisible ? 1 : 0)
                 }
-                VStack(spacing: 0) {
-                    titleBar(tier: tier)
-                    if !focusCanvas {
-                        menuBar(tier: tier)
-                        toolBar(tier: tier)
-                    }
-                    mainArea(tier: tier, size: geo.size)
-                    if !compactHeight {
-                        statusBar(tier: tier)
+                if tier == .compact {
+                    // iPhone：模块化原生单栏，标题/菜单/工具/状态栏
+                    // 桌面件一律不出现，菜单收进各页「更多」
+                    PhoneRootView(store: store, ink: ink, actions: actions,
+                                  selectedCol: $selectedCol,
+                                  selectedRow: $selectedRow,
+                                  zoom: $zoom, baseZoom: $baseZoom,
+                                  sheet: $sheet,
+                                  schemeChoice: $schemeChoice,
+                                  debugDisableLines: $debugDisableLines,
+                                  debugDisableOnboarding:
+                                      $debugDisableOnboarding)
+                } else {
+                    VStack(spacing: 0) {
+                        titleBar(tier: tier)
+                        if !focusCanvas {
+                            menuBar(tier: tier)
+                            toolBar(tier: tier)
+                        }
+                        mainArea(tier: tier, size: geo.size)
+                        if !compactHeight {
+                            statusBar(tier: tier)
+                        }
                     }
                 }
             }
@@ -90,11 +116,6 @@ struct ContentView: View {
                        value: overlayRight)
             .animation(.spring(response: 0.38, dampingFraction: 0.88),
                        value: focusCanvas)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if tier == .compact && !focusCanvas {
-                    bottomNav(tier: tier)
-                }
-            }
         }
         .tint(ink.accent)
         .preferredColorScheme(Palette.preferredScheme(choice: schemeChoice))
@@ -292,57 +313,6 @@ struct ContentView: View {
             showLeft = true
             showRight = true
         }
-    }
-
-    // MARK: 悬浮玻璃底栏（compact 单栏；iPad 三栏无底栏）
-
-    private func bottomNav(tier: PanelLayout) -> some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 4) {
-                navItem("项目", symbol: "folder", selected: overlayLeft) {
-                    toggleLeftPanel(tier: tier)
-                }
-                navItem("画布", symbol: "map",
-                        selected: !overlayLeft && !overlayRight) {
-                    Haptics.tap()
-                    overlayLeft = false
-                    overlayRight = false
-                }
-                navItem("属性", symbol: "slider.horizontal.3",
-                        selected: overlayRight) {
-                    toggleRightPanel(tier: tier)
-                }
-                navItem("设置", symbol: "gearshape", selected: false) {
-                    Haptics.tap()
-                    sheet = .settings
-                }
-            }
-            .padding(6)
-            .glassBarSurface()
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-    }
-
-    private func navItem(_ title: String, symbol: String, selected: Bool,
-                         action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: symbol)
-                    .font(.body.weight(.medium))
-                Text(title)
-                    .font(.caption2.weight(selected ? .semibold : .regular))
-            }
-            .foregroundStyle(selected ? ink.accent
-                             : Color.primary.opacity(0.72))
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(selected ? ink.accentBg : Color.clear, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: 菜单栏七组（每项都是真功能，窄屏横滑不截断）
@@ -674,24 +644,44 @@ struct ContentView: View {
         let showOverlayLeft = !tier.leftInline && !focusCanvas && overlayLeft
         let showOverlayRight = !tier.rightInline && !focusCanvas && overlayRight
         return ZStack {
-            HStack(spacing: 10) {
-                if tier.leftInline && showLeft && !focusCanvas {
-                    projectPanel
-                        .frame(width: leftWidth)
-                        .frame(maxHeight: .infinity)
-                        .cardStyle(border: ink.border)
+            if tier == .regular && !focusCanvas {
+                // iPad 三栏走原生 NavigationSplitView，列宽有界
+                NavigationSplitView(columnVisibility: $splitVisibility) {
+                    if showLeft {
+                        projectPanel
+                            .navigationSplitViewColumnWidth(
+                                min: 240, ideal: leftWidth, max: 320)
+                    }
+                } content: {
+                    canvasPanel
+                } detail: {
+                    if showRight {
+                        propertyPanel
+                            .navigationSplitViewColumnWidth(
+                                min: 280, ideal: rightWidth, max: 380)
+                    }
                 }
-                canvasPanel
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .cardStyle(border: ink.border)
-                if tier.rightInline && showRight && !focusCanvas {
-                    propertyPanel
-                        .frame(width: rightWidth)
-                        .frame(maxHeight: .infinity)
+                .navigationSplitViewStyle(.balanced)
+            } else {
+                HStack(spacing: 10) {
+                    if tier.leftInline && showLeft && !focusCanvas {
+                        projectPanel
+                            .frame(width: leftWidth)
+                            .frame(maxHeight: .infinity)
+                            .cardStyle(border: ink.border)
+                    }
+                    canvasPanel
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .cardStyle(border: ink.border)
+                    if tier.rightInline && showRight && !focusCanvas {
+                        propertyPanel
+                            .frame(width: rightWidth)
+                            .frame(maxHeight: .infinity)
+                            .cardStyle(border: ink.border)
+                    }
                 }
+                .padding(10)
             }
-            .padding(10)
             if showOverlayLeft || showOverlayRight {
                 // 遮罩只盖主区域，不蔓延到标题/工具/状态栏；点按关双抽屉
                 Color.black.opacity(0.28)

@@ -17,6 +17,8 @@ struct ScreenActions {
     var saveCopyToFilesApp: () -> Void
     var shareOutput: () -> Void
     var showDone: () -> Void
+    var openSaveFromFilesApp: () -> Void
+    var requestClear: () -> Void
 }
 
 /// 当前深浅色下的一套颜色（Design Palette 的薄封装，调用处短一点）。

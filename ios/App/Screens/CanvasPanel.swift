@@ -281,7 +281,7 @@ struct CanvasPanel: View {
                 .accessibilityHidden(true)
             Text("还没有图片")
                 .font(.headline)
-            Text("1. 打开存档（网易加密 / 解密 zip / .mcworld 都行，加密的自动解密）\n2. 选择要拼成地图画的图片\n3. 在右面板调尺寸、画质、命名，点「导入生成」")
+            Text("1. 打开存档（网易加密 / 解密 zip / .mcworld 都行，加密的自动解密）\n2. 选择要拼成地图画的图片\n3. 在属性页调尺寸、画质、命名，点「导入生成」")
                 .font(.footnote)
                 .foregroundStyle(ink.secondary)
                 .multilineTextAlignment(.center)

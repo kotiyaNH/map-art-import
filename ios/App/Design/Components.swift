@@ -4,7 +4,7 @@ import SwiftUI
 //
 // Liquid Glass 全 App 只两处 glassEffect，都收在本文件：
 // ① 主按钮（白字胶囊，OrangeButtonSurface 的 glass 分支）；
-// ② 悬浮底栏（View.glassBarSurface()）。
+// ② 底栏玻璃面（View.glassBarSurface()；iPhone 底栏走原生 TabView 系统 Liquid Glass）。
 // 其余一律实色：正文卡、步进、分段、工具栏钮不糊玻璃。
 
 extension Notification.Name {
@@ -204,7 +204,7 @@ enum InfoSheet: String, Identifiable {
 
 /// 面板布局三档（按可用宽度，不按设备型号——Split View / Stage Manager
 /// 窗口宽度才是真的）：regular 双面板内嵌，medium 右内嵌左抽屉，
-/// compact 双抽屉。旧版 ≥700pt 就三栏，700pt 时画布只剩约 150pt，是真 bug。
+/// compact 手机模块化单栏（PhoneModules）。旧版 ≥700pt 就三栏，700pt 时画布只剩约 150pt，是真 bug。
 enum PanelLayout {
     case compact, medium, regular
     var leftInline: Bool { self == .regular }
