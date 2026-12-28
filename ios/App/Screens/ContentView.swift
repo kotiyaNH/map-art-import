@@ -910,20 +910,20 @@ struct ContentView: View {
         case .browserOpenSave:
             FileBrowserView(mode: .openSave,
                             lastDir: browserLastDir($browserDirSave),
-                            protectedPaths: store.protectedFilePaths,
                             onOpen: { url in
                                 sheet = nil
                                 store.openLibrarySave(url: url)
                             },
+                            protectedPaths: store.protectedFilePaths,
                             onClose: { sheet = nil })
         case .browserOpenImage:
             FileBrowserView(mode: .openImage,
                             lastDir: browserLastDir($browserDirImage),
-                            protectedPaths: store.protectedFilePaths,
                             onOpen: { url in
                                 sheet = nil
                                 store.openLibraryImage(url: url)
                             },
+                            protectedPaths: store.protectedFilePaths,
                             onClose: { sheet = nil })
         case .browserSave:
             FileBrowserView(mode: .saveCopy,

@@ -9,7 +9,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1649,7 +1649,7 @@ private fun MainScreen(
             val colon = raw.indexOf(':')
             val prefix = if (colon >= 0) raw.substring(0, colon + 1) else ""
             val body = if (colon >= 0) raw.substring(colon + 1) else raw
-            val m = Regex("^(.*?)(\d+)$").find(body)
+            val m = Regex("^(.*?)(\\d+)$").find(body)
             val base = m?.groupValues?.get(1) ?: body
             var n = (m?.groupValues?.get(2)?.toIntOrNull() ?: 1) + 1
             while (true) {
@@ -1660,12 +1660,12 @@ private fun MainScreen(
         }
         val taken = templateNames.map { normalizeTemplateName(it) }.toSet()
         val newTemplate = bump(normalizedTemplate, taken)
-        val newTail = Regex("(\d+)$").find(
+        val newTail = Regex("(\\d+)$").find(
             newTemplate.substringAfter(':')
         )?.groupValues?.get(1) ?: "2"
         templateName = newTemplate
         val artBody = artName.trim().ifBlank { effectiveArt }
-        val artBase = Regex("^(.*?)(\d+)$").find(artBody)
+        val artBase = Regex("^(.*?)(\\d+)$").find(artBody)
             ?.groupValues?.get(1) ?: artBody
         artName = (artBase + newTail).take(128)
         copied = false

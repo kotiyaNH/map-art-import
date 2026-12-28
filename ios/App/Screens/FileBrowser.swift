@@ -1152,7 +1152,7 @@ struct FileBrowserView: View {
             entries = scanned ?? []
             loading = false
             if let selectedPath,
-               !scanned.contains(where: { $0.url.path == selectedPath }) {
+               !(scanned?.contains(where: { $0.url.path == selectedPath }) ?? false) {
                 self.selectedPath = nil
             }
         }
