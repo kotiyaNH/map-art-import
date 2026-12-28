@@ -161,8 +161,10 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
     }
     val pal = orangePalette(dark)
     // 双库桥接同一套橙线色：Glasmio 玻璃面 accent 深橙，Mochi 正文令牌
-    // 种子陶土橙（静态配色不取壁纸色）。内容页停常驻橙线（开屏保留），
-    // sampledContent 只留实色底，玻璃 92–100% 不再采样动态线。
+    // 种子陶土橙（静态配色不取壁纸色）。玻璃采样 host 下沉到 MainScreen
+    // 外壳层（真实内容进 sampledContent、底栏玻璃进 overlayContent）；
+    // 以前 host 在这里 sampled 只有纯色底、整页在 overlay，玻璃采到
+    // 永远是纯色，模糊等于没生效。tint alpha 0.72 让采样内容透得出来。
     GlasmioTheme(
         isDark = dark,
         colorScheme = glasmioColorScheme(dark, Orange.Deep),
@@ -171,7 +173,7 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
             accent = Orange.Deep,
             content = pal.text,
             secondaryContent = pal.muted,
-            container = pal.panelBg.copy(alpha = 0.92f),
+            container = pal.panelBg.copy(alpha = 0.72f),
             prominentContainer = Orange.Deep.copy(alpha = 1.0f),
             subtleStroke = pal.border,
             groupedBackground = pal.appBg,
@@ -192,18 +194,10 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
             )
         }
         MochiTheme(controller = mochiController, systemBarAppearance = false) {
-            GlasmioBackdropHost(
-                modifier = Modifier.fillMaxSize(),
-                sampledContent = {
-                    Box(Modifier.fillMaxSize().background(pal.appBg))
-                },
-                overlayContent = {
-                    MainScreen(dark, themeMode, externalUri, onExternalConsumed) { mode ->
-                        themeMode = mode
-                        mapArtPrefs(appCtx).edit().putInt("theme_mode", mode).apply()
-                    }
-                }
-            )
+            MainScreen(dark, themeMode, externalUri, onExternalConsumed) { mode ->
+                themeMode = mode
+                mapArtPrefs(appCtx).edit().putInt("theme_mode", mode).apply()
+            }
         }
     }
 }
@@ -349,6 +343,9 @@ private fun MainScreen(
     var restoredFlag by rememberSaveable { mutableStateOf(false) }
     var rotating by remember { mutableStateOf(false) }
     val cancelled = remember { AtomicBoolean(false) }
+    // 离开组合（退出/销毁）即置取消：IO 循环逐块查此标记停工，
+    // rememberCoroutineScope 随组合取消，不留后台任务继续烧电。
+    DisposableEffect(Unit) { onDispose { cancelled.set(true) } }
     var activeOp by remember { mutableIntStateOf(0) } // 过期进度回调不复活弹窗
     var pickerOpen by remember { mutableStateOf(false) }
     var fileDialog by remember { mutableStateOf<FileDialogRequest?>(null) }
@@ -1918,6 +1915,14 @@ private fun MainScreen(
             if (wide) showDrawer = false
         }
         val cardShape = MochiRoundedRectangle(24.dp)
+        // 手机悬浮玻璃底栏在 overlay 层：内容全幅延到胶囊底下供采样
+        // 模糊，滚动末尾/画布按钮按此留白不被胶囊盖住。键盘弹起藏栏
+        // 留白收回；文件对话框最小化时状态栏叠在胶囊上方，留白加大。
+        val phoneOverlayInset = when {
+            wide || medium || imeVisible -> 16.dp
+            dialogMinimized -> 144.dp
+            else -> 88.dp
+        }
 
         // ---------- 页眉：双档统一左对齐标题，无窗口三键/窗口栏 ----------
         val titleBar: @Composable () -> Unit = {
@@ -2179,7 +2184,10 @@ private fun MainScreen(
                     .background(pal.panelBg)
                     .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(
+                        start = 16.dp, end = 16.dp, top = 16.dp,
+                        bottom = phoneOverlayInset
+                    ),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 SectionTitle("项目", pal)
@@ -2369,7 +2377,8 @@ private fun MainScreen(
         }
 
         // ---------- 画布：底纹/标尺/量化预览/网格/缩放平移/滚轮/空状态 ----------
-        val canvasArea: @Composable (Modifier) -> Unit = { modifier ->
+        val canvasArea: @Composable (Modifier, androidx.compose.ui.unit.Dp) -> Unit =
+            { modifier, bottomReserve ->
             BoxWithConstraints(
                 modifier.background(pal.canvasBg)
                     .border(1.dp, pal.controlBorder, MochiRoundedRectangle(24.dp))
@@ -2430,8 +2439,8 @@ private fun MainScreen(
                 val rulerLeft = if (compactCanvas) 0.dp else 30.dp
                 val captionH = if (compactCanvas) 0.dp else 28.dp
                 val availW = (maxWidth - rulerLeft - 20.dp).coerceAtLeast(80.dp)
-                val availH = (maxHeight - rulerTop - captionH - 16.dp)
-                    .coerceAtLeast(80.dp)
+                val availH = (maxHeight - rulerTop - captionH - 16.dp -
+                    bottomReserve).coerceAtLeast(80.dp)
                 val ratio = dispW.toFloat() / dispH.toFloat()
                 var imgW = availW
                 var imgH = availW / ratio
@@ -2447,7 +2456,8 @@ private fun MainScreen(
                     panY = panY.coerceIn(-limitY, limitY)
                 }
                 Column(
-                    Modifier.align(Alignment.Center),
+                    Modifier.align(Alignment.Center)
+                        .padding(bottom = bottomReserve),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (!compactCanvas) {
@@ -2617,7 +2627,10 @@ private fun MainScreen(
                 if (p == null || !previewMatches) {
                     Column(
                         Modifier.align(Alignment.Center)
-                            .padding(horizontal = 16.dp)
+                            .padding(
+                                start = 16.dp, end = 16.dp,
+                                bottom = bottomReserve
+                            )
                             .widthIn(max = 440.dp)
                             .clip(MochiRoundedRectangle(24.dp))
                             .background(pal.panelBg.copy(alpha = 0.96f))
@@ -2710,7 +2723,10 @@ private fun MainScreen(
                     .background(pal.panelBg)
                     .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(
+                        start = 16.dp, end = 16.dp, top = 16.dp,
+                        bottom = phoneOverlayInset
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SectionTitle("属性", pal)
@@ -3131,7 +3147,10 @@ private fun MainScreen(
                     .background(pal.panelBg)
                     .border(1.dp, pal.border, cardShape)
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(
+                        start = 16.dp, end = 16.dp, top = 16.dp,
+                        bottom = phoneOverlayInset
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SectionTitle("设置", pal)
@@ -3279,8 +3298,15 @@ private fun MainScreen(
             }
         }
 
-        // ---------- 主列组装：wide 三栏 / medium 右栏+左抽屉 / 手机单栏
+        // ---------- 外壳层玻璃采样：真实内容进 sampledContent，
+        // 手机底栏玻璃/抽屉/文件对话框进 overlayContent。静态页无
+        // 常驻动画，host 只在内容变化时捕获，不常驻烧 GPU。
+        // 主列组装：wide 三栏 / medium 右栏+左抽屉 / 手机单栏，
         // 桌面主列限宽 1600 居中；安全区在此让位（判档用窗口原始尺寸） ----------
+        GlasmioBackdropHost(
+            modifier = Modifier.fillMaxSize(),
+            sampledContent = {
+        Box(Modifier.fillMaxSize().background(pal.appBg)) {
         Column(
             Modifier.align(Alignment.Center)
                 .widthIn(max = 1600.dp)
@@ -3319,7 +3345,8 @@ private fun MainScreen(
                         )
                     }
                     canvasArea(
-                        Modifier.weight(1f).fillMaxHeight().clip(cardShape)
+                        Modifier.weight(1f).fillMaxHeight().clip(cardShape),
+                        0.dp
                     )
                     if (showRight) {
                         rightPanel(
@@ -3335,14 +3362,30 @@ private fun MainScreen(
                         0 -> leftPanel(Modifier.fillMaxSize())
                         2 -> rightPanel(Modifier.fillMaxSize())
                         3 -> phoneSettingsPage(Modifier.fillMaxSize())
-                        else -> Column(
-                            Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
+                        else -> Box(Modifier.fillMaxSize()) {
+                            // 画布卡全幅延到悬浮胶囊底下，玻璃采样到
+                            // 底纹/预览而不是纯色；几何按按钮行+胶囊
+                            // 预留上移，预览不被按钮行盖住。
                             canvasArea(
-                                Modifier.weight(1f).fillMaxWidth()
-                                    .clip(cardShape)
+                                Modifier.fillMaxSize().clip(cardShape),
+                                phoneOverlayInset + 116.dp
                             )
+                            Column(
+                                Modifier.align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = 12.dp, end = 12.dp,
+                                        bottom = phoneOverlayInset
+                                    )
+                                    .clip(cardShape)
+                                    .background(
+                                        pal.menuBg.copy(alpha = 0.92f)
+                                    )
+                                    .border(1.dp, pal.border, cardShape)
+                                    .padding(12.dp),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
                             // 缺项提示在按钮行上方，预留高不顶动按钮
                             Box(
                                 Modifier.fillMaxWidth()
@@ -3375,20 +3418,44 @@ private fun MainScreen(
                                     modifier = Modifier.weight(1f)
                                 ) { doImport() }
                             }
+                            }
                         }
                     }
                 }
             }
             // 状态栏 wide/medium 常显；手机藏栏（缩放%并入画布说明），
-            // 文件对话框最小化时手机临时显栏给恢复入口，键盘时藏一层
-            if ((wide || medium || dialogMinimized) && !imeVisible) {
+            // 文件对话框最小化时手机状态栏叠在 overlay 胶囊上方给恢复入口
+            if ((wide || medium) && !imeVisible) {
                 Box(
                     Modifier.fillMaxWidth().clip(cardShape)
                         .background(pal.menuBg.copy(alpha = 0.92f))
                         .border(1.dp, pal.border, cardShape)
                 ) { statusBar() }
             }
-            if (!wide && !medium) {
+        }
+        }
+            },
+            overlayContent = {
+                // 玻璃层：手机悬浮底栏采样下方真实滚动内容/画布；
+                // 键盘弹起藏栏不盖输入区。只占自身高度，不吞顶部触摸。
+                if (!wide && !medium && !imeVisible) {
+                    Column(
+                        Modifier.align(Alignment.BottomCenter)
+                            .widthIn(max = 1600.dp)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeContent)
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (dialogMinimized) {
+                            Box(
+                                Modifier.fillMaxWidth().clip(cardShape)
+                                    .background(
+                                        pal.menuBg.copy(alpha = 0.92f)
+                                    )
+                                    .border(1.dp, pal.border, cardShape)
+                            ) { statusBar() }
+                        }
                 // 手机悬浮玻璃底栏 Tab：只占自身高度，不吞顶部触摸
                 GlassSurface(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -3440,9 +3507,8 @@ private fun MainScreen(
                             }
                     }
                 }
-            }
-        }
-
+                    }
+                }
         // ---------- medium 左抽屉：遮罩 + 项目面板 + 关闭钮 ----------
         if (medium && showDrawer) {
             Box(
@@ -3501,8 +3567,6 @@ private fun MainScreen(
                 outputPath = work.outputFile?.absolutePath
             )
         }
-    }
-
     // ================= 对话框层 =================
     if (showSettings && (layoutWide || layoutMedium)) {
         OrangeDialog(pal = pal, title = "设置", onDismiss = { showSettings = false }) {
@@ -3851,7 +3915,8 @@ private fun MainScreen(
             onConfirm = {
                 confirmKind = null
                 when (kind) {
-                    "exit" -> activity?.finish()
+                    // 退出清任务：不留后台/最近任务，无服务无唤醒锁
+                    "exit" -> activity?.finishAndRemoveTask()
                     "reset" -> resetSettings()
                     else -> clearSelections()
                 }
@@ -4067,6 +4132,9 @@ private fun MainScreen(
             onConfirm = { notice = null },
             dismissLabel = null
         ) { Text(msg, color = pal.text) }
+    }
+            }
+        )
     }
 }
 

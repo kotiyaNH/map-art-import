@@ -54,7 +54,10 @@ class MainActivity : ComponentActivity() {
             val stale = File(filesDir, "work")
                 .listFiles()?.toList() ?: emptyList()
             if (stale.isNotEmpty()) {
-                Thread { stale.forEach { it.deleteRecursively() } }.start()
+                // 一次性清理线程设 daemon：退出不留后台、不拖住进程
+                Thread { stale.forEach { it.deleteRecursively() } }
+                    .apply { isDaemon = true; name = "stale-cleanup" }
+                    .start()
             }
             handleViewIntent(intent)
         }

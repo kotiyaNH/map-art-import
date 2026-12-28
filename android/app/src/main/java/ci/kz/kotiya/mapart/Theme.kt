@@ -196,8 +196,8 @@ internal fun Modifier.orangeRise(index: Int): Modifier {
  * 两根橙线完全动态全屏游荡（只开屏引导用，内容页停常驻线）：每根线由一组控制点牵引，控制点各自做
  * 不同频率/相位的李萨如式游走——横穿、打圈、永动，无固定轨迹。
  * 线本身就是全部，无任何圆点/光点点缀；减少动态时静止一帧。
- * 纯 Canvas 绘制、无 pointerInput，绝不吞触摸（放进
- * GlasmioBackdropHost 的 sampledContent 里玻璃面能折射到线）。
+ * 纯 Canvas 绘制、无 pointerInput，绝不吞触摸。只开屏引导用，
+ * 内容页不常驻，避免玻璃采样层被动态线持续唤醒捕获。
  */
 @Composable
 internal fun OrangeLines(dark: Boolean, modifier: Modifier = Modifier) {
@@ -207,12 +207,15 @@ internal fun OrangeLines(dark: Boolean, modifier: Modifier = Modifier) {
     LaunchedEffect(reduced) {
         if (!reduced) {
             var last = withFrameMillis { it }
-            while (true) {
+            val start = last
+            // 常驻量化：约 20fps（delay 40+帧间隔）、最多跑 60 秒
+            // 约 1200 帧后停在静止帧；引导关掉即取消。以前 30fps
+            // 无上限，停在引导页会一直烧 GPU 发烫。
+            while (last - start < 60_000L) {
                 val now = withFrameMillis { it }
                 phase += (now - last) / 47000f * (Math.PI * 2).toFloat()
                 last = now
-                // 封 30fps：120Hz 屏不白烧 GPU（橙线慢游荡 30 够顺）
-                kotlinx.coroutines.delay(24)
+                kotlinx.coroutines.delay(40)
             }
         }
     }
