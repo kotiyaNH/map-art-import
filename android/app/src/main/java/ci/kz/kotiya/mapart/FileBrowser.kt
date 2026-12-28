@@ -734,7 +734,7 @@ internal fun MapArtFileDialog(
             ) {
                 Text(
                     title, Modifier.weight(1f), color = pal.text,
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 WindowKey("—", pal.text, width = 48.dp, hoverColor = pal.selBg) {
@@ -794,7 +794,7 @@ internal fun MapArtFileDialog(
                             .heightIn(min = 48.dp)
                             .padding(horizontal = 8.dp, vertical = 12.dp),
                         color = if (parent != null) pal.text else pal.muted,
-                        fontSize = 16.sp
+                        fontSize = 15.sp
                     )
                     val crumbScroll = rememberScrollState()
                     // 深层目录面包屑很长：自动滚到最右，当前文件夹可见
@@ -809,7 +809,7 @@ internal fun MapArtFileDialog(
                         val crumbs = fbBreadcrumbs(ctx, currentDir)
                         crumbs.forEachIndexed { idx, (label, dir) ->
                             if (idx > 0) {
-                                Text("  ›  ", color = pal.muted, fontSize = 14.sp)
+                                Text("  ›  ", color = pal.muted, fontSize = 15.sp)
                             }
                             Text(
                                 label,
@@ -823,7 +823,7 @@ internal fun MapArtFileDialog(
                                 } else {
                                     pal.muted
                                 },
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                                 fontWeight = if (idx == crumbs.lastIndex) {
                                     FontWeight.Bold
                                 } else {
@@ -840,7 +840,7 @@ internal fun MapArtFileDialog(
                             .clickable { reloadTick++ }
                             .heightIn(min = 48.dp)
                             .padding(horizontal = 8.dp, vertical = 12.dp),
-                        color = pal.text, fontSize = 16.sp
+                        color = pal.text, fontSize = 15.sp
                     )
                 }
             }
@@ -945,7 +945,7 @@ internal fun MapArtFileDialog(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        "快速访问", color = pal.muted, fontSize = 12.sp,
+                        "快速访问", color = pal.muted, fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(
                             start = 8.dp, top = 4.dp, bottom = 4.dp)
@@ -954,7 +954,7 @@ internal fun MapArtFileDialog(
                     if (recents.isEmpty()) {
                         Text(
                             "（暂无最近目录）", color = pal.muted,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             modifier = Modifier.padding(start = 8.dp)
                         )
                     }
@@ -1096,7 +1096,7 @@ internal fun MapArtFileDialog(
                             ) {
                                 Text(
                                     loadError!!, color = pal.muted,
-                                    fontSize = 14.sp,
+                                    fontSize = 15.sp,
                                     textAlign = TextAlign.Center)
                                 GlassGhostButton("回默认目录", pal) {
                                     navigate(appFilesDir(ctx))
@@ -1124,7 +1124,7 @@ internal fun MapArtFileDialog(
                                             "这个文件夹里没有符合类型的文件"
                                         else -> "这个文件夹是空的"
                                     },
-                                    color = pal.muted, fontSize = 14.sp,
+                                    color = pal.muted, fontSize = 15.sp,
                                     textAlign = TextAlign.Center)
                                 if (search.isBlank() && typeIndex == 0 &&
                                     mode != FileDialogMode.SAVE_COPY
@@ -1207,7 +1207,7 @@ internal fun MapArtFileDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "文件名：", color = pal.text, fontSize = 14.sp,
+                            "文件名：", color = pal.text, fontSize = 15.sp,
                             maxLines = 1
                         )
                         MochiTextField(
@@ -1280,7 +1280,7 @@ internal fun MapArtFileDialog(
                         Text(
                             "单击文件夹进入 · 单击文件选中 · 双击文件直接$confirmLabel",
                             Modifier.weight(1f), color = pal.muted,
-                            fontSize = 12.sp, maxLines = 1,
+                            fontSize = 13.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1335,7 +1335,7 @@ internal fun MapArtFileDialog(
             ) {
                 Text(
                     "覆盖已有文件？", color = pal.text,
-                    fontSize = 18.sp, fontWeight = FontWeight.Bold
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold
                 )
                 Text(
                     "「${target.name}」已经存在（${fbFmtBytes(target.length())}），" +
@@ -1435,7 +1435,7 @@ private fun FbTypeDropdown(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                option, color = pal.text, fontSize = 14.sp,
+                                option, color = pal.text, fontSize = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontWeight = if (selected) {
@@ -1472,7 +1472,7 @@ private fun FbChip(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            label, color = pal.text, fontSize = 14.sp, maxLines = 1,
+            label, color = pal.text, fontSize = 15.sp, maxLines = 1,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
     }
 }
@@ -1498,10 +1498,10 @@ private fun FbNavItem(
     ) {
         Text(
             icon, color = if (selected) pal.accentText else pal.muted,
-            fontSize = 14.sp)
+            fontSize = 15.sp)
         Spacer(Modifier.width(8.dp))
         Text(
-            label, color = pal.text, fontSize = 14.sp, maxLines = 1,
+            label, color = pal.text, fontSize = 15.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
     }
@@ -1602,7 +1602,7 @@ private fun FbFileRow(
                         Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop)
                 } else {
-                    Text("▧", color = pal.accentText, fontSize = 16.sp)
+                    Text("▧", color = pal.accentText, fontSize = 20.sp)
                 }
             } else {
                 Text(
@@ -1612,13 +1612,13 @@ private fun FbFileRow(
                     } else {
                         pal.accentText
                     },
-                    fontSize = 16.sp)
+                    fontSize = 20.sp)
             }
         }
         Spacer(Modifier.width(8.dp))
         Text(
             entry.name, Modifier.weight(1f), color = pal.text,
-            fontSize = 14.sp, maxLines = 1,
+            fontSize = 15.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
         if (showDate) {

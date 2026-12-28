@@ -1876,9 +1876,14 @@ private fun MainScreen(
         val compactH = layoutHeight < 540.dp
         val imeVisible = imeBottomDp > 0.dp
         var tierState by remember { mutableIntStateOf(-1) } // 0手机 1medium 2wide
-        // 手机不准有窗口：最小边 <600dp 是手机，横屏再宽也单栏；
-        // 只有平板（最小边 ≥600）才进 medium/wide 窗口多栏。
-        val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
+        // 手机不准有窗口、平板 Mac 窗口。判档不能只看
+        // smallestScreenWidthDp：平板开大显示缩放时它会跌破 600，
+        // 整台平板被误判手机、窗口消失（真机反馈实锤方向）。
+        // 双判据：最小边 ≥600，或窗口本身够大（宽 ≥840 且短边 ≥540，
+        // 手机横屏高只有约 393 进不来）。
+        val swDp = LocalConfiguration.current.smallestScreenWidthDp
+        val isTablet = swDp >= 600 ||
+            (maxWidth >= 840.dp && layoutHeight >= 540.dp)
         val rawTier = when {
             !isTablet -> 0
             maxWidth >= 1100.dp && layoutHeight >= 540.dp -> 2
@@ -1921,12 +1926,15 @@ private fun MainScreen(
             if (wide || medium) {
                 Box(
                     Modifier.fillMaxWidth()
-                        .heightIn(min = if (compactTitle) 44.dp else 52.dp),
+                        .clip(MochiRoundedRectangle(16.dp))
+                        .background(pal.menuBg)
+                        .border(1.dp, pal.border, MochiRoundedRectangle(16.dp))
+                        .heightIn(min = 56.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
                         Modifier.align(Alignment.CenterStart)
-                            .padding(start = 12.dp),
+                            .padding(start = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1948,14 +1956,14 @@ private fun MainScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             "地图画导入", color = pal.text,
-                            fontSize = if (compactTitle) 17.sp else 19.sp,
+                            fontSize = 20.sp,
                             fontFamily = Orange.Serif,
                             fontWeight = FontWeight.Bold, maxLines = 1
                         )
                         if (!compactTitle) {
                             Text(
                                 "$effectiveArt · v" + BuildConfig.VERSION_NAME,
-                                color = pal.muted, fontSize = 12.sp,
+                                color = pal.muted, fontSize = 13.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1971,14 +1979,14 @@ private fun MainScreen(
                     Column(Modifier.weight(1f).orangeRise(0)) {
                         Text(
                             "地图画导入", color = pal.text,
-                            fontSize = if (compactTitle) 20.sp else 26.sp,
+                            fontSize = 20.sp,
                             fontFamily = Orange.Serif,
                             fontWeight = FontWeight.Bold, maxLines = 1
                         )
                         if (!compactTitle) {
                             Text(
                                 "$effectiveArt · v" + BuildConfig.VERSION_NAME,
-                                color = pal.muted, fontSize = 12.sp,
+                                color = pal.muted, fontSize = 13.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -2245,14 +2253,14 @@ private fun MainScreen(
                     if (spec.isNotEmpty()) {
                         Text(
                             spec, Modifier.padding(start = 28.dp),
-                            color = pal.muted, fontSize = 12.sp
+                            color = pal.muted, fontSize = 13.sp
                         )
                     }
                 } else {
                     Text(
                         "网易加密 / 解密 zip / .mcworld 自动识别 · 默认另外导出",
                         Modifier.padding(start = 28.dp),
-                        color = pal.muted, fontSize = 12.sp
+                        color = pal.muted, fontSize = 13.sp
                     )
                 }
                 TreeRow(
@@ -2274,7 +2282,7 @@ private fun MainScreen(
                     Text(
                         "推荐 $recW × $recH 块（工具菜单可一键应用）",
                         Modifier.padding(start = 28.dp),
-                        color = pal.muted, fontSize = 12.sp
+                        color = pal.muted, fontSize = 13.sp
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -2314,7 +2322,7 @@ private fun MainScreen(
                 SectionTitle("图层 / 地图块", pal)
                 Text(
                     "点格子选中，画布上同步高亮；编号为行-列",
-                    color = pal.muted, fontSize = 12.sp
+                    color = pal.muted, fontSize = 13.sp
                 )
                 Spacer(Modifier.height(4.dp))
                 // 图层格 48dp 横滑（不压缩），选中自动滚入；W>6 格内只显列号
@@ -2366,7 +2374,7 @@ private fun MainScreen(
                                         else -> "${r + 1}-${c + 1}"
                                     },
                                     color = if (sel) Color.White else pal.text,
-                                    fontSize = if (gridW > 6) 11.sp else 12.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = if (sel) {
                                         FontWeight.Bold
                                     } else {
@@ -2648,7 +2656,7 @@ private fun MainScreen(
                                     }
                             },
                             Modifier.padding(top = 8.dp, start = rulerLeft),
-                            color = pal.muted, fontSize = 12.sp, maxLines = 1,
+                            color = pal.muted, fontSize = 13.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -2668,7 +2676,7 @@ private fun MainScreen(
                     ) {
                         if (p == null && image == null) {
                             Text(
-                                "尚未选择图片", color = pal.text, fontSize = 17.sp,
+                                "尚未选择图片", color = pal.text, fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.height(8.dp))
@@ -2845,7 +2853,7 @@ private fun MainScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "背包预置方块", color = pal.text, fontSize = 16.sp,
+                            "背包预置方块", color = pal.text, fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
@@ -2894,7 +2902,7 @@ private fun MainScreen(
                                     Text(
                                         block.second, maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        fontSize = 14.sp,
+                                        fontSize = 15.sp,
                                         color = if (sel) Color.White else pal.text,
                                         fontWeight = if (sel) {
                                             FontWeight.Bold
@@ -2997,7 +3005,7 @@ private fun MainScreen(
                                                 "${slot - 8}"
                                             },
                                             maxLines = 1,
-                                            fontSize = if (sel) 15.sp else 13.sp,
+                                            fontSize = 13.sp,
                                             color = if (sel) Color.White else pal.muted,
                                             fontWeight = if (sel) {
                                                 FontWeight.Bold
@@ -3037,7 +3045,7 @@ private fun MainScreen(
                 )
                 Text(
                     "改了图或设置，重新导入生成才会更新",
-                    color = pal.muted, fontSize = 12.sp
+                    color = pal.muted, fontSize = 13.sp
                 )
                 // 预留提示行高，出现/消失不顶动主按钮
                 Box(Modifier.fillMaxWidth().heightIn(min = 20.dp)) {
@@ -3074,7 +3082,7 @@ private fun MainScreen(
                 }
                 Text(
                     "完成页可选导出格式；默认另外导出，直接注入带 .bak 备份",
-                    color = pal.muted, fontSize = 12.sp
+                    color = pal.muted, fontSize = 13.sp
                 )
                 Spacer(Modifier.height(16.dp))
             }
@@ -3313,7 +3321,7 @@ private fun MainScreen(
                     Text(
                         "调试信息：版本 " + BuildConfig.VERSION_NAME +
                             " · 导出目录 exports/ · 备份目录 backups/",
-                        color = pal.muted, fontSize = 12.sp
+                        color = pal.muted, fontSize = 13.sp
                     )
                 }
             }
@@ -3329,16 +3337,16 @@ private fun MainScreen(
                 .then(
                     // 平板 Mac 窗口外框：圆角+描边+实色底；手机无框
                     if (wide || medium) {
-                        Modifier.padding(12.dp)
+                        Modifier.padding(16.dp)
                             .clip(MochiRoundedRectangle(20.dp))
-                            .background(pal.appBg)
-                            .border(1.dp, pal.border, MochiRoundedRectangle(20.dp))
+                            .background(pal.panelBg)
+                            .border(1.5.dp, pal.controlBorder, MochiRoundedRectangle(20.dp))
                     } else {
                         Modifier
                     }
                 )
                 .padding(
-                    horizontal = if (wide || medium) 24.dp else 16.dp,
+                    horizontal = 24.dp,
                     vertical = if (compactH) 8.dp else 16.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(
@@ -3388,7 +3396,7 @@ private fun MainScreen(
                         3 -> phoneSettingsPage(Modifier.fillMaxSize())
                         else -> Column(
                             Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             canvasArea(
                                 Modifier.weight(1f).fillMaxWidth()
@@ -3409,7 +3417,7 @@ private fun MainScreen(
                             Row(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement =
-                                    Arrangement.spacedBy(8.dp)
+                                    Arrangement.spacedBy(16.dp)
                             ) {
                                 GlassGhostButton(
                                     "打开存档", pal,
@@ -3442,7 +3450,7 @@ private fun MainScreen(
             if (!wide && !medium) {
                 // 手机悬浮玻璃底栏 Tab：只占自身高度，不吞顶部触摸
                 GlassSurface(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                     shape = MochiCapsule,
                     emphasis = GlassEmphasis.Regular
                 ) {
@@ -3459,7 +3467,7 @@ private fun MainScreen(
                                     label = "tabBg"
                                 )
                                 Box(
-                                    Modifier.weight(1f).heightIn(min = 52.dp)
+                                    Modifier.weight(1f).heightIn(min = 48.dp)
                                         .clip(MochiCapsule)
                                         .background(tabBg)
                                         .semantics {
@@ -3475,7 +3483,7 @@ private fun MainScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        label, fontSize = 14.sp,
+                                        label, fontSize = 15.sp,
                                         color = if (sel) {
                                             pal.accentText
                                         } else {
@@ -3594,7 +3602,7 @@ private fun MainScreen(
                     Text(
                         "调试信息：版本 " + BuildConfig.VERSION_NAME +
                             " · 导出目录 exports/ · 备份目录 backups/",
-                        color = pal.muted, fontSize = 12.sp
+                        color = pal.muted, fontSize = 13.sp
                     )
                 }
             }
@@ -3802,7 +3810,7 @@ private fun MainScreen(
                 }
                 Text(
                     "选哪个只是决定大按钮做什么；保存、分享、注入都可以分别做",
-                    color = pal.muted, fontSize = 12.sp
+                    color = pal.muted, fontSize = 13.sp
                 )
                 if (destinationInject &&
                     work.outputFormat != work.sourceFormat
@@ -3847,7 +3855,7 @@ private fun MainScreen(
                     Text(
                         "生成位置错了会覆盖那里的方块，游戏里没有撤销；" +
                             "结构方块需要创造 / OP 才能拿。",
-                        color = pal.warnText, fontSize = 14.sp
+                        color = pal.warnText, fontSize = 15.sp
                     )
                 }
                 GlassPrimaryButton(
@@ -4158,13 +4166,13 @@ private fun aboutText(): String =
 @Composable
 private fun MacKey(color: Color, label: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(28.dp)
+        Modifier.size(48.dp)
             .semantics { contentDescription = label }
             .clickable(role = Role.Button) { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Box(
-            Modifier.size(14.dp)
+            Modifier.size(16.dp)
                 .clip(MochiCapsule)
                 .background(color)
                 .border(0.5.dp, Color.Black.copy(alpha = 0.18f), MochiCapsule)

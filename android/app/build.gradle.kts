@@ -42,7 +42,7 @@ android {
         applicationId = "ci.kz.kotiya.mapart"
         minSdk = 31
         targetSdk = 37
-        versionCode = 25
+        versionCode = 26
         versionName = "2.0.1"
         // 只出 arm64-v8a 单包（主流机型+kotiya 设备全覆盖，省其余 ABI 的 .so）；
         // 选 ndk.abiFilters 而非 splits：单 APK 不分包，安装/分发口径不变。
@@ -92,6 +92,26 @@ android {
         compose = true
         buildConfig = true
     }
+
+    // 仿真台本地渲染（Robolectric+Roborazzi，只进测试不进 APK）
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.useJUnit()
+                it.maxHeapSize = "768m"
+                it.maxParallelForks = 1
+                it.jvmArgs("-XX:+UseSerialGC", "-XX:-UsePerfData",
+                    "-Djava.io.tmpdir=" + File(rootDir, ".tmp").absolutePath)
+                it.systemProperty("robolectric.graphicsMode", "NATIVE")
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty("robolectric.dependency.dir",
+                    System.getenv("SIMRIG_ROBOLECTRIC_DEPS")
+                        ?: (rootDir.absolutePath + "/../../tools/simrig/android/robolectric-deps"))
+                it.systemProperty("roborazzi.test.record", "true")
+            }
+        }
+    }
 }
 
 kotlin {
@@ -122,4 +142,12 @@ dependencies {
         // 根治：整个排除传递依赖，菜单自研不用 GlasmioMenu。
         exclude(group = "io.github.neoruaa.glasmio", module = "glasmio-icons")
     }
+    testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.43.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.43.0")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.graphics:graphics-path:1.0.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

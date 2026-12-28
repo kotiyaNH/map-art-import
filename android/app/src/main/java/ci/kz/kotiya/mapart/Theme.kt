@@ -101,6 +101,22 @@ internal object Orange {
     val Serif = FontFamily.Serif
 }
 
+/**
+ * 统一尺寸体系（2026-12-28 真机反馈「元素又大又小」定版）：
+ * 字三档 标题20/正文15/小字13（开屏大字34/40 为展示例外）；
+ * 按钮高48、卡片间距16、页边24、图标24。同层同档，不再各写各的。
+ */
+internal object UiSize {
+    val Title = 20.sp
+    val Body = 15.sp
+    val Small = 13.sp
+    val ButtonH = 48.dp
+    val CardGap = 16.dp
+    val PageMargin = 24.dp
+    val Icon = 24.dp
+    val Touch = 48.dp
+}
+
 /** 橙线配色：浅奶油纸 / 深暖黑、正文实色卡、陶土橙强调。 */
 internal class OrangePalette(
     val appBg: Color, val menuBg: Color,
@@ -265,12 +281,12 @@ internal fun GlassPrimaryButton(
 ) {
     GlasmioButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 56.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         emphasis = GlassEmphasis.Prominent,
         size = GlasmioButtonSize.Large,
         enabled = enabled
     ) {
-        Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+        Text(label, fontSize = 15.sp, fontWeight = FontWeight.Bold,
             color = Color.White, maxLines = 1)
     }
 }
@@ -331,7 +347,7 @@ internal fun OrangeDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    title, fontFamily = Orange.Serif, fontSize = 21.sp,
+                    title, fontFamily = Orange.Serif, fontSize = 20.sp,
                     fontWeight = FontWeight.Bold, color = pal.text
                 )
                 Box(
@@ -395,7 +411,7 @@ internal fun PixelWall(pal: OrangePalette, modifier: Modifier = Modifier, frame:
                         val lum = 0.299f * tile.red + 0.587f * tile.green +
                             0.114f * tile.blue
                         Text(
-                            "${r + 1}-${c + 1}", fontSize = 11.sp,
+                            "${r + 1}-${c + 1}", fontSize = 13.sp,
                             color = if (lum > 0.62f) Color(0xFF292524)
                                 else Color.White,
                             fontWeight = FontWeight.Bold
@@ -469,7 +485,7 @@ internal fun OnboardingOverlay(
                     Spacer(Modifier.height(24.dp))
                     Text(
                         "三格式自动识别", fontFamily = Orange.Serif,
-                        fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp, fontWeight = FontWeight.Bold,
                         color = pal.text, modifier = Modifier.orangeRise(3)
                     )
                     Spacer(Modifier.height(12.dp))
@@ -572,7 +588,7 @@ internal fun OnboardingOverlay(
                         .clickable(role = Role.Button) { onDone() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("跳过", fontSize = 14.sp, color = pal.muted)
+                    Text("跳过", fontSize = 15.sp, color = pal.muted)
                 }
             }
         }
@@ -708,7 +724,7 @@ internal fun WindowKey(
                 .hoverHighlight(hoverColor, hoverColor),
             contentAlignment = Alignment.Center
         ) {
-            Text(symbol, color = color, fontSize = 15.sp)
+            Text(symbol, color = color, fontSize = 20.sp)
         }
     }
 }
@@ -772,10 +788,10 @@ internal fun TreeRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(icon, color = if (muted) pal.muted else pal.accentText,
-            fontSize = 14.sp)
+            fontSize = 15.sp)
         Spacer(Modifier.width(8.dp))
         Text(text, color = if (muted) pal.muted else pal.text,
-            fontSize = 14.sp, maxLines = 2,
+            fontSize = 15.sp, maxLines = 2,
             overflow = TextOverflow.Ellipsis)
     }
 }
@@ -783,7 +799,7 @@ internal fun TreeRow(
 @Composable
 internal fun TreeChild(pal: OrangePalette, text: String) {
     Text(text, Modifier.padding(start = 28.dp, top = 2.dp, bottom = 2.dp),
-        color = pal.text, fontSize = 14.sp, maxLines = 1,
+        color = pal.text, fontSize = 15.sp, maxLines = 1,
         overflow = TextOverflow.Ellipsis)
 }
 
@@ -791,7 +807,7 @@ internal fun TreeChild(pal: OrangePalette, text: String) {
 @Composable
 internal fun PropValueRow(pal: OrangePalette, label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = pal.muted, fontSize = 14.sp,
+        Text(label, color = pal.muted, fontSize = 15.sp,
             modifier = Modifier.widthIn(min = 76.dp, max = 120.dp))
         MochiSurface(
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -803,7 +819,7 @@ internal fun PropValueRow(pal: OrangePalette, label: String, value: String) {
                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                Text(value, color = pal.text, fontSize = 14.sp, maxLines = 1,
+                Text(value, color = pal.text, fontSize = 15.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
         }
@@ -854,10 +870,10 @@ internal fun StepperRow(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(label, color = pal.muted, fontSize = 14.sp,
+                    Text(label, color = pal.muted, fontSize = 15.sp,
                         modifier = Modifier.weight(1f))
                     Text(
-                        "$value", color = pal.text, fontSize = 17.sp,
+                        "$value", color = pal.text, fontSize = 15.sp,
                         fontWeight = FontWeight.Bold, textAlign = TextAlign.End
                     )
                 }
@@ -875,14 +891,14 @@ internal fun StepperRow(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(label, color = pal.muted, fontSize = 14.sp,
+                Text(label, color = pal.muted, fontSize = 15.sp,
                     modifier = Modifier.width(64.dp))
                 minus()
                 slider(Modifier.weight(1f))
                 plus()
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    "$value", color = pal.text, fontSize = 17.sp,
+                    "$value", color = pal.text, fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.width(36.dp),
                     textAlign = TextAlign.End
@@ -901,7 +917,7 @@ internal fun SegmentedRow(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth < 340.dp) {
             Column(Modifier.fillMaxWidth()) {
-                Text(label, color = pal.muted, fontSize = 14.sp,
+                Text(label, color = pal.muted, fontSize = 15.sp,
                     modifier = Modifier.heightIn(min = 32.dp))
                 GlasmioSegmentedControl(
                     items = options.mapIndexed { i, text -> i to text },
@@ -916,7 +932,7 @@ internal fun SegmentedRow(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(label, color = pal.muted, fontSize = 14.sp,
+                Text(label, color = pal.muted, fontSize = 15.sp,
                     modifier = Modifier.width(64.dp))
                 GlasmioSegmentedControl(
                     items = options.mapIndexed { i, text -> i to text },
