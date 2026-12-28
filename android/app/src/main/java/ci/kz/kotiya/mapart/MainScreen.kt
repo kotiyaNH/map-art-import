@@ -78,6 +78,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -1875,12 +1876,17 @@ private fun MainScreen(
         val compactH = layoutHeight < 540.dp
         val imeVisible = imeBottomDp > 0.dp
         var tierState by remember { mutableIntStateOf(-1) } // 0手机 1medium 2wide
+        // 手机不准有窗口：最小边 <600dp 是手机，横屏再宽也单栏；
+        // 只有平板（最小边 ≥600）才进 medium/wide 窗口多栏。
+        val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
         val rawTier = when {
+            !isTablet -> 0
             maxWidth >= 1100.dp && layoutHeight >= 540.dp -> 2
             maxWidth >= 600.dp && layoutHeight >= 540.dp -> 1
             else -> 0
         }
         val tier = when {
+            !isTablet -> 0
             tierState == 2 && maxWidth >= 1076.dp &&
                 layoutHeight >= 516.dp -> 2
             tierState == 1 && maxWidth >= 576.dp &&
@@ -1908,42 +1914,73 @@ private fun MainScreen(
         }
         val cardShape = MochiRoundedRectangle(24.dp)
 
-        // ---------- 标题栏：衬线大字 + 画名·版本 + 窗口三键 ----------
+        // ---------- 标题栏：平板 Mac 窗口（左上红黄绿三键+居中画名），
+        // 手机无窗口元素，只留大字标题 ----------
         val titleBar: @Composable () -> Unit = {
             val compactTitle = compactH || imeVisible
-            Row(
-                Modifier.fillMaxWidth()
-                    .heightIn(min = if (compactTitle) 48.dp else 56.dp)
-                    .padding(start = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f).orangeRise(0)) {
-                    Text(
-                        "地图画导入", color = pal.text,
-                        fontSize = if (compactTitle) 20.sp else 26.sp,
-                        fontFamily = Orange.Serif, fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                    if (!compactTitle) {
+            if (wide || medium) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = if (compactTitle) 44.dp else 52.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        Modifier.align(Alignment.CenterStart)
+                            .padding(start = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // 红：关闭（忙碌先拦） 黄：最小化 绿：全屏
+                        MacKey(Color(0xFFFF5F57), "关闭") {
+                            if (busy != null) {
+                                error = "正在处理中，先取消或等它完成再退出"
+                            } else {
+                                confirmKind = "exit"
+                            }
+                        }
+                        MacKey(Color(0xFFFEBC2E), "最小化") {
+                            activity?.moveTaskToBack(true)
+                        }
+                        MacKey(Color(0xFF28C840), "全屏") {
+                            fullscreen = !fullscreen
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            "$effectiveArt · v" + BuildConfig.VERSION_NAME,
-                            color = pal.muted, fontSize = 12.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            "地图画导入", color = pal.text,
+                            fontSize = if (compactTitle) 17.sp else 19.sp,
+                            fontFamily = Orange.Serif,
+                            fontWeight = FontWeight.Bold, maxLines = 1
                         )
+                        if (!compactTitle) {
+                            Text(
+                                "$effectiveArt · v" + BuildConfig.VERSION_NAME,
+                                color = pal.muted, fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
-                if (wide || medium) {
-                    WindowKey("—", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
-                        activity?.moveTaskToBack(true)
-                    }
-                    WindowKey("▢", pal.text, width = windowKeyW, hoverColor = pal.selBg) {
-                        fullscreen = !fullscreen
-                    }
-                    WindowKey("✕", pal.closeRed, width = windowKeyW, hoverColor = pal.selBg) {
-                        if (busy != null) {
-                            error = "正在处理中，先取消或等它完成再退出"
-                        } else {
-                            confirmKind = "exit"
+            } else {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = if (compactTitle) 48.dp else 56.dp)
+                        .padding(start = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).orangeRise(0)) {
+                        Text(
+                            "地图画导入", color = pal.text,
+                            fontSize = if (compactTitle) 20.sp else 26.sp,
+                            fontFamily = Orange.Serif,
+                            fontWeight = FontWeight.Bold, maxLines = 1
+                        )
+                        if (!compactTitle) {
+                            Text(
+                                "$effectiveArt · v" + BuildConfig.VERSION_NAME,
+                                color = pal.muted, fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -3289,6 +3326,17 @@ private fun MainScreen(
                 .widthIn(max = 1600.dp)
                 .fillMaxWidth().fillMaxHeight()
                 .windowInsetsPadding(WindowInsets.safeContent)
+                .then(
+                    // 平板 Mac 窗口外框：圆角+描边+实色底；手机无框
+                    if (wide || medium) {
+                        Modifier.padding(12.dp)
+                            .clip(MochiRoundedRectangle(20.dp))
+                            .background(pal.appBg)
+                            .border(1.dp, pal.border, MochiRoundedRectangle(20.dp))
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(
                     horizontal = if (wide || medium) 24.dp else 16.dp,
                     vertical = if (compactH) 8.dp else 16.dp
@@ -4105,3 +4153,21 @@ private fun aboutText(): String =
         "生成结构模板，进游戏用结构方块一次加载整面墙。\n\n" +
         "默认另外导出、原存档不修改；直接注入带 .bak 备份；" +
         "相同画面地图块自动去重。"
+
+/** Mac 窗口三键（平板专用功能控件）：红关/黄最小化/绿全屏。 */
+@Composable
+private fun MacKey(color: Color, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(28.dp)
+            .semantics { contentDescription = label }
+            .clickable(role = Role.Button) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier.size(14.dp)
+                .clip(MochiCapsule)
+                .background(color)
+                .border(0.5.dp, Color.Black.copy(alpha = 0.18f), MochiCapsule)
+        )
+    }
+}
