@@ -725,7 +725,7 @@ internal fun MapArtFileDialog(
                     indication = null
                 ) {}
         ) {
-            // ---------- 标题栏：三键（最小化—/最大化▢❐/关闭✕，真功能） ----------
+            // ---------- 标题栏：文字按钮（收起/全屏/关闭，真功能） ----------
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .background(pal.menuBg)
@@ -737,14 +737,14 @@ internal fun MapArtFileDialog(
                     fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
-                WindowKey("—", pal.text, width = 48.dp, hoverColor = pal.selBg) {
+                WindowKey("收起", pal.text, width = 64.dp, hoverColor = pal.selBg) {
                     onMinimize()
                 }
-                WindowKey(if (maximized) "❐" else "▢", pal.text, width = 48.dp,
+                WindowKey(if (maximized) "还原" else "全屏", pal.text, width = 64.dp,
                     hoverColor = pal.selBg) {
                     maximized = !maximized
                 }
-                WindowKey("✕", pal.closeRed, width = 48.dp, hoverColor = pal.selBg) {
+                WindowKey("关闭", pal.closeRed, width = 64.dp, hoverColor = pal.selBg) {
                     onClose()
                 }
             }

@@ -222,51 +222,34 @@ struct FileBrowserView: View {
         }
     }
 
-    // MARK: 标题栏（iPad Mac 红黄绿；iPhone 文字按钮无窗口元素）
+    // MARK: 标题栏（标题左对齐 + 文字按钮，无窗口三键）
 
     private func titleBar(narrow: Bool) -> some View {
-        let isPhone = narrow || horizontalSizeClass == .compact
-        return ZStack {
+        HStack(spacing: 4) {
             Text(title)
                 .font(.system(size: UiSize.title, design: .serif)
                     .weight(.semibold))
                 .lineLimit(1)
-                .padding(.horizontal, isPhone ? 96 : 120)
-            HStack(spacing: 4) {
-                if isPhone {
-                    Spacer(minLength: 0)
-                    Button("收起") { onClose() }
-                        .font(.system(size: UiSize.body))
-                        .frame(minHeight: UiSize.button)
-                        .accessibilityLabel("收起（保留当前位置，下次打开回到这里）")
-                    Button("关闭") {
-                        lastDir = nil
-                        onClose()
-                    }
-                    .font(.system(size: UiSize.body).weight(.semibold))
-                    .frame(minHeight: UiSize.button)
-                    .accessibilityLabel("关闭（下次打开回到默认文件夹）")
-                } else {
-                    MacTrafficButton(color: MacTraffic.red,
-                                     label: "关闭（下次打开回到默认文件夹）") {
-                        lastDir = nil
-                        onClose()
-                    }
-                    MacTrafficButton(color: MacTraffic.yellow,
-                                     label: "收起（保留当前位置，下次打开回到这里）") {
-                        onClose()
-                    }
-                    MacTrafficButton(color: MacTraffic.green,
-                                     label: detent == .large
-                                         ? "窗口化（半屏）" : "全屏（整屏）") {
-                        withAnimation(.spring(response: 0.38,
-                                              dampingFraction: 0.88)) {
-                            detent = detent == .large ? .medium : .large
-                        }
-                    }
-                    Spacer(minLength: 0)
+            Spacer(minLength: 0)
+            Button("收起") { onClose() }
+                .font(.system(size: UiSize.body))
+                .frame(minHeight: UiSize.button)
+                .accessibilityLabel("收起（保留当前位置，下次打开回到这里）")
+            Button(detent == .large ? "半屏" : "全屏") {
+                withAnimation(.spring(response: 0.38,
+                                      dampingFraction: 0.88)) {
+                    detent = detent == .large ? .medium : .large
                 }
             }
+            .font(.system(size: UiSize.body))
+            .frame(minHeight: UiSize.button)
+            Button("关闭") {
+                lastDir = nil
+                onClose()
+            }
+            .font(.system(size: UiSize.body).weight(.semibold))
+            .frame(minHeight: UiSize.button)
+            .accessibilityLabel("关闭（下次打开回到默认文件夹）")
         }
         .padding(.horizontal, UiSize.page)
         .frame(minHeight: UiSize.button)

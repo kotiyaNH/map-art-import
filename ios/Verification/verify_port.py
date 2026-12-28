@@ -3435,8 +3435,8 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "27"' in project_yml,
-          "静态: 版本 v2.0.1 build 27")
+          and 'CURRENT_PROJECT_VERSION: "28"' in project_yml,
+          "静态: 版本 v2.0.1 build 28")
     # 新结构：sources 四层、旧 Theme/Model/Views 不再引用
     for layer in ("App/Core", "App/Screens", "App/Design", "App/Engine"):
         check("- path: " + layer in project_yml,

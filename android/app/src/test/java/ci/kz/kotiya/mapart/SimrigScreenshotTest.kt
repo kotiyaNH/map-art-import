@@ -67,7 +67,7 @@ class SimrigScreenshotTest {
     @Config(qualifiers = "w800dp-h1280dp-xhdpi")
     fun tabletPortraitLight() = shot("tablet-800x1280-light")
 
-    // 平板大显示缩放：最小边跌破600也必须出 Mac 窗口
+    // 平板大显示缩放：最小边跌破600也必须出平板多栏（无窗口外壳）
     @Test
     @Config(qualifiers = "w1152dp-h576dp-xhdpi")
     fun tabletScaledLight() = shot("tablet-scaled-1152x576-light")

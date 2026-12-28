@@ -110,36 +110,6 @@ enum ScreenLabels {
 
 // MARK: - 通用控件
 
-/// Mac 窗口红黄绿三键：纯圆无符号（视觉 12pt、命中 48pt），
-/// 只在 iPad 多栏档出现，iPhone 单栏无窗口元素。
-struct MacTrafficButton: View {
-    let color: Color
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button {
-            Haptics.tap()
-            action()
-        } label: {
-            Circle()
-                .fill(color)
-                .frame(width: 12, height: 12)
-                .frame(width: 28, height: UiSize.button)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .accessibilityLabel(label)
-    }
-}
-
-enum MacTraffic {
-    static let red = Color(rgb: 0xFF5F57)
-    static let yellow = Color(rgb: 0xFEBC2E)
-    static let green = Color(rgb: 0x28C840)
-}
-
 /// 胶囊菜单标签（菜单栏七组 / 选择图片菜单共用形态）。
 struct CapsuleMenuLabel: View {
     let ink: Ink

@@ -7,9 +7,8 @@ import UniformTypeIdentifiers
 // （项目/画布/属性/设置）+ NavigationStack + List/Form 模块流，
 // 见 PhoneModules.swift，不保留电脑样；iPad ≥1024 原生
 // NavigationSplitView 三栏，700–1023 右内嵌左抽屉。
-// iPad 多栏 Mac 窗口：左上红黄绿纯圆三键、标题居中、圆角外框。
-// 三键是真功能（iOS 不能真最小化/退出，不假装）：红清空当前项目
-// （先确认）；黄收起左右面板只留画布；绿专注画布开关。
+// iPad 多栏无窗口外壳：页眉标题左对齐，无红黄绿三键/圆角外框。
+// 清空项目走文件菜单，面板显隐/专注画布走视图菜单，功能不丢。
 // 首屏极简：首帧只出静态界面，橙线延迟淡入（TimelineView 不抢首帧、
 // 无复杂 Canvas 首帧），引导延迟呈现防呈现竞态闪退。
 // 单一 alert + 单一 sheet；UIKit 选择器走 PickerPresenter 从顶层呈现。
@@ -83,7 +82,7 @@ struct ContentView: View {
         GeometryReader { geo in
             // 档位 ±24pt 迟滞：拖宽在断点附近不反复跳档丢状态。
             // iPhone 横屏宽过 700 也不进桌面档：compact sizeClass
-            // 强制手机单栏无窗口；只有 iPad（regular）才多栏 Mac 窗口。
+            // 强制手机单栏；只有 iPad（regular）才多栏，均无窗口外壳。
             let tier = horizontalSizeClass == .compact
                 ? PanelLayout.compact
                 : PanelLayout.forWidth(geo.size.width,
@@ -122,12 +121,6 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: 1600)
                     .background(ink.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: UiSize.radius,
-                                                style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: UiSize.radius,
-                                              style: .continuous)
-                        .stroke(ink.border, lineWidth: 1))
-                    .padding(UiSize.spacing)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -329,40 +322,15 @@ struct ContentView: View {
     }
 
     private func titleBar(tier: PanelLayout) -> some View {
-        // Mac 窗口标题栏：左上红黄绿纯圆、标题居中。
-        ZStack {
+        // 普通页眉：标题左对齐，无窗口三键/居中窗口栏。
+        HStack(spacing: 8) {
             Text(displayTitle)
                 .font(.system(size: UiSize.title, design: .serif)
                     .weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .truncationMode(.middle)
-                .padding(.horizontal, 120)
-            HStack(spacing: 4) {
-                MacTrafficButton(color: MacTraffic.red,
-                                 label: "清空当前项目") {
-                    if store.busyMessage == nil {
-                        confirmingClear = true
-                    } else {
-                        store.errorMessage = "正在处理中，等它完成再清空项目"
-                    }
-                }
-                MacTrafficButton(color: MacTraffic.yellow,
-                                 label: "收起左右面板，只留画布") {
-                    focusCanvas = false
-                    if tier.leftInline { showLeft = false }
-                    if tier.rightInline { showRight = false }
-                    overlayLeft = false
-                    overlayRight = false
-                }
-                MacTrafficButton(color: MacTraffic.green,
-                                 label: focusCanvas
-                                     ? "退出专注画布，恢复面板"
-                                     : "专注画布") {
-                    toggleFocusCanvas()
-                }
-                Spacer(minLength: 0)
-            }
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, UiSize.page)
         .frame(minHeight: UiSize.button)

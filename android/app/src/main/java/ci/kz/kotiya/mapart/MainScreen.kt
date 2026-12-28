@@ -1876,7 +1876,7 @@ private fun MainScreen(
         val compactH = layoutHeight < 540.dp
         val imeVisible = imeBottomDp > 0.dp
         var tierState by remember { mutableIntStateOf(-1) } // 0手机 1medium 2wide
-        // 手机不准有窗口、平板 Mac 窗口。判档不能只看
+        // 手机单栏、平板多栏，均无窗口外壳。判档不能只看
         // smallestScreenWidthDp：平板开大显示缩放时它会跌破 600，
         // 整台平板被误判手机、窗口消失（真机反馈实锤方向）。
         // 双判据：最小边 ≥600，或窗口本身够大（宽 ≥840 且短边 ≥540，
@@ -1919,77 +1919,28 @@ private fun MainScreen(
         }
         val cardShape = MochiRoundedRectangle(24.dp)
 
-        // ---------- 标题栏：平板 Mac 窗口（左上红黄绿三键+居中画名），
-        // 手机无窗口元素，只留大字标题 ----------
+        // ---------- 页眉：双档统一左对齐标题，无窗口三键/窗口栏 ----------
         val titleBar: @Composable () -> Unit = {
             val compactTitle = compactH || imeVisible
-            if (wide || medium) {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .clip(MochiRoundedRectangle(16.dp))
-                        .background(pal.menuBg)
-                        .border(1.dp, pal.border, MochiRoundedRectangle(16.dp))
-                        .heightIn(min = 56.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        Modifier.align(Alignment.CenterStart)
-                            .padding(start = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // 红：关闭（忙碌先拦） 黄：最小化 绿：全屏
-                        MacKey(Color(0xFFFF5F57), "关闭") {
-                            if (busy != null) {
-                                error = "正在处理中，先取消或等它完成再退出"
-                            } else {
-                                confirmKind = "exit"
-                            }
-                        }
-                        MacKey(Color(0xFFFEBC2E), "最小化") {
-                            activity?.moveTaskToBack(true)
-                        }
-                        MacKey(Color(0xFF28C840), "全屏") {
-                            fullscreen = !fullscreen
-                        }
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = if (compactTitle) 48.dp else 56.dp)
+                    .padding(start = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f).orangeRise(0)) {
+                    Text(
+                        "地图画导入", color = pal.text,
+                        fontSize = 20.sp,
+                        fontFamily = Orange.Serif,
+                        fontWeight = FontWeight.Bold, maxLines = 1
+                    )
+                    if (!compactTitle) {
                         Text(
-                            "地图画导入", color = pal.text,
-                            fontSize = 20.sp,
-                            fontFamily = Orange.Serif,
-                            fontWeight = FontWeight.Bold, maxLines = 1
+                            "$effectiveArt · v" + BuildConfig.VERSION_NAME,
+                            color = pal.muted, fontSize = 13.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (!compactTitle) {
-                            Text(
-                                "$effectiveArt · v" + BuildConfig.VERSION_NAME,
-                                color = pal.muted, fontSize = 13.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .heightIn(min = if (compactTitle) 48.dp else 56.dp)
-                        .padding(start = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f).orangeRise(0)) {
-                        Text(
-                            "地图画导入", color = pal.text,
-                            fontSize = 20.sp,
-                            fontFamily = Orange.Serif,
-                            fontWeight = FontWeight.Bold, maxLines = 1
-                        )
-                        if (!compactTitle) {
-                            Text(
-                                "$effectiveArt · v" + BuildConfig.VERSION_NAME,
-                                color = pal.muted, fontSize = 13.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
             }
@@ -2113,6 +2064,7 @@ private fun MainScreen(
                     MenuEntry("缩放 100%") { zoom = 1f; panX = 0f; panY = 0f },
                     MenuEntry(""),
                     MenuEntry("全屏沉浸", checked = fullscreen) { fullscreen = !fullscreen },
+                    MenuEntry("最小化") { activity?.moveTaskToBack(true) },
                     MenuEntry(""),
                     MenuEntry("主题：跟随系统", checked = themeMode == 0) { onThemeMode(0) },
                     MenuEntry("主题：浅色", checked = themeMode == 1) { onThemeMode(1) },
@@ -3334,17 +3286,6 @@ private fun MainScreen(
                 .widthIn(max = 1600.dp)
                 .fillMaxWidth().fillMaxHeight()
                 .windowInsetsPadding(WindowInsets.safeContent)
-                .then(
-                    // 平板 Mac 窗口外框：圆角+描边+实色底；手机无框
-                    if (wide || medium) {
-                        Modifier.padding(16.dp)
-                            .clip(MochiRoundedRectangle(20.dp))
-                            .background(pal.panelBg)
-                            .border(1.5.dp, pal.controlBorder, MochiRoundedRectangle(20.dp))
-                    } else {
-                        Modifier
-                    }
-                )
                 .padding(
                     horizontal = 24.dp,
                     vertical = if (compactH) 8.dp else 16.dp
@@ -4161,21 +4102,3 @@ private fun aboutText(): String =
         "生成结构模板，进游戏用结构方块一次加载整面墙。\n\n" +
         "默认另外导出、原存档不修改；直接注入带 .bak 备份；" +
         "相同画面地图块自动去重。"
-
-/** Mac 窗口三键（平板专用功能控件）：红关/黄最小化/绿全屏。 */
-@Composable
-private fun MacKey(color: Color, label: String, onClick: () -> Unit) {
-    Box(
-        Modifier.size(48.dp)
-            .semantics { contentDescription = label }
-            .clickable(role = Role.Button) { onClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            Modifier.size(16.dp)
-                .clip(MochiCapsule)
-                .background(color)
-                .border(0.5.dp, Color.Black.copy(alpha = 0.18f), MochiCapsule)
-        )
-    }
-}
