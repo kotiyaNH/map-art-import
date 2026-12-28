@@ -191,9 +191,10 @@ internal val LocalPalette = staticCompositionLocalOf { orangePalette(false) }
 
 /** HSL→Color：h 0–360，s/l 0–1。s=0 时三通道严格相等（真灰）。 */
 internal fun hslColor(h: Float, s: Float, l: Float): Color {
-    val hue = ((h % 360f) + 360f) % 360f
-    val sat = s.coerceIn(0f, 1f)
-    val lig = l.coerceIn(0f, 1f)
+    // NaN/Infinity 进 Color 会让绘制层崩，入口先兜底
+    val hue = if (h.isFinite()) ((h % 360f) + 360f) % 360f else 0f
+    val sat = if (s.isFinite()) s.coerceIn(0f, 1f) else 0f
+    val lig = if (l.isFinite()) l.coerceIn(0f, 1f) else 0.5f
     val c = (1f - abs(2f * lig - 1f)) * sat
     val x = c * (1f - abs((hue / 60f) % 2f - 1f))
     val m = lig - c / 2f

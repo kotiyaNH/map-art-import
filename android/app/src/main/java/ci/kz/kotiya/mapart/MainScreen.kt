@@ -106,6 +106,8 @@ import io.github.neoruaa.glasmio.core.glasmioColorScheme
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioSwitch
 import java.io.BufferedOutputStream
 import java.io.File
@@ -145,7 +147,11 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
     // 主题模式 0 跟随系统 / 1 浅色 / 2 深色，prefs 冷启动保留
     val appCtx = LocalContext.current
     var themeMode by remember {
-        mutableIntStateOf(mapArtPrefs(appCtx).getInt("theme_mode", 0).coerceIn(0, 2))
+        // prefs 旧值类型对不上会抛 ClassCastException，首屏绝不崩
+        mutableIntStateOf(
+            runCatching { mapArtPrefs(appCtx).getInt("theme_mode", 0) }
+                .getOrDefault(0).coerceIn(0, 2)
+        )
     }
     val dark = when (themeMode) {
         1 -> false
@@ -163,17 +169,22 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
     // 主题色（与深浅正交）：预设 id + 自定义色相/饱和度，prefs 冷启动保留
     var themeId by remember {
         mutableStateOf(
-            mapArtPrefs(appCtx).getString("theme_id", "orange") ?: "orange"
+            runCatching { mapArtPrefs(appCtx).getString("theme_id", "orange") }
+                .getOrNull() ?: "orange"
         )
     }
     var customHue by remember {
         mutableFloatStateOf(
-            mapArtPrefs(appCtx).getFloat("custom_hue", 16f).coerceIn(0f, 360f)
+            runCatching { mapArtPrefs(appCtx).getFloat("custom_hue", 16f) }
+                .getOrDefault(16f)
+                .let { if (it.isFinite()) it.coerceIn(0f, 360f) else 16f }
         )
     }
     var customSat by remember {
         mutableFloatStateOf(
-            mapArtPrefs(appCtx).getFloat("custom_sat", 0.55f).coerceIn(0f, 1f)
+            runCatching { mapArtPrefs(appCtx).getFloat("custom_sat", 0.55f) }
+                .getOrDefault(0.55f)
+                .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.55f }
         )
     }
     // 派生计算 remember 缓存：只在主题/深浅变化时重算，不进每帧路径
@@ -3356,6 +3367,12 @@ private fun MainScreen(
         GlasmioBackdropHost(
             modifier = Modifier.fillMaxSize(),
             sampledContent = {
+        // vc30 点开闪退根治：sampled 层本身被 host 的 LayerBackdrop
+        // 捕获，层内玻璃控件（按钮/开关/滑杆/分段）若再读同一
+        // backdrop 绘制，就是 GraphicsLayer 自采样递归，真机原生
+        // 崩、仿真台 segfault。层内玻璃改走 emptyBackdrop 只画
+        // tint/描边不断递归；overlay 底栏仍采下方真实内容模糊。
+        GlasmioBackdropProvider(emptyBackdrop()) {
         Box(Modifier.fillMaxSize().background(pal.appBg)) {
         Column(
             Modifier.align(Alignment.Center)
@@ -3482,6 +3499,7 @@ private fun MainScreen(
                         .border(1.dp, pal.border, cardShape)
                 ) { statusBar() }
             }
+        }
         }
         }
             },
