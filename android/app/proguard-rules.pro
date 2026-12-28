@@ -10,5 +10,5 @@
 -dontwarn io.github.neoruaa.glasmio.icons.**
 
 # SfSymbol 空桩必须保留原名，GlassSurface 按原签名引用
--keep class io.github.neoruaa.glasmio.icons.SfSymbolStubKt { *; }
+-keep class io.github.neoruaa.glasmio.icons.SfSymbolKt { *; }
 -keep class io.github.neoruaa.glasmio.icons.** { *; }

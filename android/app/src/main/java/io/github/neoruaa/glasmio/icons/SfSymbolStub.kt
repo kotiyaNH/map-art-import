@@ -1,3 +1,5 @@
+@file:JvmName("SfSymbolKt")
+
 package io.github.neoruaa.glasmio.icons
 
 import androidx.compose.runtime.ProvidableCompositionLocal
