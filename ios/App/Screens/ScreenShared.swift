@@ -30,6 +30,7 @@ struct Ink {
     var canvas: Color { Palette.canvasBg(scheme) }
     var field: Color { Palette.fieldBg(scheme) }
     var border: Color { Palette.borderColor(scheme) }
+    var text: Color { Palette.text(scheme) }
     var secondary: Color { Palette.secondaryText(scheme) }
     var accent: Color { Palette.accent(scheme) }
     var primary: Color { Palette.primaryBg(scheme) }
@@ -126,7 +127,7 @@ struct CapsuleMenuLabel: View {
             }
         }
         .font(.system(size: UiSize.body).weight(.semibold))
-        .foregroundStyle(Color.primary)
+        .foregroundStyle(ink.text)
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.horizontal, horizontalPadding)

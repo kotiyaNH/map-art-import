@@ -49,6 +49,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -159,22 +160,43 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
     }
-    val pal = orangePalette(dark)
-    // 双库桥接同一套橙线色：Glasmio 玻璃面 accent 深橙，Mochi 正文令牌
-    // 种子陶土橙（静态配色不取壁纸色）。玻璃采样 host 下沉到 MainScreen
-    // 外壳层（真实内容进 sampledContent、底栏玻璃进 overlayContent）；
-    // 以前 host 在这里 sampled 只有纯色底、整页在 overlay，玻璃采到
-    // 永远是纯色，模糊等于没生效。tint alpha 0.72 让采样内容透得出来。
+    // 主题色（与深浅正交）：预设 id + 自定义色相/饱和度，prefs 冷启动保留
+    var themeId by remember {
+        mutableStateOf(
+            mapArtPrefs(appCtx).getString("theme_id", "orange") ?: "orange"
+        )
+    }
+    var customHue by remember {
+        mutableFloatStateOf(
+            mapArtPrefs(appCtx).getFloat("custom_hue", 16f).coerceIn(0f, 360f)
+        )
+    }
+    var customSat by remember {
+        mutableFloatStateOf(
+            mapArtPrefs(appCtx).getFloat("custom_sat", 0.55f).coerceIn(0f, 1f)
+        )
+    }
+    // 派生计算 remember 缓存：只在主题/深浅变化时重算，不进每帧路径
+    val pal = remember(themeId, customHue, customSat, dark) {
+        themePalette(themeId, customHue, customSat, dark)
+    }
+    // 双库桥接同一套主题色：Glasmio 玻璃面 accent/tint 随主题，
+    // Mochi 正文令牌种子随主题线色（静态配色不取壁纸色）。
+    // 玻璃采样 host 下沉到 MainScreen 外壳层（真实内容进
+    // sampledContent、底栏玻璃进 overlayContent）；以前 host 在这里
+    // sampled 只有纯色底、整页在 overlay，玻璃采到永远是纯色，
+    // 模糊等于没生效。tint alpha 0.72 让采样内容透得出来。
+    CompositionLocalProvider(LocalPalette provides pal) {
     GlasmioTheme(
         isDark = dark,
-        colorScheme = glasmioColorScheme(dark, Orange.Deep),
+        colorScheme = glasmioColorScheme(dark, pal.accent),
         colors = GlassColors(
             isDark = dark,
-            accent = Orange.Deep,
+            accent = pal.accent,
             content = pal.text,
             secondaryContent = pal.muted,
             container = pal.panelBg.copy(alpha = 0.72f),
-            prominentContainer = Orange.Deep.copy(alpha = 1.0f),
+            prominentContainer = pal.accent.copy(alpha = 1.0f),
             subtleStroke = pal.border,
             groupedBackground = pal.appBg,
             elevatedBackground = pal.panelBg,
@@ -183,35 +205,59 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
             destructive = pal.closeRed
         )
     ) {
-        val mochiController = remember(themeMode) {
+        val mochiController = remember(themeMode, pal.line) {
             ThemeController(
                 when (themeMode) {
                     1 -> ColorSchemeMode.Light
                     2 -> ColorSchemeMode.Dark
                     else -> ColorSchemeMode.System
                 },
-                keyColor = Orange.Line
+                keyColor = pal.line
             )
         }
         MochiTheme(controller = mochiController, systemBarAppearance = false) {
-            MainScreen(dark, themeMode, externalUri, onExternalConsumed) { mode ->
-                themeMode = mode
-                mapArtPrefs(appCtx).edit().putInt("theme_mode", mode).apply()
-            }
+            MainScreen(
+                dark, themeMode, pal, themeId, customHue, customSat,
+                externalUri, onExternalConsumed,
+                onThemeMode = { mode ->
+                    themeMode = mode
+                    mapArtPrefs(appCtx).edit()
+                        .putInt("theme_mode", mode).apply()
+                },
+                onThemeSelect = { id ->
+                    themeId = id
+                    mapArtPrefs(appCtx).edit()
+                        .putString("theme_id", id).apply()
+                },
+                onThemeCustom = { hue, sat ->
+                    // 拖滑杆即切自定义，色相/饱和度一并落盘
+                    themeId = CustomThemeId
+                    customHue = hue.coerceIn(0f, 360f)
+                    customSat = sat.coerceIn(0f, 1f)
+                    mapArtPrefs(appCtx).edit()
+                        .putString("theme_id", CustomThemeId)
+                        .putFloat("custom_hue", customHue)
+                        .putFloat("custom_sat", customSat)
+                        .apply()
+                }
+            )
         }
+    }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MainScreen(
-    dark: Boolean, themeMode: Int,
+    dark: Boolean, themeMode: Int, pal: OrangePalette,
+    themeId: String, customHue: Float, customSat: Float,
     externalUri: Uri?, onExternalConsumed: () -> Unit,
-    onThemeMode: (Int) -> Unit
+    onThemeMode: (Int) -> Unit,
+    onThemeSelect: (String) -> Unit,
+    onThemeCustom: (Float, Float) -> Unit
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pal = orangePalette(dark)
     val activity = ctx as? Activity
 
     // ---- 进程被杀恢复：步骤/存档副本/结果快照/设置全走 rememberSaveable ----
@@ -2071,9 +2117,9 @@ private fun MainScreen(
                     MenuEntry("全屏沉浸", checked = fullscreen) { fullscreen = !fullscreen },
                     MenuEntry("最小化") { activity?.moveTaskToBack(true) },
                     MenuEntry(""),
-                    MenuEntry("主题：跟随系统", checked = themeMode == 0) { onThemeMode(0) },
-                    MenuEntry("主题：浅色", checked = themeMode == 1) { onThemeMode(1) },
-                    MenuEntry("主题：深色", checked = themeMode == 2) { onThemeMode(2) }
+                    MenuEntry("深浅：跟随系统", checked = themeMode == 0) { onThemeMode(0) },
+                    MenuEntry("深浅：浅色", checked = themeMode == 1) { onThemeMode(1) },
+                    MenuEntry("深浅：深色", checked = themeMode == 2) { onThemeMode(2) }
                 ))
                 OrangeMenu("工具", pal, listOf(
                     MenuEntry("按图片比例推荐尺寸", enabled = image != null) {
@@ -2832,7 +2878,7 @@ private fun MainScreen(
                     GlasmioSwitch(
                         checked = presetEnabled,
                         onCheckedChange = { setPresetEnabled(it) },
-                        onTintColor = Orange.Deep,
+                        onTintColor = pal.accent,
                         modifier = Modifier.semantics {
                             contentDescription = "背包预置方块开关"
                         }
@@ -3155,8 +3201,12 @@ private fun MainScreen(
             ) {
                 SectionTitle("设置", pal)
                 SegmentedRow(
-                    pal, "主题", listOf("跟随系统", "浅色", "深色"), themeMode
+                    pal, "深浅", listOf("跟随系统", "浅色", "深色"), themeMode
                 ) { onThemeMode(it) }
+                ThemePicker(
+                    pal, themeId, customHue, customSat,
+                    onSelect = onThemeSelect, onCustom = onThemeCustom
+                )
                 HLine(pal)
                 SectionTitle("帮助", pal)
                 GlassGhostButton("重看开屏引导", pal, modifier = Modifier.fillMaxWidth()) {
@@ -3615,7 +3665,7 @@ private fun MainScreen(
     }
 
     if (showOnboarding) {
-        OnboardingOverlay(dark, pal) {
+        OnboardingOverlay(pal) {
             mapArtPrefs(ctx).edit().putBoolean("onboarding_seen", true).apply()
             showOnboarding = false
         }

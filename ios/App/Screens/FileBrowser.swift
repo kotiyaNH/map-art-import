@@ -286,7 +286,7 @@ struct FileBrowserView: View {
                 Image(systemName: "arrow.up")
                     .font(.system(size: UiSize.small).weight(.semibold))
                     .foregroundStyle(parentWithinRoots(of: currentDir) == nil
-                                     ? ink.secondary : Color.primary)
+                                     ? ink.secondary : ink.text)
                     .frame(width: UiSize.button, height: UiSize.button)
                     .contentShape(Rectangle())
             }
@@ -425,7 +425,7 @@ struct FileBrowserView: View {
                             Text(root.name)
                                 .font(.system(size: UiSize.small).weight(active
                                                        ? .semibold : .regular))
-                                .foregroundStyle(Color.primary)
+                                .foregroundStyle(ink.text)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
@@ -465,7 +465,7 @@ struct FileBrowserView: View {
                             .font(.system(size: UiSize.small).weight(active
                                                    ? .semibold : .regular))
                             .foregroundStyle(active ? Color.white
-                                             : Color.primary)
+                                             : ink.text)
                             .lineLimit(1)
                             .padding(.horizontal, 14)
                             .frame(minHeight: UiSize.button)
@@ -679,7 +679,7 @@ struct FileBrowserView: View {
                     .frame(width: 20)
                 Text(entry.name)
                     .font(.system(size: UiSize.small).weight(selected ? .semibold : .regular))
-                    .foregroundStyle(Color.primary)
+                    .foregroundStyle(ink.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -886,7 +886,7 @@ struct FileBrowserView: View {
             HStack(spacing: 8) {
                 Text(typeFilterLabel)
                     .font(.system(size: UiSize.small))
-                    .foregroundStyle(Color.primary)
+                    .foregroundStyle(ink.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                 Image(systemName: "chevron.up.chevron.down")

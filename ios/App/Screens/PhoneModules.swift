@@ -11,7 +11,7 @@ import SwiftUI
 //   设置页 = 外观/引导/说明/清空（原生 Form，调试长按版本号露出）
 // 菜单七组全部收进各页右上原生「更多」Menu，一项不丢。
 // 不自研仿原生控件：Tab/导航/列表/表单/步进/开关/滑杆/菜单全系统原生，
-// 橙线只作背景点缀（根部铺，allowsHitTesting false）。
+// 主题线只作背景点缀（开屏引导，allowsHitTesting false）。
 
 enum PhoneTab: Hashable {
     case project, canvas, property, settings
@@ -466,7 +466,7 @@ struct ChoiceRows<T: Hashable>: View {
             } label: {
                 HStack {
                     Text(option.1)
-                        .foregroundStyle(Color.primary)
+                        .foregroundStyle(Palette.text(colorScheme))
                     Spacer()
                     if selection == option.0 {
                         Image(systemName: "checkmark")
@@ -661,6 +661,9 @@ struct SettingsModulePage: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("主题") {
+                    ThemePickerView()
+                }
                 Section("外观") {
                     ChoiceRows(options: [(0, "跟随系统"), (1, "浅色"),
                                          (2, "深色")],
@@ -686,7 +689,7 @@ struct SettingsModulePage: View {
                 }
                 if showDebug {
                     Section("调试开关") {
-                        Toggle("禁用开屏橙线", isOn: $debugDisableLines)
+                        Toggle("禁用开屏线条", isOn: $debugDisableLines)
                         Toggle("禁用开屏引导自动弹出",
                                isOn: $debugDisableOnboarding)
                     }

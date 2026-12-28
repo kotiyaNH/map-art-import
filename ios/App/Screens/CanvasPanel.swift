@@ -210,14 +210,14 @@ struct CanvasPanel: View {
             ForEach(0...blocks, id: \.self) { i in
                 let x = width * CGFloat(i) / CGFloat(blocks)
                 Rectangle()
-                    .fill(Color.primary.opacity(0.6))
+                    .fill(ink.text.opacity(0.6))
                     .frame(width: 1, height: i % labelStep == 0 ? 9 : 5)
                     .offset(x: x - 0.5, y: 13)
                 if i > 0 && ((i - 1) % labelStep == 0 || i == blocks) {
                     Text("\(i)")
                         .font(.system(size: UiSize.small))
                         .lineLimit(1)
-                        .foregroundStyle(Color.primary.opacity(0.6))
+                        .foregroundStyle(ink.text.opacity(0.6))
                         .frame(width: 24, alignment: .center)
                         .offset(x: x - width / CGFloat(blocks) / 2 - 12, y: 0)
                 }
@@ -235,14 +235,14 @@ struct CanvasPanel: View {
             ForEach(0...blocks, id: \.self) { i in
                 let y = height * CGFloat(i) / CGFloat(blocks)
                 Rectangle()
-                    .fill(Color.primary.opacity(0.6))
+                    .fill(ink.text.opacity(0.6))
                     .frame(width: i % labelStep == 0 ? 9 : 5, height: 1)
                     .offset(x: 19, y: y - 0.5)
                 if i > 0 && ((i - 1) % labelStep == 0 || i == blocks) {
                     Text("\(i)")
                         .font(.system(size: UiSize.small))
                         .lineLimit(1)
-                        .foregroundStyle(Color.primary.opacity(0.6))
+                        .foregroundStyle(ink.text.opacity(0.6))
                         .frame(width: 18, alignment: .trailing)
                         .offset(x: 0, y: y - height / CGFloat(blocks) / 2 - 6)
                 }

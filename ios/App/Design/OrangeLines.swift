@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 双根橙线完全动态游荡：控制点以不同频率 / 相位正弦叠加持续漂移，
+/// 双根主题线完全动态游荡（颜色随主题 accent 色相）：控制点以不同频率 / 相位正弦叠加持续漂移，
 /// 一会儿左一会儿右、甩动打圈横穿，永不静止（减少动态时静态一帧）。
 /// 纯线条、无圆点、无装饰格；纯装饰层，绝不吞触摸。
 /// 首帧延迟 0.3s 淡入，TimelineView 不抢首帧布局。
@@ -62,12 +62,11 @@ struct OrangeLinesView: View {
         let thin = smoothPath(points(in: size, time: t * 0.82 + 40,
                                      mirror: true))
         context.stroke(thin,
-                       with: .color(Color(rgb: colorScheme == .dark
-                                          ? 0xC97B54 : 0xE8A87C)
+                       with: .color(Palette.lineSoftColor(colorScheme)
                            .opacity(0.75)),
                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
         context.stroke(thick,
-                       with: .color(Palette.terracotta
+                       with: .color(Palette.lineColor(colorScheme)
                            .opacity(colorScheme == .dark ? 0.85 : 0.9)),
                        style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
     }

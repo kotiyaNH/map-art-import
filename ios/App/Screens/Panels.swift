@@ -80,7 +80,7 @@ struct ProjectPanel: View {
                 .frame(width: 16)
             Text(text)
                 .font(.system(size: UiSize.small).weight(highlighted ? .semibold : .regular))
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(ink.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
@@ -173,7 +173,7 @@ struct TileGridView: View {
                 .font(.system(size: 13,
                               weight: selected ? .bold : .regular))
                 .lineLimit(1)
-                .foregroundStyle(selected ? Color.white : Color.primary)
+                .foregroundStyle(selected ? Color.white : ink.text)
                 .frame(width: 44, height: 44)
                 .background(selected ? ink.primary
                             : ink.accent.opacity(
@@ -198,7 +198,7 @@ struct TileGridView: View {
             .font(.system(size: size, weight: selected ? .bold : .regular))
             .lineLimit(1)
             .minimumScaleFactor(0.5)
-            .foregroundStyle(selected ? Color.white : Color.primary)
+            .foregroundStyle(selected ? Color.white : ink.text)
     }
 }
 

@@ -33,6 +33,11 @@ struct ContentView: View {
     @State private var baseZoom: CGFloat = 1
     // 深浅色：0 跟随系统 1 浅色 2 深色，持久化冷启动保留
     @AppStorage("schemeChoice") private var schemeChoice = 0
+    // 主题：只监听不直接读值——设置里一改，根部重绘、子视图以新
+    // Ink / Palette 值重求值，全 App 即时换色（不拆视图树保状态）
+    @AppStorage(Palette.themeIdKey) private var themeId = "orange"
+    @AppStorage(Palette.customHexKey)
+    private var customHex = Palette.defaultCustomHex
     // 开屏引导首次只自动看一遍，之后只能从设置重看
     @AppStorage("orangeOnboardingSeen") private var onboardingSeen = false
     // 调试开关（长按版本号露出）：再闪退可当场关开屏橙线/关引导定位

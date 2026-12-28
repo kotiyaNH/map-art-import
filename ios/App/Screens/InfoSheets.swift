@@ -14,7 +14,7 @@ struct OnboardingSheet: View {
     var body: some View {
         ZStack {
             ink.window.ignoresSafeArea()
-            // 动态橙线只保留开屏引导，内容页已停常驻线。
+            // 动态主题线只保留开屏引导，内容页已停常驻线。
             OrangeLinesView().ignoresSafeArea()
             VStack(spacing: 16) {
                 HStack {
@@ -78,7 +78,7 @@ struct OnboardingSheet: View {
                       frame: Int) -> some View {
         VStack(spacing: 12) {
             Spacer()
-            // 每帧拼图格图案不同（橙线语言，无圆点）
+            // 每帧拼图格图案不同（主题线语言，无圆点）
             HStack(spacing: 8) {
                 ForEach(0..<4, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -105,7 +105,8 @@ struct OnboardingSheet: View {
     }
 }
 
-/// 设置 sheet：外观深浅三选（与视图菜单同一 schemeChoice）+ 引导区
+/// 设置 sheet：主题选择 + 外观深浅三选（与视图菜单同一 schemeChoice，
+/// 与主题正交）+ 引导区
 /// 三钮（关设置延迟 0.45s 换 sheet，防叠呈现）+ 版本行（长按露出调试开关）。
 struct SettingsSheet: View {
     let ink: Ink
@@ -119,6 +120,8 @@ struct SettingsSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    sectionTitle("主题")
+                    ThemePickerView()
                     sectionTitle("外观")
                     SegmentedRow(label: "深浅模式",
                                  selection: $schemeChoice,
@@ -133,7 +136,7 @@ struct SettingsSheet: View {
                               target: .about)
                     if showDebug {
                         sectionTitle("调试开关")
-                        Toggle("禁用开屏橙线", isOn: $debugDisableLines)
+                        Toggle("禁用开屏线条", isOn: $debugDisableLines)
                             .tint(ink.accent)
                         Toggle("禁用开屏引导自动弹出",
                                isOn: $debugDisableOnboarding)
@@ -230,7 +233,7 @@ enum InfoTexts {
 
         注意：先在空地试加载确认朝向再正式放，生成位置错了会覆盖那里的方块，游戏里没有撤销；结构方块需要创造 / OP 才能拿。
 
-        界面：手机底部四页（项目/画布/属性/设置），菜单收进各页右上「更多」，横屏时画布沉浸显示；大屏三栏，标题栏可收起面板、专注画布、清空项目，深浅色在设置页切换。拼图设置和命名会自动记住，关掉 App 重开还在（已选存档/图片要重新选，导入过的副本在应用文件区里）。
+        界面：手机底部四页（项目/画布/属性/设置），菜单收进各页右上「更多」，横屏时画布沉浸显示；大屏三栏，标题栏可收起面板、专注画布、清空项目，主题与深浅色在设置页切换（主题预设或自定义颜色，背景、卡片、按钮、文字整套跟随）。拼图设置和命名会自动记住，关掉 App 重开还在（已选存档/图片要重新选，导入过的副本在应用文件区里）。
 
         图片带透明区域时，透明处导入后会变成黑色（地图画没有透明像素），预览里看到的就是最终效果。
 

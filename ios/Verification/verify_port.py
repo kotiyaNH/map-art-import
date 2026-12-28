@@ -3435,8 +3435,8 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "28"' in project_yml,
-          "静态: 版本 v2.0.1 build 28")
+          and 'CURRENT_PROJECT_VERSION: "29"' in project_yml,
+          "静态: 版本 v2.0.1 build 29")
     # 新结构：sources 四层、旧 Theme/Model/Views 不再引用
     for layer in ("App/Core", "App/Screens", "App/Design", "App/Engine"):
         check("- path: " + layer in project_yml,
@@ -3464,10 +3464,20 @@ def crypto_tests(work_root):
             ("accessibilityReduceMotion", "橙线减少动态静态"),
             ("allowsHitTesting(false)", "橙线不吞触摸"),
             ("struct ProButtonStyle", "ProButtonStyle 沿用旧名"),
+            ("ThemePickerView", "主题选择组件"),
+            ("ColorPicker", "自定义主题原生取色"),
+            ("themeId", "主题 AppStorage 键"),
+            ("customThemeHex", "自定义主题 hex 键"),
+            ("#808080", "黑白灰种子"),
+            ("#6E7FA8", "睡莲种子"),
+            ("#7FA3B8", "雾蓝种子"),
+            ("#6F9273", "柳绿种子"),
+            ("#C98A96", "樱粉种子"),
+            ("Palette.primaryBg(colorScheme)", "玻璃 tint 随主题 primaryBg"),
             ("struct SegmentedRow", "分段组件"),
             ("struct CompactStepper", "步进组件"),
             ("func cardStyle", "实色卡 cardStyle"),
-            ("func glassBarSurface", "底栏玻璃修饰"),
+            ("func barSurface", "栏面修饰"),
             ("mapArtOpenURL", "入口打开文件通知名")):
         check(needle in design_swift, "静态: Design " + label)
     # iPhone 模块化原生：原生 TabView 四页 + List/Form 模块流，
@@ -3488,15 +3498,15 @@ def crypto_tests(work_root):
             ("Stepper(value:", "原生步进"),
             ("ChoiceRows", "原生勾选行")):
         check(needle in content_swift, "静态: 手机模块化 " + label)
-    check(design_swift.count("glassEffect(") == 2,
-          "静态: glassEffect 在 Design 内仅主钮 + 底栏两处（实际 %d）"
+    check(design_swift.count("glassEffect(") == 1,
+          "静态: glassEffect 在 Design 内仅主钮一处（实际 %d）"
           % design_swift.count("glassEffect("))
     entry_swift = (here.parent / "App" / "MapArtImportApp.swift").read_text(
         encoding="utf-8")
     for needle, label in (
             ("WindowGroup", "入口 WindowGroup"),
             ("ContentView()", "入口挂 ContentView"),
-            ("Palette.terracotta", "入口陶土橙 tint"),
+            ("Palette.seedColor", "入口主题种子 tint"),
             ("schemeChoice", "入口 schemeChoice 深浅选择"),
             ("preferredColorScheme", "入口应用深浅选择"),
             ("onOpenURL", "入口 onOpenURL"),

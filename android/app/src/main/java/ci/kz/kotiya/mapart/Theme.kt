@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -49,6 +50,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,6 +85,10 @@ import io.github.neoruaa.glasmio.ui.GlasmioSliderTrackConfiguration
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -126,7 +132,9 @@ internal class OrangePalette(
     val tileBg: Color, val inputBg: Color, val gridLine: Color,
     val warnBg: Color, val warnText: Color, val closeRed: Color,
     val navBg: Color, val dialogBg: Color, val dialogSelBg: Color,
-    val controlBorder: Color, val inputBorder: Color
+    val controlBorder: Color, val inputBorder: Color,
+    // 主题线（开屏游荡线/Mochi 种子）：随主题 accent 色相，黑白灰下为灰线
+    val line: Color, val lineSoft: Color
 )
 
 internal fun orangePalette(dark: Boolean): OrangePalette = if (dark) OrangePalette(
@@ -141,7 +149,8 @@ internal fun orangePalette(dark: Boolean): OrangePalette = if (dark) OrangePalet
     warnText = Color(0xFFF2D38A), closeRed = Color(0xFFFF8A80),
     navBg = Color(0xFF292524), dialogBg = Color(0xFF292524),
     dialogSelBg = Color(0xFF4A2E20),
-    controlBorder = Color(0xFF8A7A6B), inputBorder = Color(0xFF8A7A6B)
+    controlBorder = Color(0xFF8A7A6B), inputBorder = Color(0xFF8A7A6B),
+    line = Orange.Line, lineSoft = Color(0xFFC97B54)
 ) else OrangePalette(
     appBg = Orange.Cream,
     menuBg = Orange.Cream, panelBg = Color(0xFFFFFFFF),
@@ -154,8 +163,356 @@ internal fun orangePalette(dark: Boolean): OrangePalette = if (dark) OrangePalet
     warnText = Color(0xFF7A4D00), closeRed = Color(0xFFB03A2E),
     navBg = Color(0xFFFFFFFF), dialogBg = Color(0xFFFFFFFF),
     dialogSelBg = Color(0xFFF7E3D3),
-    controlBorder = Color(0xFFC97B54), inputBorder = Orange.Deep
+    controlBorder = Color(0xFFC97B54), inputBorder = Orange.Deep,
+    line = Orange.Line, lineSoft = Orange.LineSoft
 )
+
+/**
+ * 自定义主题（与 iOS 同口径）：预设种子色 + 自定义色相/饱和度。
+ * 橙线保留上方硬编码原样（已验对比度，不回归）；其余由种子 HSL
+ * 派生全套配色——背景/卡片/面板/画布/输入/边框/选中底/按钮/
+ * 玻璃 tint/文字/次级字全部随色相轻染，不只换线和按钮。
+ * 黑白灰种子饱和度 0，派生出的每一面都是真灰（R=G=B）。
+ */
+internal class ThemePreset(val id: String, val name: String, val seed: Color)
+
+internal val ThemePresets = listOf(
+    ThemePreset("orange", "橙线", Orange.Line),
+    ThemePreset("mono", "黑白灰", Color(0xFF808080)),
+    ThemePreset("shuilian", "睡莲", Color(0xFF6E7FA8)),
+    ThemePreset("wulan", "雾蓝", Color(0xFF7FA3B8)),
+    ThemePreset("liulv", "柳绿", Color(0xFF6F9273)),
+    ThemePreset("yingfen", "樱粉", Color(0xFFC98A96))
+)
+internal const val CustomThemeId = "custom"
+
+/** 当前调色板（App 顶层注入）：无 pal 参数的组件（主按钮）从这里取。 */
+internal val LocalPalette = staticCompositionLocalOf { orangePalette(false) }
+
+/** HSL→Color：h 0–360，s/l 0–1。s=0 时三通道严格相等（真灰）。 */
+internal fun hslColor(h: Float, s: Float, l: Float): Color {
+    val hue = ((h % 360f) + 360f) % 360f
+    val sat = s.coerceIn(0f, 1f)
+    val lig = l.coerceIn(0f, 1f)
+    val c = (1f - abs(2f * lig - 1f)) * sat
+    val x = c * (1f - abs((hue / 60f) % 2f - 1f))
+    val m = lig - c / 2f
+    val (r, g, b) = when {
+        hue < 60f -> Triple(c, x, 0f)
+        hue < 120f -> Triple(x, c, 0f)
+        hue < 180f -> Triple(0f, c, x)
+        hue < 240f -> Triple(0f, x, c)
+        hue < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Color(r + m, g + m, b + m)
+}
+
+/** Color→HSL 三元组（h 0–360，s/l 0–1）。 */
+private fun Color.toHsl(): Triple<Float, Float, Float> {
+    val mx = max(red, max(green, blue))
+    val mn = min(red, min(green, blue))
+    val l = (mx + mn) / 2f
+    if (mx == mn) return Triple(0f, 0f, l)
+    val d = mx - mn
+    val s = if (l > 0.5f) d / (2f - mx - mn) else d / (mx + mn)
+    val h = when (mx) {
+        red -> 60f * (((green - blue) / d) % 6f)
+        green -> 60f * ((blue - red) / d + 2f)
+        else -> 60f * ((red - green) / d + 4f)
+    }
+    return Triple(((h % 360f) + 360f) % 360f, s, l)
+}
+
+/** WCAG 相对亮度。 */
+private fun luminance(c: Color): Float {
+    fun lin(v: Float): Float =
+        if (v <= 0.03928f) v / 12.92f
+        else ((v + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
+    return 0.2126f * lin(c.red) + 0.7152f * lin(c.green) +
+        0.0722f * lin(c.blue)
+}
+
+/** WCAG 对比度（不四舍五入）。 */
+internal fun contrastRatio(a: Color, b: Color): Float {
+    val la = luminance(a)
+    val lb = luminance(b)
+    return (max(la, lb) + 0.05f) / (min(la, lb) + 0.05f)
+}
+
+/**
+ * 迭代调明度直至与全部底色对比 ≥4.6（留 8bit 量化余量）：
+ * 浅色往深调、深色往浅调，步长 0.005。accentText/主按钮底/
+ * text/muted/warnText/closeRed 全部过这一关，不写死明度。
+ */
+private fun ensureContrast(
+    h: Float, s: Float, l0: Float, bgs: List<Color>, darken: Boolean
+): Color {
+    var l = l0
+    repeat(240) {
+        val c = hslColor(h, s, l)
+        if (bgs.all { contrastRatio(c, it) >= 4.6f }) return c
+        l += if (darken) -0.005f else 0.005f
+        if (l <= 0f || l >= 1f) return hslColor(h, s, l.coerceIn(0f, 1f))
+    }
+    return hslColor(h, s, l.coerceIn(0f, 1f))
+}
+
+/**
+ * 由种子 HSL 派生整套配色。面色饱和度 = 种子饱和度×系数（封顶，
+ * 防自定义高饱和把背景染成霓虹）；明度逐档：浅色 appBg L97%、
+ * panel 近白、canvas/field/btn 逐档加深；深色 appBg L9%、
+ * panel L15%、逐档提亮。种子 s=0 时全部面为真灰。
+ */
+private fun derivedPalette(
+    h: Float, s: Float, seedL: Float, dark: Boolean
+): OrangePalette {
+    fun tint(factor: Float, l: Float, cap: Float = 0.45f): Color =
+        hslColor(h, min(s * factor, cap), l)
+    // 主按钮/选中填充底：白字对比迭代达标（深浅同底，按钮不跳色）
+    val accent = ensureContrast(
+        h, min(s, 0.85f), min(seedL, 0.52f), listOf(Color.White),
+        darken = true
+    )
+    // 警告/关闭保留语义色相，饱和度随种子缩放（黑白灰下自动变灰）
+    val warnSat = min(0.75f, s * 1.6f)
+    val closeSat = min(0.65f, s * 1.4f)
+    return if (!dark) {
+        val appBg = tint(0.75f, 0.97f)
+        val panelBg = tint(0.45f, 0.99f)
+        val selBg = tint(1.15f, 0.90f, 0.52f)
+        val bgs = listOf(appBg, panelBg, selBg)
+        val warnBg = hslColor(42f, warnSat, 0.92f)
+        OrangePalette(
+            appBg = appBg, menuBg = appBg, panelBg = panelBg,
+            canvasBg = tint(0.85f, 0.945f), btnBg = tint(0.90f, 0.925f),
+            border = tint(1.0f, 0.86f),
+            text = ensureContrast(
+                h, min(s * 0.55f, 0.30f), 0.13f, bgs, darken = true
+            ),
+            muted = ensureContrast(
+                h, min(s * 0.70f, 0.38f), 0.36f, bgs, darken = true
+            ),
+            accent = accent,
+            accentText = ensureContrast(
+                h, min(s, 0.80f), 0.40f, bgs, darken = true
+            ),
+            selBg = selBg, tileBg = tint(0.95f, 0.93f),
+            inputBg = tint(0.75f, 0.955f),
+            gridLine = Color.Black.copy(alpha = 0.08f),
+            warnBg = warnBg,
+            warnText = ensureContrast(
+                42f, warnSat, 0.30f, listOf(warnBg), darken = true
+            ),
+            closeRed = ensureContrast(
+                4f, closeSat, 0.42f, bgs, darken = true
+            ),
+            navBg = panelBg, dialogBg = panelBg, dialogSelBg = selBg,
+            controlBorder = tint(1.0f, 0.62f, 0.55f),
+            inputBorder = accent,
+            line = hslColor(h, min(s, 0.75f), 0.55f),
+            lineSoft = hslColor(h, min(s, 0.75f), 0.68f)
+        )
+    } else {
+        val appBg = tint(0.75f, 0.09f)
+        val panelBg = tint(0.70f, 0.15f)
+        val selBg = tint(1.15f, 0.24f, 0.52f)
+        val bgs = listOf(appBg, panelBg, selBg)
+        val warnBg = hslColor(42f, warnSat, 0.16f)
+        OrangePalette(
+            appBg = appBg, menuBg = appBg, panelBg = panelBg,
+            canvasBg = tint(0.75f, 0.12f), btnBg = tint(0.80f, 0.20f),
+            border = tint(0.95f, 0.27f),
+            text = ensureContrast(
+                h, min(s * 0.45f, 0.25f), 0.93f, bgs, darken = false
+            ),
+            muted = ensureContrast(
+                h, min(s * 0.55f, 0.32f), 0.72f, bgs, darken = false
+            ),
+            accent = accent,
+            accentText = ensureContrast(
+                h, min(s, 0.80f), 0.74f, bgs, darken = false
+            ),
+            selBg = selBg, tileBg = tint(0.95f, 0.19f),
+            inputBg = tint(0.75f, 0.17f),
+            gridLine = Color.White.copy(alpha = 0.12f),
+            warnBg = warnBg,
+            warnText = ensureContrast(
+                42f, warnSat, 0.78f, listOf(warnBg), darken = false
+            ),
+            closeRed = ensureContrast(
+                4f, closeSat, 0.74f, bgs, darken = false
+            ),
+            navBg = panelBg, dialogBg = panelBg, dialogSelBg = selBg,
+            controlBorder = tint(0.9f, 0.48f, 0.50f),
+            inputBorder = tint(0.9f, 0.50f, 0.50f),
+            line = hslColor(h, min(s, 0.75f), 0.62f),
+            lineSoft = hslColor(h, min(s, 0.75f), 0.50f)
+        )
+    }
+}
+
+/**
+ * 主题入口：橙线走硬编码，其余预设/自定义走派生。
+ * customHue 0–360、customSat 0–1（自定义种子明度固定 0.55）。
+ * 调用方 remember 缓存，派生计算不进每帧路径。
+ */
+internal fun themePalette(
+    themeId: String, customHue: Float, customSat: Float, dark: Boolean
+): OrangePalette = when {
+    themeId == CustomThemeId ->
+        derivedPalette(customHue, customSat.coerceIn(0f, 1f), 0.55f, dark)
+    themeId == "orange" -> orangePalette(dark)
+    else -> {
+        val preset = ThemePresets.firstOrNull { it.id == themeId }
+            ?: ThemePresets.first()
+        if (preset.id == "orange") orangePalette(dark)
+        else {
+            val (h, s, l) = preset.seed.toHsl()
+            derivedPalette(h, s, l, dark)
+        }
+    }
+}
+
+/**
+ * 设置页主题选择：预设色块行（选中描边+✓+粗名）+ 自定义
+ * 色相/饱和度滑杆与预览色块。拖滑杆即切自定义并即时生效；
+ * 持久化由调用方在回调里落 prefs。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ThemePicker(
+    pal: OrangePalette,
+    themeId: String,
+    customHue: Float,
+    customSat: Float,
+    onSelect: (String) -> Unit,
+    onCustom: (Float, Float) -> Unit
+) {
+    val customSeed = remember(customHue, customSat) {
+        hslColor(customHue, customSat, 0.55f)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            "主题色", color = pal.muted, fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ThemePresets.forEach { preset ->
+                ThemeSwatch(
+                    pal, preset.name, preset.seed,
+                    selected = themeId == preset.id
+                ) { onSelect(preset.id) }
+            }
+            ThemeSwatch(
+                pal, "自定义", customSeed,
+                selected = themeId == CustomThemeId
+            ) { onSelect(CustomThemeId) }
+        }
+        // 自定义滑杆：预览色块在左，色相/饱和度两行
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                Modifier.size(48.dp)
+                    .clip(MochiRoundedRectangle(16.dp))
+                    .background(customSeed)
+                    .border(1.dp, pal.border, MochiRoundedRectangle(16.dp))
+                    .semantics { contentDescription = "自定义主题预览色" }
+            )
+            Column(Modifier.weight(1f)) {
+                ThemeSliderRow(
+                    pal, "色相", "${customHue.roundToInt()}°",
+                    customHue, 0f..360f, customSeed
+                ) { onCustom(it, customSat) }
+                ThemeSliderRow(
+                    pal, "饱和度", "${(customSat * 100).roundToInt()}%",
+                    customSat * 100f, 0f..100f, customSeed
+                ) { onCustom(customHue, it / 100f) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSwatch(
+    pal: OrangePalette, name: String, swatch: Color,
+    selected: Boolean, onClick: () -> Unit
+) {
+    Column(
+        Modifier.width(56.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier.size(48.dp)
+                .clip(MochiRoundedRectangle(16.dp))
+                .background(swatch)
+                .border(
+                    if (selected) 2.dp else 1.dp,
+                    if (selected) pal.accentText else pal.border,
+                    MochiRoundedRectangle(16.dp)
+                )
+                .semantics {
+                    contentDescription = "主题色 $name"
+                    stateDescription = if (selected) "已选中" else "未选中"
+                }
+                .clickable(role = Role.RadioButton) { onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Text(
+                    "✓", fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    color = if (
+                        contrastRatio(Color.White, swatch) >=
+                        contrastRatio(Color.Black, swatch)
+                    ) Color.White else Color.Black
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            name, fontSize = 13.sp, maxLines = 1,
+            color = if (selected) pal.text else pal.muted,
+            fontWeight = if (selected) FontWeight.Bold
+            else FontWeight.Normal
+        )
+    }
+}
+
+@Composable
+private fun ThemeSliderRow(
+    pal: OrangePalette, label: String, valueText: String,
+    value: Float, range: ClosedFloatingPointRange<Float>,
+    tint: Color, onChange: (Float) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = pal.muted, fontSize = 15.sp,
+            modifier = Modifier.width(56.dp))
+        GlasmioSlider(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.weight(1f).semantics {
+                contentDescription = "自定义主题$label"
+                stateDescription = valueText
+            },
+            valueRange = range,
+            minimumTrackTintColor = tint
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            valueText, color = pal.text, fontSize = 15.sp,
+            fontWeight = FontWeight.Bold, textAlign = TextAlign.End,
+            modifier = Modifier.width(52.dp)
+        )
+    }
+}
 
 @Composable
 internal fun rememberReducedMotion(): Boolean {
@@ -200,7 +557,7 @@ internal fun Modifier.orangeRise(index: Int): Modifier {
  * 内容页不常驻，避免玻璃采样层被动态线持续唤醒捕获。
  */
 @Composable
-internal fun OrangeLines(dark: Boolean, modifier: Modifier = Modifier) {
+internal fun OrangeLines(pal: OrangePalette, modifier: Modifier = Modifier) {
     val reduced = rememberReducedMotion()
     // 相位连续累加（不按周期重启），两根线不同速度也不会跳变
     var phase by remember { mutableStateOf(1.7f) }
@@ -253,11 +610,8 @@ internal fun OrangeLines(dark: Boolean, modifier: Modifier = Modifier) {
                 path.quadraticBezierTo(prev.x, prev.y, mid.x, mid.y)
             }
             path.lineTo(pts.last().x, pts.last().y)
-            val color = when (lineIndex) {
-                0 -> Orange.Line
-                1 -> if (dark) Color(0xFFC97B54) else Orange.LineSoft
-                else -> Orange.LineSoft
-            }
+            // 线色随主题 accent 色相（黑白灰下为灰线）
+            val color = if (lineIndex == 0) pal.line else pal.lineSoft
             drawPath(
                 path, color = color,
                 style = Stroke(
@@ -284,28 +638,29 @@ internal fun GlassPrimaryButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val pal = LocalPalette.current
     if (!enabled) {
-        // 禁用态不用玻璃：实色浅底+次级字（对比浅5.10/深5.39），
+        // 禁用态不用玻璃：选中底+次级字（派生时已保证对比 ≥4.6），
         // 避免 Glasmio 禁用底上白字看不见（vc25 旧伤）。
-        val dark = androidx.compose.foundation.isSystemInDarkTheme()
         Box(
             modifier.heightIn(min = 48.dp)
                 .clip(MochiRoundedRectangle(24.dp))
-                .background(if (dark) Color(0xFF4A2E20) else Color(0xFFF7E3D3))
+                .background(pal.selBg)
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(label, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                color = if (dark) Color(0xFFB8A99A) else Color(0xFF6B5D52),
+                color = pal.muted,
                 maxLines = 1)
         }
         return
     }
     GlasmioButton(
         onClick = onClick,
-        // 实色深橙垫底：玻璃透亮底时白字对比不跌破 4.5
+        // 实色主题 accent 垫底（派生时白字对比 ≥4.6）：
+        // 玻璃透亮底时白字对比不跌破 4.5
         modifier = modifier.heightIn(min = 48.dp)
-            .background(Orange.Deep, MochiRoundedRectangle(24.dp)),
+            .background(pal.accent, MochiRoundedRectangle(24.dp)),
         emphasis = GlassEmphasis.Prominent,
         size = GlasmioButtonSize.Large,
         enabled = true
@@ -476,7 +831,6 @@ private fun FeatureChips(pal: OrangePalette, labels: List<String>) {
  */
 @Composable
 internal fun OnboardingOverlay(
-    dark: Boolean,
     pal: OrangePalette,
     onDone: () -> Unit
 ) {
@@ -484,10 +838,10 @@ internal fun OnboardingOverlay(
     BackHandler { onDone() }
     Box(
         Modifier.fillMaxSize()
-            .background(if (dark) Orange.WarmBlack else Orange.Cream)
+            .background(pal.appBg)
             .windowInsetsPadding(WindowInsets.safeContent)
     ) {
-        OrangeLines(dark)
+        OrangeLines(pal)
         Column(
             Modifier.align(Alignment.Center)
                 .widthIn(max = 560.dp)
@@ -591,7 +945,7 @@ internal fun OnboardingOverlay(
                 ) {
                     Box(
                         Modifier.fillMaxWidth((frame + 1) / 3f)
-                            .height(2.dp).background(Orange.Deep)
+                            .height(2.dp).background(pal.accent)
                     )
                 }
                 Spacer(Modifier.width(12.dp))
@@ -870,7 +1224,7 @@ internal fun StepperRow(
                 numberOfTicks = maxValue - minValue + 1,
                 allowsTickValuesOnly = true
             ),
-            minimumTrackTintColor = Orange.Deep
+            minimumTrackTintColor = pal.accent
         )
     }
     val minus: @Composable () -> Unit = {

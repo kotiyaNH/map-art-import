@@ -2,9 +2,9 @@ import SwiftUI
 
 // MARK: - 通用组件（旧 Theme 公开名沿用，Screens 直接取用）
 //
-// Liquid Glass 全 App 只两处 glassEffect，都收在本文件：
-// ① 主按钮（白字胶囊，OrangeButtonSurface 的 glass 分支）；
-// iPhone 底栏走原生 TabView 系统 Liquid Glass。
+// Liquid Glass 全 App 只一处 glassEffect，收在本文件：
+// 主按钮（白字胶囊，OrangeButtonSurface 的 glass 分支，tint 随主题
+// primaryBg）；iPhone 底栏走原生 TabView 系统 Liquid Glass。
 // 其余一律实色：正文卡、步进、分段、工具栏钮不糊玻璃。
 
 extension Notification.Name {
@@ -13,18 +13,21 @@ extension Notification.Name {
     static let mapArtOpenURL = Notification.Name("mapArtOpenURL")
 }
 
-/// 胶囊按钮面：白字主操作走原生 Liquid Glass（橙色 tint），
-/// 正文按钮实色——主按钮玻璃面 / 正文按钮实色面，二选一不叠层。
+/// 胶囊按钮面：白字主操作走原生 Liquid Glass（tint 随主题
+/// primaryBg，底衬同色实色保白字对比度），正文按钮实色——
+/// 主按钮玻璃面 / 正文按钮实色面，二选一不叠层。
 struct OrangeButtonSurface: ViewModifier {
     let background: Color
     let border: Color
     let glass: Bool
     let pressed: Bool
+    @Environment(\.colorScheme) private var colorScheme
     func body(content: Content) -> some View {
         if glass {
-            // glassEffect 第 1 处：主按钮
-            content.background(Color(rgb: 0xA84A28), in: Capsule())
-                .glassEffect(.regular.tint(Color(rgb: 0xA84A28)).interactive(),
+            // glassEffect 唯一一处：主按钮，tint = 主题 primaryBg
+            let tint = Palette.primaryBg(colorScheme)
+            content.background(tint, in: Capsule())
+                .glassEffect(.regular.tint(tint).interactive(),
                              in: Capsule())
         } else {
             content
@@ -52,7 +55,9 @@ struct ProButtonStyle: ButtonStyle {
             .font(.system(size: UiSize.body).weight(.semibold))
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            .foregroundStyle(isEnabled ? foreground
+            .foregroundStyle(isEnabled
+                             ? (foreground == .primary
+                                ? Palette.text(colorScheme) : foreground)
                              : Palette.disabledText(colorScheme))
             .padding(.horizontal, horizontalPadding)
             .frame(maxWidth: fillWidth ? .infinity : nil,
@@ -70,7 +75,7 @@ struct ProButtonStyle: ButtonStyle {
 }
 
 extension View {
-    /// 正文实色卡：大圆角连续曲线裁切 + 橙调描边（面板 / 画布共用）。
+    /// 正文实色卡：大圆角连续曲线裁切 + 主题描边（面板 / 画布共用）。
     /// 底色由调用方先铺 Palette.panelBg，卡面不透、橙线从卡后游过。
     func cardStyle(border: Color) -> some View {
         self.clipShape(RoundedRectangle(cornerRadius: UiSize.radius, style: .continuous))
@@ -78,7 +83,7 @@ extension View {
                 .stroke(border, lineWidth: 1))
     }
 
-    /// 栏面透明，让橙线从栏后游过；只留指定边发丝线分层。
+    /// 栏面透明，让主题线从栏后游过；只留指定边发丝线分层。
     func barSurface(border: Color, edge: Alignment) -> some View {
         self.overlay(alignment: edge) {
             Rectangle().fill(border).frame(height: 1)
@@ -86,7 +91,7 @@ extension View {
     }
 }
 
-/// 分段选择行：标签 + 一排等宽胶囊，选中深橙白字（主钮玻璃面），
+/// 分段选择行：标签 + 一排等宽胶囊，选中主题主钮白字（玻璃面），
 /// 未选中实色。caption 为标签旁小注，unselectedBg 可换未选中底。
 struct SegmentedRow<T: Hashable>: View {
     let label: String
@@ -228,5 +233,99 @@ enum PanelLayout: Equatable {
         case .regular:
             return width < 1000 ? forWidth(width) : .regular
         }
+    }
+}
+
+/// 主题选择：预设色块行 + 自定义原生 ColorPicker（设置 sheet 与
+/// 手机设置页共用）。写 AppStorage themeId / customThemeHex，
+/// 根视图同键监听即时全 App 生效；深浅三选与之正交。
+/// 色块用圆角方块（不用圆点），选中态 = 主题 accent 粗描边 + 勾。
+struct ThemePickerView: View {
+    @AppStorage(Palette.themeIdKey) private var themeId = "orange"
+    @AppStorage(Palette.customHexKey)
+    private var customHex = Palette.defaultCustomHex
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var customColor: Binding<Color> {
+        Binding(get: {
+            Palette.RGB(hexString: customHex)?.color
+                ?? Color(rgb: 0x6E7FA8)
+        }, set: { newValue in
+            customHex = newValue.hexString
+            themeId = Palette.customThemeId
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(Palette.presets) { preset in
+                        presetTile(preset)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            HStack(spacing: 12) {
+                ColorPicker("自定义颜色", selection: customColor,
+                            supportsOpacity: false)
+                    .font(.system(size: UiSize.body))
+                    .foregroundStyle(Palette.text(colorScheme))
+                    .frame(minHeight: UiSize.button)
+                if themeId == Palette.customThemeId {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: UiSize.body).weight(.semibold))
+                        .foregroundStyle(Palette.accent(colorScheme))
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(themeId == Palette.customThemeId
+                                    ? .isSelected : [])
+        }
+    }
+
+    private func presetTile(_ preset: ThemePreset) -> some View {
+        let selected = themeId == preset.id
+        let seed = Palette.RGB(hexString: preset.seedHex)?.color
+            ?? Palette.terracotta
+        return Button {
+            Haptics.selection()
+            themeId = preset.id
+        } label: {
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(seed)
+                    .frame(width: 48, height: 48)
+                    .overlay {
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: UiSize.body)
+                                    .weight(.bold))
+                                .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.35),
+                                        radius: 2, y: 1)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 12,
+                                              style: .continuous)
+                        .stroke(selected
+                                ? Palette.accent(colorScheme)
+                                : Palette.borderColor(colorScheme),
+                                lineWidth: selected ? 3 : 1))
+                Text(preset.name)
+                    .font(.system(size: UiSize.small)
+                        .weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected
+                                     ? Palette.accent(colorScheme)
+                                     : Palette.secondaryText(colorScheme))
+                    .lineLimit(1)
+            }
+            .frame(minWidth: 56, minHeight: UiSize.button)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("主题 \(preset.name)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
