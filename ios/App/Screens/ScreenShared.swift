@@ -130,6 +130,7 @@ struct WindowButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityLabel(label)
     }
 }
@@ -170,14 +171,14 @@ struct PropertyRow<Content: View>: View {
 
     var body: some View {
         if dynamicTypeSize >= .accessibility1 {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(label)
                     .font(.footnote)
                     .foregroundStyle(ink.secondary)
                 content().frame(maxWidth: .infinity)
             }
         } else {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Text(label)
                     .font(.footnote)
                     .foregroundStyle(ink.secondary)

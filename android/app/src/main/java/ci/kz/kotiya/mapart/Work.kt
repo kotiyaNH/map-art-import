@@ -53,7 +53,7 @@ internal fun saveFormatLabel(format: SaveFormat): String = when (format) {
 internal fun saveFormatDesc(format: SaveFormat): String = when (format) {
     SaveFormat.NETEASE -> "加密回网易格式"
     SaveFormat.PLAIN_ZIP -> "通用压缩包"
-    SaveFormat.MCWORLD -> "双击快速导入"
+    SaveFormat.MCWORLD -> "点开就能导入"
 }
 
 /** 导出文件名：<画名>-地图画[-加密].zip / <画名>-地图画.mcworld。 */
@@ -266,11 +266,20 @@ internal fun sanitizeFileBase(name: String): String =
 internal fun sanitizeArtBase(name: String): String =
     sanitizeBase(name, "海报1")
 
-internal fun fmtBytes(n: Long): String = when {
-    n < 1024 -> "$n B"
-    n < 1024 * 1024 -> "%.1f KB".format(n / 1024.0)
-    else -> "%.1f MB".format(n / 1024.0 / 1024.0)
+internal fun fmtBytes(n: Long): String {
+    val sign = if (n < 0) "-" else ""
+    val a = kotlin.math.abs(n)
+    return sign + when {
+        a < 1024 -> "$a B"
+        a < 1024L * 1024 -> "%.1f KB".format(a / 1024.0)
+        a < 1024L * 1024 * 1024 -> "%.1f MB".format(a / 1024.0 / 1024.0)
+        else -> "%.2f GB".format(a / 1024.0 / 1024.0 / 1024.0)
+    }
 }
+
+/** 带符号增量：正数加 +，负数自带 -，零不加号。 */
+internal fun fmtDelta(n: Long): String =
+    if (n > 0) "+" + fmtBytes(n) else fmtBytes(n)
 
 /**
  * 解压存档 zip 到 dest（新目录，调用方保证不与正在用的副本重叠）。
@@ -479,7 +488,7 @@ internal fun packWorldExport(
         tmp.delete()
         throw e
     }
-    outDir.listFiles()?.forEach { if (it != out) it.delete() }
+    // 旧导出保留不清（冷启动保留口径），只清打包临时文件
     return out
 }
 
@@ -591,7 +600,7 @@ internal fun injectToFile(output: File, target: File, format: SaveFormat): File 
     }
 }
 
-internal fun decodeBitmap(file: File): Bitmap {
+internal fun decodeBitmap(file: File, maxSide: Int = 4096): Bitmap {
     if (!file.isFile) {
         throw IllegalStateException("这张图片找不到了（可能已被移动或删除），重新选一张")
     }
@@ -601,7 +610,8 @@ internal fun decodeBitmap(file: File): Bitmap {
         throw IllegalStateException("这张图片读不出来（可能是不支持的格式），换一张试试")
     }
     var sample = 1
-    while (max(bounds.outWidth, bounds.outHeight) / sample > 4096) sample *= 2
+    val cap = maxSide.coerceAtLeast(512)
+    while (max(bounds.outWidth, bounds.outHeight) / sample > cap) sample *= 2
     val opts = BitmapFactory.Options().apply {
         inSampleSize = sample
         inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -686,23 +696,30 @@ internal fun averageEdgeColor(src: Bitmap): Int {
         r += Color.red(c); g += Color.green(c)
         b += Color.blue(c); n++
     }
+    if (small !== src) small.recycle()
     return Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
 }
 
-internal fun tilesOf(processed: Bitmap, w: Int, h: Int): List<ByteArray> {
+internal fun tilesOf(
+    processed: Bitmap, w: Int, h: Int,
+    isCancelled: () -> Boolean = { false }
+): List<ByteArray> {
     val tiles = ArrayList<ByteArray>(w * h)
     val px = IntArray(128 * 128)
-    for (row in 0 until h) for (col in 0 until w) {
-        processed.getPixels(px, 0, 128, col * 128, row * 128, 128, 128)
+    for (row in 0 until h) {
+        if (isCancelled()) throw java.util.concurrent.CancellationException("已取消")
+        for (col in 0 until w) {
+            processed.getPixels(px, 0, 128, col * 128, row * 128, 128, 128)
         val bytes = ByteArray(128 * 128 * 4)
         for (i in px.indices) {
             val c = px[i]
-            bytes[i * 4] = Color.red(c).toByte()
-            bytes[i * 4 + 1] = Color.green(c).toByte()
-            bytes[i * 4 + 2] = Color.blue(c).toByte()
+            bytes[i * 4] = (c shr 16).toByte()
+            bytes[i * 4 + 1] = (c shr 8).toByte()
+            bytes[i * 4 + 2] = c.toByte()
             bytes[i * 4 + 3] = 255.toByte()
         }
         tiles.add(bytes)
+        }
     }
     return tiles
 }
@@ -720,16 +737,19 @@ internal fun quantizedPreview(processed: Bitmap, quantBits: Int): Bitmap {
         else -> 0xFF
     }
     val w = processed.width; val h = processed.height
-    val px = IntArray(w * h)
-    processed.getPixels(px, 0, w, 0, 0, w, h)
-    for (i in px.indices) {
-        val c = px[i]
-        val r = Color.red(c) and mask
-        val g = Color.green(c) and mask
-        val b = Color.blue(c) and mask
-        px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-    }
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    out.setPixels(px, 0, w, 0, 0, w, h)
+    // 逐行处理，不再整图 IntArray（16x16 时省约 16MiB 峰值）
+    val px = IntArray(w)
+    for (y in 0 until h) {
+        processed.getPixels(px, 0, w, 0, y, w, 1)
+        for (i in px.indices) {
+            val c = px[i]
+            val r = ((c shr 16) and 0xFF) and mask
+            val g = ((c shr 8) and 0xFF) and mask
+            val b = (c and 0xFF) and mask
+            px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        out.setPixels(px, 0, w, 0, y, w, 1)
+    }
     return out
 }

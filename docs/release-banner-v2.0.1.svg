@@ -2,7 +2,6 @@
 <rect width="1800" height="600" fill="#FAF9F5"/>
 <path d="M-40,150 C300,60 420,300 760,240 S1350,60 1500,210 S1750,430 1860,380" fill="none" stroke="#D97757" stroke-width="7" stroke-linecap="round"/>
 <path d="M-40,260 C260,340 520,120 860,190 S1420,380 1620,300 S1800,180 1860,220" fill="none" stroke="#E8A87C" stroke-width="3.5" stroke-linecap="round"/>
-<circle cx="1500" cy="210" r="13" fill="#D97757"/>
 <text x="140" y="300" font-family="'Songti SC','Noto Serif SC','STSong',serif" font-size="132" font-weight="600" fill="#292524">地图画导入</text>
 <text x="146" y="385" font-family="'Songti SC','Noto Serif SC','STSong',serif" font-size="44" fill="#B9552F">v2.0.1</text>
 </svg>

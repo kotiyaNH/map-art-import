@@ -4,7 +4,7 @@ import SwiftUI
 //
 // Liquid Glass 全 App 只两处 glassEffect，都收在本文件：
 // ① 主按钮（白字胶囊，OrangeButtonSurface 的 glass 分支）；
-// ② 底栏玻璃面（View.glassBarSurface()；iPhone 底栏走原生 TabView 系统 Liquid Glass）。
+// iPhone 底栏走原生 TabView 系统 Liquid Glass。
 // 其余一律实色：正文卡、步进、分段、工具栏钮不糊玻璃。
 
 extension Notification.Name {
@@ -23,8 +23,9 @@ struct OrangeButtonSurface: ViewModifier {
     func body(content: Content) -> some View {
         if glass {
             // glassEffect 第 1 处：主按钮
-            content.glassEffect(.regular.tint(background).interactive(),
-                                in: Capsule())
+            content.background(Color(rgb: 0xA84A28), in: Capsule())
+                .glassEffect(.regular.tint(Color(rgb: 0xA84A28)).interactive(),
+                             in: Capsule())
         } else {
             content
                 .background(background.opacity(pressed ? 0.72 : 1),
@@ -59,18 +60,11 @@ struct ProButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.spring(response: 0.28, dampingFraction: 0.8),
                        value: configuration.isPressed)
-            .opacity(isEnabled ? 1 : 0.4)
+            .opacity(isEnabled ? 1 : 0.55)
     }
 }
 
 extension View {
-    /// 悬浮底栏玻璃面（glassEffect 第 2 处，也是最后一处）：
-    /// Screens 的底栏套 GlassEffectContainer 后加此修饰，
-    /// 不再自写 glassEffect。
-    func glassBarSurface() -> some View {
-        self.glassEffect(.regular.interactive(), in: Capsule())
-    }
-
     /// 正文实色卡：大圆角连续曲线裁切 + 橙调描边（面板 / 画布共用）。
     /// 底色由调用方先铺 Palette.panelBg，卡面不透、橙线从卡后游过。
     func cardStyle(border: Color) -> some View {
@@ -98,7 +92,7 @@ struct SegmentedRow<T: Hashable>: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(label)
                     .font(.footnote)
@@ -111,7 +105,7 @@ struct SegmentedRow<T: Hashable>: View {
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 ForEach(options, id: \.1) { option in
                     Button {
                         Haptics.selection()
@@ -152,7 +146,7 @@ struct CompactStepper: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Button {
                 Haptics.selection()
                 value = max(minValue, value - 1)
@@ -205,7 +199,7 @@ enum InfoSheet: String, Identifiable {
 /// 面板布局三档（按可用宽度，不按设备型号——Split View / Stage Manager
 /// 窗口宽度才是真的）：regular 双面板内嵌，medium 右内嵌左抽屉，
 /// compact 手机模块化单栏（PhoneModules）。旧版 ≥700pt 就三栏，700pt 时画布只剩约 150pt，是真 bug。
-enum PanelLayout {
+enum PanelLayout: Equatable {
     case compact, medium, regular
     var leftInline: Bool { self == .regular }
     var rightInline: Bool { self != .compact }
@@ -213,5 +207,21 @@ enum PanelLayout {
         if width >= 1024 { return .regular }
         if width >= 700 { return .medium }
         return .compact
+    }
+
+    /// ±24pt 迟滞版：已在某档时，越过断点 24pt 才换档。
+    static func forWidth(_ width: CGFloat,
+                         previous: PanelLayout?) -> PanelLayout {
+        guard let previous else { return forWidth(width) }
+        switch previous {
+        case .compact:
+            return width >= 724 ? forWidth(width) : .compact
+        case .medium:
+            if width >= 1048 { return .regular }
+            if width < 676 { return .compact }
+            return .medium
+        case .regular:
+            return width < 1000 ? forWidth(width) : .regular
+        }
     }
 }

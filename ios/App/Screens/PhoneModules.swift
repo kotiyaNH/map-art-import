@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - iPhone 模块化原生界面（build 24）
+// MARK: - iPhone 模块化原生界面
 //
 // 手机不再是桌面三栏压缩版：原生 TabView（系统 Liquid Glass 底栏）
 // 四页分组，每页原生 NavigationStack + List/Form/Section，功能按模块
@@ -8,7 +8,7 @@ import SwiftUI
 //   项目页 = 打开存档模块 + 选择图片模块 + 项目概览 + 图层格模块
 //   画布页 = 画布模块（预览/点选/捏合）+ 导入生成模块
 //   属性页 = 拼图设置 + 命名 + 背包预置 + 增量 + 导入/完成导出模块
-//   设置页 = 外观/引导/说明/调试（原生 Form）
+//   设置页 = 外观/引导/说明/清空（原生 Form，调试长按版本号露出）
 // 菜单七组全部收进各页右上原生「更多」Menu，一项不丢。
 // 不自研仿原生控件：Tab/导航/列表/表单/步进/开关/滑杆/菜单全系统原生，
 // 橙线只作背景点缀（根部铺，allowsHitTesting false）。
@@ -29,8 +29,13 @@ struct PhoneRootView: View {
     @Binding var schemeChoice: Int
     @Binding var debugDisableLines: Bool
     @Binding var debugDisableOnboarding: Bool
-    @State private var tab: PhoneTab = .canvas
+    @State private var tab: PhoneTab = .project
     @State private var focusCanvas = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// iPhone 横屏：画布沉浸（藏底栏与导入模块），其余页照常。
+    private var landscapeImmersive: Bool {
+        verticalSizeClass == .compact && tab == .canvas
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -62,7 +67,7 @@ struct PhoneRootView: View {
                                        $debugDisableOnboarding)
             }
         }
-        .toolbar(focusCanvas && tab == .canvas ? .hidden : .visible,
+        .toolbar((focusCanvas || landscapeImmersive) && tab == .canvas ? .hidden : .visible,
                  for: .tabBar)
     }
 }
@@ -93,11 +98,11 @@ struct PhoneMoreMenu: View {
                 .disabled(store.sourceImage == nil || store.rotating
                           || store.busyMessage != nil)
                 Button { store.copyTemplateName() } label: {
-                    Label("复制模板名", systemImage: "doc.on.doc")
+                    Label(store.result == nil ? "复制模板名（输入的）" : "复制模板名",
+                          systemImage: "doc.on.doc")
                 }
-                .disabled(store.result == nil)
                 Button { store.resetSettings() } label: {
-                    Label("重置拼图设置",
+                    Label("重置拼图设置（含命名与预置）",
                           systemImage: "arrow.counterclockwise")
                 }
                 .disabled(store.busyMessage != nil)
@@ -121,9 +126,14 @@ struct PhoneMoreMenu: View {
                 }
                 .disabled(store.result == nil || store.busyMessage != nil)
                 Button { actions.shareOutput() } label: {
-                    Label("分享新存档", systemImage: "square.and.arrow.up")
+                    Label("分享", systemImage: "square.and.arrow.up")
                 }
                 .disabled(store.result == nil || store.busyMessage != nil)
+                if store.canInject && store.backupAvailable {
+                    Button { sheet = .done } label: {
+                        Label("恢复备份…", systemImage: "arrow.counterclockwise")
+                    }
+                }
             }
             Section("工具") {
                 Button { store.applyRecommendedGrid() } label: {
@@ -183,18 +193,20 @@ struct ProjectModulePage: View {
     var body: some View {
         NavigationStack {
             List {
-                SaveModule(store: store, actions: actions)
-                ImageModule(store: store, actions: actions)
-                OverviewModule(store: store)
+                SaveModule(store: store, ink: ink, actions: actions)
+                ImageModule(store: store, ink: ink, actions: actions)
+                OverviewModule(store: store, ink: ink)
                 Section("图层 / 地图块") {
                     TileGridView(store: store, ink: ink,
                                  selectedCol: $selectedCol,
                                  selectedRow: $selectedRow)
                     Text("已选 \(selectedRow)-\(selectedCol)（行-列）")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(ink.secondary)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(ink.window)
             .navigationTitle("项目")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -209,6 +221,7 @@ struct ProjectModulePage: View {
 /// 打开存档模块。
 struct SaveModule: View {
     @ObservedObject var store: MapArtStore
+    let ink: Ink
     let actions: ScreenActions
 
     var body: some View {
@@ -221,7 +234,7 @@ struct SaveModule: View {
             if let label = store.saveLabel {
                 Text(ScreenLabels.splitLabel(label, specCount: 3).spec)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ink.secondary)
             }
             Button { actions.openSaveFromFilesApp() } label: {
                 Label("从文件 App 打开存档…", systemImage: "folder")
@@ -233,6 +246,7 @@ struct SaveModule: View {
 /// 选择图片模块（三来源 + 旋转）。
 struct ImageModule: View {
     @ObservedObject var store: MapArtStore
+    let ink: Ink
     let actions: ScreenActions
 
     var body: some View {
@@ -247,7 +261,7 @@ struct ImageModule: View {
             if let label = store.imageLabel {
                 Text(ScreenLabels.splitLabel(label, specCount: 1).spec)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ink.secondary)
             }
             Button { store.rotateImage() } label: {
                 Label(store.rotating ? "旋转中…" : "旋转 90°",
@@ -262,6 +276,7 @@ struct ImageModule: View {
 /// 项目概览模块（拼图与命名只读汇总，改在属性页）。
 struct OverviewModule: View {
     @ObservedObject var store: MapArtStore
+    let ink: Ink
 
     var body: some View {
         Section("项目概览") {
@@ -296,6 +311,7 @@ struct CanvasModulePage: View {
     @Binding var zoom: CGFloat
     @Binding var baseZoom: CGFloat
     @Binding var focusCanvas: Bool
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         NavigationStack {
@@ -304,7 +320,7 @@ struct CanvasModulePage: View {
                             selectedCol: $selectedCol,
                             selectedRow: $selectedRow,
                             zoom: $zoom, baseZoom: $baseZoom)
-                if !focusCanvas {
+                if !focusCanvas && verticalSizeClass != .compact {
                     ImportModule(store: store, ink: ink, actions: actions)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -314,6 +330,8 @@ struct CanvasModulePage: View {
                              || store.saveLabel != nil
                              ? store.effectiveArtName : "画布")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(verticalSizeClass == .compact ? .hidden : .visible,
+                     for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -348,7 +366,7 @@ struct ImportModule: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let missing = missingHint {
+            if let missing = store.importHint {
                 Text(missing)
                     .font(.footnote)
                     .foregroundStyle(ink.amberText)
@@ -358,9 +376,9 @@ struct ImportModule: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("预计增量")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(store.estimate < 0 ? "—"
-                         : "+\(fmtBytes(store.estimate))")
+                        .foregroundStyle(ink.secondary)
+                    Text(store.estimate == -1 ? "—"
+                         : fmtSignedBytes(store.estimate))
                         .font(.headline)
                         .foregroundStyle(ink.accent)
                 }
@@ -377,19 +395,6 @@ struct ImportModule: View {
         }
     }
 
-    private var missingHint: String? {
-        if store.busyMessage != nil { return nil }
-        var missing: [String] = []
-        if store.saveLabel == nil { missing.append("打开存档") }
-        if store.sourceImage == nil { missing.append("选择图片") }
-        if !missing.isEmpty {
-            return "还差：" + missing.joined(separator: "、")
-                + "，齐了就能导入生成。"
-        }
-        if store.rotating { return "正在旋转图片，等一下再导入。" }
-        if !store.previewReady { return "预览计算中，算好就能导入生成。" }
-        return nil
-    }
 }
 
 // MARK: - 属性页（拼图设置 / 命名 / 背包预置 / 增量 / 完成导出模块）
@@ -404,17 +409,19 @@ struct PropertyModulePage: View {
         NavigationStack {
             Form {
                 PuzzleSettingsModule(store: store)
-                NamingModule(store: store)
+                NamingModule(store: store, ink: ink)
                 Section("背包预置") {
                     PresetSection(store: store, ink: ink)
                         .listRowInsets(EdgeInsets())
                 }
-                EstimateModule(store: store)
+                EstimateModule(store: store, ink: ink)
                 Section {
                     ImportModule(store: store, ink: ink, actions: actions)
                 }
-                ExportModule(store: store, actions: actions, sheet: $sheet)
+                ExportModule(store: store, ink: ink, actions: actions, sheet: $sheet)
             }
+            .scrollContentBackground(.hidden)
+            .background(ink.window)
             .navigationTitle("属性")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -430,8 +437,26 @@ struct PropertyModulePage: View {
 struct ChoiceRows<T: Hashable>: View {
     let options: [(T, String)]
     @Binding var selection: T
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        if dynamicTypeSize >= .accessibility1 {
+            // 大字体分段会截断，回勾选行。
+            checkRows
+        } else {
+            Picker("", selection: $selection) {
+                ForEach(options, id: \.1) { option in
+                    Text(option.1).tag(option.0)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(minHeight: 44)
+        }
+    }
+
+    private var checkRows: some View {
         ForEach(options, id: \.1) { option in
             Button {
                 Haptics.selection()
@@ -443,7 +468,7 @@ struct ChoiceRows<T: Hashable>: View {
                     Spacer()
                     if selection == option.0 {
                         Image(systemName: "checkmark")
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Palette.accent(colorScheme))
                             .fontWeight(.semibold)
                     }
                 }
@@ -508,6 +533,7 @@ struct PuzzleSettingsModule: View {
 /// 命名模块（模板名/画名 + 校验提示）。
 struct NamingModule: View {
     @ObservedObject var store: MapArtStore
+    let ink: Ink
 
     var body: some View {
         Section("命名") {
@@ -521,15 +547,15 @@ struct NamingModule: View {
             if let nameError = store.templateNameError {
                 Text(nameError)
                     .font(.caption)
-                    .foregroundStyle(Color.red)
+                    .foregroundStyle(ink.danger)
             } else if store.pendingMatches {
                 Text("已写入存档副本，再点导入只重新打包")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ink.secondary)
             } else if store.templateNameTaken {
                 Text("存档里已有同名模板，换个名字")
                     .font(.caption)
-                    .foregroundStyle(Color.red)
+                    .foregroundStyle(ink.danger)
             }
             LabeledContent("地图画名") {
                 TextField("海报1", text: $store.artName)
@@ -539,11 +565,11 @@ struct NamingModule: View {
             }
             Text("每张自动编号 \(ScreenLabels.numberingRange(w: store.gridW, h: store.gridH))（行-列）")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ink.secondary)
             if let nameError = store.artNameError {
                 Text(nameError)
                     .font(.caption)
-                    .foregroundStyle(Color.red)
+                    .foregroundStyle(ink.danger)
             }
         }
     }
@@ -552,27 +578,28 @@ struct NamingModule: View {
 /// 增量模块（预计/实际/去重/预置结果）。
 struct EstimateModule: View {
     @ObservedObject var store: MapArtStore
+    let ink: Ink
 
     var body: some View {
         Section("增量") {
             LabeledContent("预计增量",
                            value: store.sourceImage == nil ? "—"
-                               : store.estimate < 0 ? "计算中…"
-                               : "+\(fmtBytes(store.estimate))"
+                               : store.estimate == -1 ? "计算中…"
+                               : fmtSignedBytes(store.estimate)
                                    + (store.backing == .none
                                       ? "" : "（含背板）"))
-            LabeledContent("实际增量",
+            LabeledContent("上次实际增量",
                            value: store.result.map {
-                               "+\(fmtBytes($0.dbDeltaBytes))"
+                               fmtSignedBytes($0.dbDeltaBytes)
                            } ?? "—")
             if let result = store.result {
                 Text("地图记录：新建 \(result.newMapCount) 条 · 复用 \(result.reusedMapCount) 条")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ink.secondary)
                 if result.inventoryPreset.enabled {
                     Text("背包预置：\(result.inventoryPreset.summary)")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(ink.secondary)
                 }
             }
         }
@@ -582,6 +609,7 @@ struct EstimateModule: View {
 /// 完成导出模块（保存/分享/完成信息/复制模板名）。
 struct ExportModule: View {
     @ObservedObject var store: MapArtStore
+    let ink: Ink
     let actions: ScreenActions
     @Binding var sheet: InfoSheet?
 
@@ -598,7 +626,7 @@ struct ExportModule: View {
             }
             .disabled(store.result == nil || store.busyMessage != nil)
             Button { actions.shareOutput() } label: {
-                Label("分享新存档", systemImage: "square.and.arrow.up")
+                Label("分享", systemImage: "square.and.arrow.up")
             }
             .disabled(store.result == nil || store.busyMessage != nil)
             if store.result != nil {
@@ -611,7 +639,7 @@ struct ExportModule: View {
             }
             Text("导入只写存档副本。完成页可选导出格式（网易加密 / 解密 zip / .mcworld，默认跟随导入格式）；默认另外导出、原存档不动，应用文件区的存档也可直接注入（先备份 .bak）。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ink.secondary)
         }
     }
 }
@@ -626,6 +654,7 @@ struct SettingsModulePage: View {
     @Binding var schemeChoice: Int
     @Binding var debugDisableLines: Bool
     @Binding var debugDisableOnboarding: Bool
+    @State private var showDebug = false
 
     var body: some View {
         NavigationStack {
@@ -653,10 +682,12 @@ struct SettingsModulePage: View {
                         Label("去重说明", systemImage: "square.on.square")
                     }
                 }
-                Section("调试二分（闪退定位）") {
-                    Toggle("禁用橙线背景", isOn: $debugDisableLines)
-                    Toggle("禁用开屏引导自动弹出",
-                           isOn: $debugDisableOnboarding)
+                if showDebug {
+                    Section("调试开关") {
+                        Toggle("禁用开屏橙线", isOn: $debugDisableLines)
+                        Toggle("禁用开屏引导自动弹出",
+                               isOn: $debugDisableOnboarding)
+                    }
                 }
                 Section {
                     Button(role: .destructive) {
@@ -669,10 +700,15 @@ struct SettingsModulePage: View {
                 Section {
                     Text("地图画导入 v\(MapArtStore.appVersion)")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
+                        .foregroundStyle(ink.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture { showDebug.toggle() }
+                        .accessibilityHint("长按显示调试开关")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(ink.window)
             .navigationTitle("设置")
         }
     }

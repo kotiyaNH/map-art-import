@@ -12,11 +12,11 @@ struct ProjectPanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 Text("项目")
                     .font(.system(.headline, design: .serif).weight(.semibold))
                     .foregroundStyle(ink.secondary)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     treeRow(icon: "archivebox",
                             text: store.saveLabel.map {
                                 "存档  \(ScreenLabels.splitLabel($0, specCount: 3).name)"
@@ -64,7 +64,7 @@ struct ProjectPanel: View {
                     .font(.caption)
                     .foregroundStyle(ink.secondary)
             }
-            .padding(14)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.interactively)
@@ -73,7 +73,7 @@ struct ProjectPanel: View {
 
     private func treeLabel(icon: String, text: String,
                            highlighted: Bool) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             Image(systemName: icon)
                 .font(.caption)
                 .foregroundStyle(highlighted ? ink.accent : ink.secondary)
@@ -86,9 +86,9 @@ struct ProjectPanel: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
-        .frame(minHeight: 38)
+        .frame(minHeight: 44)
         .background(highlighted ? ink.accentBg : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
     }
 
@@ -101,7 +101,7 @@ struct ProjectPanel: View {
     }
 
     private func treeGroupTitle(_ text: String) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             Image(systemName: "folder")
                 .font(.caption)
                 .foregroundStyle(ink.secondary)
@@ -133,55 +133,63 @@ struct TileGridView: View {
     @Binding var selectedCol: Int
     @Binding var selectedRow: Int
 
-    /// 图层格：W≤6 显示行-列字、W>10 间距 2/圆角 3，选中深橙白字。
+    /// 图层格：每格最小 44×44pt 横向滑动不压小，选中自动滚入；
+    /// W>6 格内只显列号，完整行-列在格下方与无障碍标签里。
     var body: some View {
-        let gridSpacing: CGFloat = store.gridW > 10 ? 2 : 4
-        let showText = store.gridW <= 6
-        let corner: CGFloat = store.gridW > 10 ? 3 : 6
-        let columns = Array(
-            repeating: GridItem(.flexible(minimum: 8), spacing: gridSpacing),
-            count: max(1, store.gridW))
-        return LazyVGrid(columns: columns, spacing: gridSpacing) {
-            ForEach(0..<(store.gridW * store.gridH), id: \.self) { index in
-                let col = index % store.gridW + 1
-                let row = index / store.gridW + 1
-                let selected = col == selectedCol && row == selectedRow
-                Button {
-                    Haptics.selection()
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                        selectedCol = col
-                        selectedRow = row
-                    }
-                } label: {
-                    Group {
-                        if store.gridW <= 5 {
-                            tileText(row: row, col: col, showText: showText,
-                                     selected: selected, size: 10)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        } else {
-                            tileText(row: row, col: col, showText: showText,
-                                     selected: selected, size: 9)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .aspectRatio(1, contentMode: .fit)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(1...max(1, store.gridH), id: \.self) { row in
+                        HStack(spacing: 8) {
+                            ForEach(1...max(1, store.gridW), id: \.self) { col in
+                                tile(row: row, col: col)
+                            }
                         }
                     }
-                    .background(selected ? ink.primary
-                                : ink.accent.opacity(
-                                    0.16 + 0.07 * Double((col + row) % 3)),
-                                in: RoundedRectangle(cornerRadius: corner,
-                                                     style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: corner,
-                                              style: .continuous)
-                        .stroke(selected ? ink.accent : ink.border,
-                                lineWidth: selected ? 2
-                                    : (store.gridW > 10 ? 0.5 : 1)))
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("地图块 \(row)-\(col)")
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .padding(.vertical, 4)
+            }
+            .onChange(of: selectedCol) { _, _ in
+                withAnimation { proxy.scrollTo("\(selectedRow)-\(selectedCol)",
+                                               anchor: .center) }
+            }
+            .onChange(of: selectedRow) { _, _ in
+                withAnimation { proxy.scrollTo("\(selectedRow)-\(selectedCol)",
+                                               anchor: .center) }
             }
         }
+    }
+
+    private func tile(row: Int, col: Int) -> some View {
+        let selected = col == selectedCol && row == selectedRow
+        return Button {
+            Haptics.selection()
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                selectedCol = col
+                selectedRow = row
+            }
+        } label: {
+            Text(store.gridW > 6 ? "\(col)" : "\(row)-\(col)")
+                .font(.system(size: 11,
+                              weight: selected ? .bold : .regular))
+                .lineLimit(1)
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .frame(width: 44, height: 44)
+                .background(selected ? ink.primary
+                            : ink.accent.opacity(
+                                0.16 + 0.07 * Double((col + row) % 3)),
+                            in: RoundedRectangle(cornerRadius: 12,
+                                                 style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12,
+                                          style: .continuous)
+                    .stroke(selected ? ink.accent : ink.border,
+                            lineWidth: selected ? 2 : 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .id("\(row)-\(col)")
+        .accessibilityLabel("地图块 行 \(row) 列 \(col)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func tileText(row: Int, col: Int, showText: Bool,
@@ -210,17 +218,15 @@ struct PropertyPanel: View {
                 PropertyRow(ink: ink, label: "宽（块）") {
                     CompactStepper(value: $store.gridW, label: "宽")
                 }
-                // 只有宽有滑杆，高没有；与宽步进双向同步
-                PropertyRow(ink: ink, label: "宽滑杆") {
-                    Slider(value: Binding(
+                // 宽滑杆整宽一行（不重复标题），与宽步进双向同步
+                Slider(value: Binding(
                         get: { Double(store.gridW) },
                         set: { store.gridW = Int($0.rounded()) }),
                            in: 1...16, step: 1)
                         .tint(ink.accent)
                         .frame(minHeight: 44)
                         .accessibilityLabel("宽滑杆")
-                        .accessibilityValue("\(store.gridW) 块")
-                }
+                    .accessibilityValue("\(store.gridW) 块")
                 PropertyRow(ink: ink, label: "高（块）") {
                     CompactStepper(value: $store.gridH, label: "高")
                 }
@@ -270,15 +276,15 @@ struct PropertyPanel: View {
                 PropertyRow(ink: ink, label: "预计增量") {
                     ReadOnlyField(ink: ink,
                                   text: store.sourceImage == nil ? "—"
-                                      : store.estimate < 0 ? "计算中…"
-                                      : "+\(fmtBytes(store.estimate))"
+                                      : store.estimate == -1 ? "计算中…"
+                                      : fmtSignedBytes(store.estimate)
                                           + (store.backing == .none
                                              ? "" : "（含背板）"))
                 }
-                PropertyRow(ink: ink, label: "实际增量") {
+                PropertyRow(ink: ink, label: "上次实际增量") {
                     ReadOnlyField(ink: ink,
                                   text: store.result.map {
-                                      "+\(fmtBytes($0.dbDeltaBytes))"
+                                      fmtSignedBytes($0.dbDeltaBytes)
                                   } ?? "—")
                 }
                 if let result = store.result {
@@ -292,12 +298,12 @@ struct PropertyPanel: View {
                                       ? ink.secondary : ink.amberText)
                     }
                 }
-                if let missing = missingHint {
+                if let missing = store.importHint {
                     Text(missing)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(ink.amberText)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
+                        .padding(12)
                         .background(ink.amberBg,
                                     in: RoundedRectangle(cornerRadius: 12,
                                                          style: .continuous))
@@ -332,7 +338,7 @@ struct PropertyPanel: View {
                     .font(.caption)
                     .foregroundStyle(ink.secondary)
             }
-            .padding(14)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.interactively)
@@ -341,18 +347,6 @@ struct PropertyPanel: View {
                    value: store.adapt)
     }
 
-    private var missingHint: String? {
-        if store.busyMessage != nil { return nil }
-        var missing: [String] = []
-        if store.saveLabel == nil { missing.append("打开存档") }
-        if store.sourceImage == nil { missing.append("选择图片") }
-        if !missing.isEmpty {
-            return "还差：" + missing.joined(separator: "、") + "，齐了就能导入生成。"
-        }
-        if store.rotating { return "正在旋转图片，等一下再导入。" }
-        if !store.previewReady { return "预览计算中，算好就能导入生成。" }
-        return nil
-    }
 }
 
 /// 背包预置方块：总开关（默认关）、10 种方块 3 列胶囊、结构名
@@ -390,9 +384,9 @@ struct PresetSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("背包预置方块")
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("背包预置方块（可选）")
                         .font(.subheadline.weight(.semibold))
                     Text("开启后导入时写入玩家背包，默认关")
                         .font(.caption)
@@ -421,9 +415,9 @@ struct PresetSection: View {
         Text("方块类型")
             .font(.footnote.weight(.semibold))
             .foregroundStyle(ink.secondary)
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             ForEach(Array(blockRows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ForEach(row, id: \.id) { block in
                         Button {
                             Haptics.selection()
@@ -453,13 +447,13 @@ struct PresetSection: View {
             }
         }
         if store.presetBlockId == "minecraft:structure_block" {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("结构名（默认填本次模板名）")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(ink.secondary)
                 NameField(ink: ink, placeholder: "mapart:海报1",
                           text: structureBinding, noCapitalize: true)
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Text("跟随模板名")
                         .font(.footnote)
                         .foregroundStyle(ink.secondary)
@@ -484,11 +478,11 @@ struct PresetSection: View {
             CompactStepper(value: $store.presetCount, label: "数量",
                        maxValue: 64, unit: "个")
         }
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("放进哪一格（点选，背包满也替换该格）")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(ink.secondary)
-            Text("上 27 格是背包，下 9 格是快捷栏；格子可左右滑动。")
+            Text("上三行是背包 1–27，下行是快捷栏 1–9；格子可左右滑动。")
                 .font(.caption)
                 .foregroundStyle(ink.secondary)
             presetSlotGrid
@@ -501,7 +495,7 @@ struct PresetSection: View {
         }
         .foregroundStyle(ink.amberText)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .padding(12)
         .background(ink.amberBg,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -511,7 +505,7 @@ struct PresetSection: View {
     private var presetSlotGrid: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     slotRow(Array(9..<18))
                     slotRow(Array(18..<27))
                     slotRow(Array(27..<36))
@@ -536,7 +530,7 @@ struct PresetSection: View {
     }
 
     private func slotRow(_ slots: [Int]) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             ForEach(slots, id: \.self) { slot in
                 let selected = store.presetSlot == slot
                 Button {
@@ -546,17 +540,17 @@ struct PresetSection: View {
                     Text(selected
                          ? MapArtEngine.InventoryPreset.shortLabel(
                             for: store.presetBlockId)
-                         : "\(slot)")
+                         : "\(slot < 9 ? slot + 1 : slot - 8)")
                         .font(selected ? .subheadline.weight(.bold) : .footnote)
                         .foregroundStyle(selected ? Color.white : ink.secondary)
                         .frame(width: 44, height: 44)
                         .background(selected ? ink.primary : ink.field,
-                                    in: RoundedRectangle(cornerRadius: 10,
+                                    in: RoundedRectangle(cornerRadius: 12,
                                                          style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10,
+                        .overlay(RoundedRectangle(cornerRadius: 12,
                                                   style: .continuous)
                             .stroke(ink.border, lineWidth: 1))
-                        .contentShape(RoundedRectangle(cornerRadius: 10,
+                        .contentShape(RoundedRectangle(cornerRadius: 12,
                                                        style: .continuous))
                 }
                 .buttonStyle(.plain)

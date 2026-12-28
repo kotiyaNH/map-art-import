@@ -2,8 +2,8 @@ import SwiftUI
 
 // MARK: - 应用文件区浏览器（从零重写）
 //
-// 三模式：打开存档 / 选择图片 / 保存副本。沙盒范围只浏览五根
-// （应用文件区/导入的存档/导入的图片/导出/临时区）；外部文件经系统
+// 三模式：打开存档 / 选择图片 / 保存副本。只浏览应用文件区四根
+// （应用文件区/导入的存档/导入的图片/导出）；外部文件经系统
 // 选择器导入一次后副本在此。标题栏三键（— 收起保留位置、▢ 半屏/
 // 全屏、✕ 关闭清位置）、面包屑、搜索、快速访问侧栏/chips、详细信息
 // 列表列头排序、类型过滤、长按删除、底部文件名+打开/保存校验与
@@ -38,7 +38,8 @@ struct FileBrowserView: View {
     @Binding var lastDir: String?
     var saveSource: URL?
     var onOpen: ((URL) -> Void)?
-    var onSaved: (() -> Void)?
+    var onSaved: ((URL) -> Void)?
+    var protectedPaths: Set<String> = []
     var onSaveToFilesApp: (() -> Void)?
     var onShare: (() -> Void)?
     let onClose: () -> Void
@@ -48,6 +49,7 @@ struct FileBrowserView: View {
     @State private var currentDir: URL
     @State private var entries: [BrowserEntry] = []
     @State private var loading = true
+    @State private var scanFailed = false
     @State private var loadGeneration = 0
     @State private var selectedPath: String?
     @State private var searchText = ""
@@ -68,7 +70,8 @@ struct FileBrowserView: View {
          lastDir: Binding<String?>,
          saveSource: URL? = nil,
          onOpen: ((URL) -> Void)? = nil,
-         onSaved: (() -> Void)? = nil,
+         onSaved: ((URL) -> Void)? = nil,
+         protectedPaths: Set<String> = [],
          onSaveToFilesApp: (() -> Void)? = nil,
          onShare: (() -> Void)? = nil,
          onClose: @escaping () -> Void) {
@@ -77,6 +80,7 @@ struct FileBrowserView: View {
         self.saveSource = saveSource
         self.onOpen = onOpen
         self.onSaved = onSaved
+        self.protectedPaths = protectedPaths
         self.onSaveToFilesApp = onSaveToFilesApp
         self.onShare = onShare
         self.onClose = onClose
@@ -112,13 +116,13 @@ struct FileBrowserView: View {
 
     private var defaultTypeLabel: String {
         switch mode {
-        case .openSave, .saveCopy: return "存档文件 (*.zip;*.mcworld)"
+        case .openSave, .saveCopy: return "存档文件"
         case .openImage: return "图片文件"
         }
     }
 
     private var typeFilterLabel: String {
-        typeFilter == 1 ? "所有文件 (*.*)" : defaultTypeLabel
+        typeFilter == 1 ? "所有文件" : defaultTypeLabel
     }
 
     // MARK: 主体
@@ -178,23 +182,25 @@ struct FileBrowserView: View {
             case .overwrite(let dest):
                 Alert(title: Text("覆盖已有文件？"),
                       message: Text("「\(dest.lastPathComponent)」已经存在，保存会覆盖它。"),
-                      primaryButton: .destructive(Text("覆盖")) {
+                      primaryButton: .cancel(Text("取消")),
+                      secondaryButton: .destructive(Text("覆盖")) {
                           performSave(to: dest)
-                      },
-                      secondaryButton: .cancel(Text("取消")))
+                      })
             case .deleteFile(let entry):
-                Alert(title: Text("删除这个文件？"),
-                      message: Text("「\(entry.name)」会从应用文件区删除，不能恢复。"),
-                      primaryButton: .destructive(Text("删除")) {
+                Alert(title: Text(entry.isDirectory ? "删除这个文件夹？" : "删除这个文件？"),
+                      message: Text(deleteMessage(entry)),
+                      primaryButton: .cancel(Text("取消")),
+                      secondaryButton: .destructive(Text("删除")) {
                           performDelete(entry)
-                      },
-                      secondaryButton: .cancel(Text("取消")))
+                      })
             }
         }
         .onAppear {
             lastDir = currentDir.path
             load()
         }
+        .onChange(of: searchText) { _, _ in clearInvisibleSelection() }
+        .onChange(of: typeFilter) { _, _ in clearInvisibleSelection() }
         .onChange(of: currentDir) { _, newDir in
             // 换目录清搜索/选中/错误；保存模式保留文件名
             lastDir = newDir.path
@@ -206,10 +212,17 @@ struct FileBrowserView: View {
         }
     }
 
+    private func clearInvisibleSelection() {
+        if let selectedPath,
+           !visibleEntries.contains(where: { $0.url.path == selectedPath }) {
+            self.selectedPath = nil
+        }
+    }
+
     // MARK: 标题栏三键（都是真功能）
 
     private func titleBar(narrow: Bool) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: mode == .openImage ? "photo" : "archivebox")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ink.accent)
@@ -259,7 +272,7 @@ struct FileBrowserView: View {
                     searchField
                 }
             } else {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     breadcrumbBar
                     searchField.frame(width: 250)
                 }
@@ -287,7 +300,7 @@ struct FileBrowserView: View {
             .accessibilityLabel("上一级文件夹")
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 4) {
                         ForEach(Array(breadcrumb.enumerated()),
                                 id: \.offset) { index, crumb in
                             if index > 0 {
@@ -325,17 +338,17 @@ struct FileBrowserView: View {
         .padding(.horizontal, 6)
         .frame(minHeight: 44)
         .background(ink.field,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .stroke(ink.separator, lineWidth: 1))
     }
 
     private var searchField: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.footnote)
                 .foregroundStyle(ink.secondary)
-            TextField("搜索", text: $searchText)
+            TextField("搜索当前文件夹", text: $searchText)
                 .onChange(of: searchText) { _, value in
                     if value.count > 256 {
                         searchText = String(value.prefix(256))
@@ -397,7 +410,7 @@ struct FileBrowserView: View {
 
     private func sidebar(width: CGFloat) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("快速访问")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(ink.secondary)
@@ -424,20 +437,20 @@ struct FileBrowserView: View {
                         .padding(.horizontal, 10)
                         .frame(minHeight: 44)
                         .background(active ? ink.selectedBg : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 10,
+                                    in: RoundedRectangle(cornerRadius: 12,
                                                          style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(active ? .isSelected : [])
                 }
-                Text("沙盒限制：只能浏览应用自己的文件区。外部存档/图片先经系统选择器导入一次，副本会存到这里。")
+                Text("只能浏览应用自己的文件区。外部存档/图片先经系统选择器导入一次，副本会存到这里。")
                     .font(.caption)
                     .foregroundStyle(ink.secondary)
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(width: width)
@@ -563,7 +576,7 @@ struct FileBrowserView: View {
                 sortAscending = true
             }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
                 if alignment == .trailing { Spacer(minLength: 0) }
                 Text(title)
                     .font(.caption.weight(.semibold))
@@ -592,15 +605,34 @@ struct FileBrowserView: View {
                 Text("正在读取文件夹…").foregroundStyle(ink.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if scanFailed {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 36))
+                    .foregroundStyle(ink.danger)
+                Text("这个文件夹读不出来").foregroundStyle(ink.secondary)
+                Button("回默认文件夹") {
+                    currentDir = mode == .openImage
+                        ? AppFiles.importedImages
+                        : (mode == .saveCopy ? AppFiles.exports
+                           : AppFiles.importedSaves)
+                }
+                .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                            foreground: .primary,
+                                            border: ink.separator))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if visibleEntries.isEmpty {
             ScrollView {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     Image(systemName: "folder")
                         .font(.system(size: 36))
                         .foregroundStyle(ink.secondary)
-                    Text(searchText.isEmpty
-                         ? "这个文件夹是空的" : "没有符合条件的文件")
+                    Text(!searchText.isEmpty ? "搜索没有结果"
+                         : (entries.isEmpty ? "这个文件夹是空的"
+                            : "没有符合当前类型的文件，试试切到「所有文件」"))
                         .foregroundStyle(ink.secondary)
+                        .multilineTextAlignment(.center)
                     if searchText.isEmpty && mode == .openSave {
                         Text("外部存档先用「文件 → 从文件 App 打开存档」导入一次，副本会出现在这里。")
                             .font(.footnote)
@@ -620,7 +652,7 @@ struct FileBrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LazyVStack(spacing: 1) {
+                LazyVStack(spacing: 4) {
                     ForEach(visibleEntries) { entry in
                         fileRow(entry, narrow: narrow)
                     }
@@ -681,12 +713,19 @@ struct FileBrowserView: View {
             .padding(.horizontal, 8)
             .frame(minHeight: 44)
             .background(selected ? ink.selectedBg : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 10,
+                        in: RoundedRectangle(cornerRadius: 12,
                                              style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            // 双击确认只限打开模式；保存模式双击不进覆盖确认。
+            guard mode != .saveCopy, !entry.isDirectory else { return }
+            selectedPath = entry.url.path
+            fileName = entry.name
+            confirmPrimary()
+        })
         .contextMenu {
             if entry.isDirectory {
                 Button("打开文件夹") { currentDir = entry.url }
@@ -703,6 +742,15 @@ struct FileBrowserView: View {
                 }
             }
         }
+        .accessibilityAction(named: "文件操作") {
+            if entry.isDirectory {
+                currentDir = entry.url
+            } else if mode != .saveCopy {
+                selectedPath = entry.url.path
+                fileName = entry.name
+                confirmPrimary()
+            }
+        }
     }
 
     private func entryIcon(_ entry: BrowserEntry) -> String {
@@ -717,7 +765,7 @@ struct FileBrowserView: View {
     }
 
     /// 只能删应用文件区（Documents）里的普通文件/文件夹：
-    /// 根目录本身、临时区、当前导出源文件都不给删。
+    /// 根目录本身、当前导出源文件都不给删。
     private func canDelete(_ entry: BrowserEntry) -> Bool {
         let docs = AppFiles.documents.path
         guard entry.url.path.hasPrefix(docs + "/") else { return false }
@@ -725,13 +773,27 @@ struct FileBrowserView: View {
             return false
         }
         if let saveSource, saveSource.path == entry.url.path { return false }
+        // 当前原存档/注入目标/当前导出禁删。
+        if protectedPaths.contains(entry.url.path) { return false }
         return true
+    }
+
+    private func deleteMessage(_ entry: BrowserEntry) -> String {
+        if entry.isDirectory {
+            let count = (try? FileManager.default
+                .contentsOfDirectory(atPath: entry.url.path))?.count ?? 0
+            return "「\(entry.name)」和里面全部 \(count) 项会一起删除，不能恢复。"
+        }
+        if entry.name.hasSuffix(".bak") {
+            return "「\(entry.name)」是注入前的备份，删了就不能用它恢复原存档。确定删除？"
+        }
+        return "「\(entry.name)」会从应用文件区删除，不能恢复。"
     }
 
     // MARK: 底部：文件名 + 类型过滤 + 打开/保存/取消
 
     private func footer(narrow: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.circle.fill")
                     .font(.footnote.weight(.medium))
@@ -740,7 +802,7 @@ struct FileBrowserView: View {
             // 窄屏：文件名一行、类型一行、操作按钮一行，互不挤压
             if narrow {
                 fileNameRow
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     typeFilterMenu
                     Spacer(minLength: 0)
                 }
@@ -750,16 +812,16 @@ struct FileBrowserView: View {
                         Spacer(minLength: 0)
                     }
                 }
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Spacer(minLength: 0)
                     primaryButtons(narrow: true)
                 }
             } else {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     fileNameRow
                     typeFilterMenu
                 }
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     if mode == .saveCopy {
                         saveExtraButtons
                     }
@@ -771,10 +833,11 @@ struct FileBrowserView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .barSurface(border: ink.separator, edge: .top)
+        .safeAreaPadding(.bottom, 8)
     }
 
     private var fileNameRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Text("文件名:")
                 .font(.footnote)
                 .foregroundStyle(ink.secondary)
@@ -819,13 +882,13 @@ struct FileBrowserView: View {
                 typeFilter = 1
             } label: {
                 if typeFilter == 1 {
-                    Label("所有文件 (*.*)", systemImage: "checkmark")
+                    Label("所有文件", systemImage: "checkmark")
                 } else {
-                    Text("所有文件 (*.*)")
+                    Text("所有文件")
                 }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text(typeFilterLabel)
                     .font(.footnote)
                     .foregroundStyle(Color.primary)
@@ -868,18 +931,18 @@ struct FileBrowserView: View {
 
     @ViewBuilder
     private func primaryButtons(narrow: Bool) -> some View {
-        Button(mode == .saveCopy ? "保存" : "打开") { confirmPrimary() }
-            .buttonStyle(ProButtonStyle(background: ink.primary,
-                                        foreground: .white,
-                                        border: .clear,
-                                        horizontalPadding: narrow ? 22 : 28))
-            .disabled(!primaryEnabled)
         Button("取消") { onClose() }
             .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
                                         foreground: .primary,
                                         border: ink.separator,
                                         horizontalPadding: narrow ? 20 : 24))
             .disabled(browserBusy)
+        Button(mode == .saveCopy ? "保存" : "打开") { confirmPrimary() }
+            .buttonStyle(ProButtonStyle(background: ink.primary,
+                                        foreground: .white,
+                                        border: .clear,
+                                        horizontalPadding: narrow ? 22 : 28))
+            .disabled(!primaryEnabled)
     }
 
     private var primaryEnabled: Bool {
@@ -968,14 +1031,26 @@ struct FileBrowserView: View {
             errorText = "文件名不能带 / \\ : * ? \" < > | 和控制字符。"
             return
         }
-        // 后缀口径：无扩展名补 .zip、以 . 结尾补 zip、已有扩展名原样保留
+        // 后缀口径：无扩展名补当前格式扩展名；zip↔mcworld 互改
+        // 会让后缀骗人（内容格式不变），阻止并说明；其它后缀改回。
+        let currentExt = saveSource.pathExtension.lowercased()
+        let typedExt = (typed as NSString).pathExtension.lowercased()
         let name: String
-        if !typed.contains(".") {
-            name = typed + ".zip"
-        } else if typed.hasSuffix(".") {
-            name = typed + "zip"
-        } else {
+        if typedExt.isEmpty {
+            name = typed.hasSuffix(".")
+                ? typed + currentExt : typed + "." + currentExt
+        } else if typedExt == currentExt {
             name = typed
+        } else if ["zip", "mcworld"].contains(typedExt) {
+            errorText = "内容是 .\(currentExt) 格式，改成 .\(typedExt) 后缀不会改变内容格式，反而会打不开。已改回 .\(currentExt)。"
+            fileName = (typed as NSString).deletingPathExtension
+                + "." + currentExt
+            return
+        } else {
+            errorText = "存档只能存成 .\(currentExt)，已把后缀改回 .\(currentExt)，再点一次保存。"
+            fileName = (typed as NSString).deletingPathExtension
+                + "." + currentExt
+            return
         }
         if name.utf8.count > 240 {
             errorText = "文件名太长了，缩短一点再保存。"
@@ -1036,8 +1111,8 @@ struct FileBrowserView: View {
             browserBusy = false
             if ok {
                 Haptics.success()
-                onSaved?()
                 onClose()
+                onSaved?(dest)
             } else {
                 errorText = "保存失败：这个位置可能没有写入权限，换个文件夹试试。"
             }
@@ -1073,7 +1148,8 @@ struct FileBrowserView: View {
                 Self.scan(dir)
             }.value
             guard generation == loadGeneration else { return }
-            entries = scanned
+            scanFailed = scanned == nil
+            entries = scanned ?? []
             loading = false
             if let selectedPath,
                !scanned.contains(where: { $0.url.path == selectedPath }) {
@@ -1082,12 +1158,12 @@ struct FileBrowserView: View {
         }
     }
 
-    private nonisolated static func scan(_ dir: URL) -> [BrowserEntry] {
+    private nonisolated static func scan(_ dir: URL) -> [BrowserEntry]? {
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey,
                                       .contentModificationDateKey]
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles]) else { return [] }
+            options: [.skipsHiddenFiles]) else { return nil }
         return urls.map { url in
             let values = try? url.resourceValues(forKeys: Set(keys))
             let isDir = values?.isDirectory ?? false

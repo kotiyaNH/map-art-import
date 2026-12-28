@@ -5,7 +5,7 @@ import UIKit
 
 // MARK: - 对外信息快照（Views 只读展示用）
 
-/// 已选存档的展示信息（格式按 db 魔数自动识别，不看后缀）。
+/// 已选存档的展示信息（格式自动识别，不看后缀）。
 struct SaveSelection {
     let name: String
     let format: SaveFormat
@@ -76,6 +76,7 @@ private struct LoadedSave {
     let packBytes: Int64
     let format: SaveFormat
     let key: [UInt8]?
+    let archiveFailed: Bool
 }
 
 @MainActor
@@ -118,7 +119,17 @@ final class MapArtStore: ObservableObject {
     // MARK: 导出状态
 
     /// 完成页导出格式三选一，默认跟随导入格式，可改选后重新打包。
-    @Published var exportFormat: SaveFormat = .decryptedZip
+    @Published var exportFormat: SaveFormat = .decryptedZip {
+        didSet {
+            guard oldValue != exportFormat else { return }
+            // 改格式后旧保存/分享/注入标记不再代表当前格式产物。
+            exportSaved = false
+            shared = false
+            injected = false
+            restoredBackup = false
+            exportMessage = nil
+        }
+    }
     /// 写到哪里：默认另外导出；直接注入仅应用文件区内文件可选。
     @Published var writeMode: SaveWriteMode = .exportCopy
     /// 当前 outputURL 实际打包的格式（与 exportFormat 不同要重打包）。
@@ -130,6 +141,10 @@ final class MapArtStore: ObservableObject {
     @Published var exportSaved = false
     @Published var shared = false
     @Published private(set) var injected = false
+    /// 已用 .bak 恢复原存档（完成页状态行据此显示「已恢复」）。
+    @Published private(set) var restoredBackup = false
+    /// 非阻断提示（归档失败等）：根界面以提示条显示，不冒充错误。
+    @Published var noticeMessage: String?
     /// 原存档旁有没有 .bak 备份（恢复备份入口据此显示）。
     @Published private(set) var backupAvailable = false
     /// 完成页内联反馈（完成页打开时根 alert 弹不出来放这里）。
@@ -142,10 +157,20 @@ final class MapArtStore: ObservableObject {
     /// 只有应用文件区内的文件能直接注入；外部文件为 false 置灰。
     var canInject: Bool { sourceFileURL != nil }
     var injectTargetName: String? { sourceFileURL?.lastPathComponent }
+    /// 文件浏览器禁删：当前原存档/注入目标与当前导出文件。
+    var protectedFilePaths: Set<String> {
+        var paths: Set<String> = []
+        if let sourceFileURL { paths.insert(sourceFileURL.path) }
+        if let outputURL { paths.insert(outputURL.path) }
+        return paths
+    }
     /// 按当前导出格式将要生成的文件名（完成页预览用）。
     var plannedOutputName: String {
-        exportFormat.outputFileName(
-            base: MapArtNaming.sanitizeFileBase(saveInfo?.name ?? ""))
+        // 导出名以画名为基底（无画名才退存档名），与安卓同口径。
+        let base = effectiveArtName.isEmpty
+            ? (saveInfo?.name ?? "") : effectiveArtName
+        return exportFormat.outputFileName(
+            base: MapArtNaming.sanitizeFileBase(base))
     }
     /// 导出文件还在不在：文件可能被用户在文件 App/浏览器里删掉，
     /// outputURL 非空不等于文件还在，保存/分享按钮据此置灰。
@@ -332,6 +357,10 @@ final class MapArtStore: ObservableObject {
     private var pendingResult: MapArtEngine.Result?
     private var pendingKey: String?
     private var refreshTask: Task<Void, Never>?
+    /// 预览拆缓存：拼图/切块只跟源图+尺寸+适配+边色走，
+    /// 改画质/背板/预置/命名时复用，只重估算与预览图。
+    private var tilesCacheKey: String?
+    private var tilesCache: (processed: CGImage, tiles: [[UInt8]])?
     private var refreshGeneration = 0
     private var currentProgress: ProgressAdapter?
     /// 忙碌状态归属：每个操作领一个序号，只有自己能结束自己的
@@ -537,18 +566,88 @@ final class MapArtStore: ObservableObject {
     }
 
     /// 缺项提示条文案（忙碌时不显示，命名错误在输入框下显示）。
+    /// 缺项提示唯一真源，顺序：存档/图片→旋转→预览→撞名→命名错误。
     var importHint: String? {
         if busyMessage != nil { return nil }
-        if rotating { return "正在旋转图片…" }
         var missing: [String] = []
         if saveInfo == nil { missing.append("打开存档") }
         if sourceImage == nil { missing.append("选择图片") }
         if !missing.isEmpty {
             return "还差：" + missing.joined(separator: "、")
-                + "，齐了就能导入生成"
+                + "，齐了就能导入生成。"
         }
-        if !previewReady { return "预览计算中…" }
+        if rotating { return "正在旋转图片，等一下再导入。" }
+        if !previewReady { return "预览计算中，算好就能导入生成。" }
+        if templateNameTaken && !pendingMatches {
+            return "存档里已有同名模板，换个模板名再导入。"
+        }
+        if let error = templateNameError ?? artNameError
+            ?? presetStructureNameError { return error }
         return nil
+    }
+
+    /// 旧结果失效（换图/旋转/换存档）：清结果与全部导出标记，
+    /// step 回 0；已导出的文件保留在文件区不清。
+    func invalidateResult(keepOutputFile: Bool = true) {
+        _ = keepOutputFile
+        result = nil
+        resultSnapshot = nil
+        outputURL = nil
+        outputFormat = nil
+        copied = false
+        exportSaved = false
+        shared = false
+        injected = false
+        restoredBackup = false
+        exportMessage = nil
+        exportError = nil
+        step = 0
+    }
+
+    /// 再导入一张：模板名尾数 +1（无数字加 2，撞名续 +1，
+    /// ≤128 字），画名同步尾数；完成页关闭后调用。
+    func prepareNextImport() {
+        func bumped(_ name: String) -> String {
+            var stem = name
+            var number = 2
+            if let match = name.range(of: "[0-9]+$",
+                                      options: .regularExpression) {
+                number = (Int(name[match]) ?? 1) + 1
+                stem = String(name[..<match.lowerBound])
+            }
+            var candidate = stem + String(number)
+            while candidate.unicodeScalars.count > 128 {
+                stem.removeLast()
+                candidate = stem + String(number)
+            }
+            return candidate
+        }
+        var next = bumped(templateName)
+        var guardCount = 0
+        while templateNames.contains(where: {
+            MapArtNaming.templateNamesCollide($0, next)
+        }) && guardCount < 1000 {
+            next = bumped(next)
+            guardCount += 1
+        }
+        // 画名尾数与最终模板名同步（撞名续 +1 时也跟上；
+        // 画名为空时跟随模板名，不用改）。
+        if !artName.trimmingCharacters(in: .whitespaces).isEmpty {
+            if let match = next.range(of: "[0-9]+$",
+                                      options: .regularExpression) {
+                var stem = artName
+                if let artMatch = artName.range(
+                    of: "[0-9]+$", options: .regularExpression) {
+                    stem = String(artName[..<artMatch.lowerBound])
+                }
+                artName = stem + String(next[match])
+            } else {
+                artName = bumped(artName)
+            }
+        }
+        templateName = next
+        copied = false
+        step = 0
     }
 
     func dismissError() { errorMessage = nil }
@@ -681,10 +780,6 @@ final class MapArtStore: ObservableObject {
                     }
                     let name = url.lastPathComponent
                     let size = Int64(AppFiles.fileSize(of: url) ?? 0)
-                    if archiveToLibrary {
-                        AppFiles.archiveCopy(of: url,
-                                             into: AppFiles.importedSaves)
-                    }
                     // 每次解压到新目录：选错/取消时上一个选好的
                     // 存档还在。解压含安全上限/穿越/链接拒绝，
                     // 存档根须 db + level.dat 齐全（套 1-3 层认）。
@@ -700,7 +795,7 @@ final class MapArtStore: ObservableObject {
                             isCancelled: { adapter.isCancelled() })
                         let (root, prefix) = try ZipArchive
                             .locateWorldRoot(in: dest)
-                        // 按 db 魔数自动分流（不看后缀）：网易加密
+                        // 自动分流（不看后缀）：网易加密
                         // 先在副本里解密（默认密钥/反推自定义密钥），
                         // 解密 zip / .mcworld 明文直接读；旧版 AES、
                         // 密钥识别不了、CURRENT 损坏都在这里报错。
@@ -727,12 +822,20 @@ final class MapArtStore: ObservableObject {
                         // 打包预检数据先算好（整目录条目/总字节，
                         // 含存档根外兄弟文件，与打包范围一致）。
                         let packStats = ZipArchive.packStats(root: dest)
+                        // 存档校验全部通过后才归档，坏存档不进文件区；
+                        // 归档失败不阻断读入，但要明确提示。
+                        var archiveFailed = false
+                        if archiveToLibrary {
+                            archiveFailed = !AppFiles.archiveCopy(
+                                of: url, into: AppFiles.importedSaves)
+                        }
                         return LoadedSave(
                             root: root, prefix: prefix, name: name,
                             size: size, info: info, dest: dest,
                             packEntries: packStats.entries,
                             packBytes: packStats.bytes,
-                            format: format, key: inspection.key)
+                            format: format, key: inspection.key,
+                            archiveFailed: archiveFailed)
                     } catch {
                         try? FileManager.default.removeItem(at: dest)
                         throw error
@@ -775,19 +878,14 @@ final class MapArtStore: ObservableObject {
             FileManager.default.fileExists(
                 atPath: SaveCrypto.backupURL(for: $0).path)
         } ?? false
-        exportMessage = nil
-        exportError = nil
-        injected = false
         // 换了存档：旧完成页/导出/pending 都作废，
-        // 不能再拿旧导出保存。
-        result = nil
-        outputURL = nil
-        resultSnapshot = nil
-        copied = false
-        exportSaved = false
-        shared = false
+        // 不能再拿旧导出保存（导出文件本身保留）。
+        invalidateResult()
         clearPending()
-        step = 0
+        if loaded.archiveFailed {
+            noticeMessage = "存档已打开，但没能归档到应用文件区；"
+                + "下次还要从原位置打开它。"
+        }
         if let oldWorkDir, oldWorkDir != loaded.dest {
             Task.detached(priority: .background) {
                 try? FileManager.default.removeItem(at: oldWorkDir)
@@ -892,12 +990,16 @@ final class MapArtStore: ObservableObject {
         }
         Task {
             do {
-                let image = try await Task.detached(
+                let (image, archived) = try await Task.detached(
                     priority: .userInitiated) {
-                    AppFiles.archiveImageData(data)
-                    return try ImageProcessing.decode(data: data)
+                    let decoded = try ImageProcessing.decode(data: data)
+                    return (decoded, AppFiles.archiveImageData(data) != nil)
                 }.value
                 applyLoadedImage(image, name: name)
+                if !archived {
+                    noticeMessage = "图片已选好，但没能归档到应用文件区；"
+                        + "下次还要重新选它。"
+                }
             } catch {
                 reportError(error, fallback: "这张图片读不出来，换一张试试")
             }
@@ -916,18 +1018,25 @@ final class MapArtStore: ObservableObject {
         }
         let owner = beginBusy("正在读取图片…", cancellable: false)
         let name = url.lastPathComponent
+        let cap = max(2048, max(gridW, gridH) * 256)
         Task {
             do {
-                let image = try await Task.detached(
+                let (image, archived) = try await Task.detached(
                     priority: .userInitiated) {
                     defer { try? FileManager.default.removeItem(at: url) }
+                    let decoded = try ImageProcessing.decode(url: url, maxPixelSize: cap)
+                    var ok = true
                     if archiveToLibrary {
-                        AppFiles.archiveCopy(
+                        ok = AppFiles.archiveCopy(
                             of: url, into: AppFiles.importedImages)
                     }
-                    return try ImageProcessing.decode(url: url)
+                    return (decoded, ok)
                 }.value
                 applyLoadedImage(image, name: name)
+                if !archived {
+                    noticeMessage = "图片已选好，但没能归档到应用文件区；"
+                        + "下次还要重新选它。"
+                }
             } catch {
                 reportError(error, fallback: "这张图片读不出来，换一张试试")
             }
@@ -957,6 +1066,8 @@ final class MapArtStore: ObservableObject {
     }
 
     private func applyLoadedImage(_ image: CGImage, name: String?) {
+        // 换图后旧导入结果/导出标记全部作废，旧产物不可再保存。
+        invalidateResult()
         sourceImage = image
         sourceGeneration += 1
         imageInfo = ImageSelection(name: name ?? "相册图片",
@@ -1011,6 +1122,7 @@ final class MapArtStore: ObservableObject {
                 errorMessage = "图片太大了，旋转时内存不够，换一张小一点的试试"
                 return
             }
+            invalidateResult()
             sourceImage = rotated
             sourceGeneration += 1
             if let imageInfo {
@@ -1071,6 +1183,8 @@ final class MapArtStore: ObservableObject {
         // 估算用真实模板名/画名（长中文名会让模板记录变大，
         // 用占位名会低估；改名本身不触发重算）。
         let tplName = normalizedTemplateName, art = effectiveArtName
+        let cacheKey = "\(sourceGeneration)|\(w)|\(h)|\(adaptMode.rawValue)|\(border)"
+        let cached = tilesCacheKey == cacheKey ? tilesCache : nil
         refreshTask?.cancel()
         refreshTask = Task {
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -1078,7 +1192,7 @@ final class MapArtStore: ObservableObject {
             let computed = await Task.detached(
                 priority: .userInitiated
             ) { () -> (processed: CGImage, preview: CGImage,
-                        estimate: Int64)? in
+                        estimate: Int64, tiles: [[UInt8]])? in
                 let borderColor: (r: UInt8, g: UInt8, b: UInt8)
                 switch border {
                 case 1: borderColor = (0, 0, 0)
@@ -1088,13 +1202,21 @@ final class MapArtStore: ObservableObject {
                 }
                 // 裁剪居中 / 留边填边色 / 拉伸变形，透明不预填
                 // 底色，半透明切块时反预乘还原、全透明变黑。
-                guard let processed = ImageProcessing.process(
-                    src: src, width: w, height: h,
-                    adapt: adaptMode, borderColor: borderColor)
-                else { return nil }
-                let tiles = ImageProcessing.tiles(
-                    of: processed, width: w, height: h)
-                if tiles.count != w * h { return nil }
+                let processed: CGImage
+                let tiles: [[UInt8]]
+                if let cached {
+                    processed = cached.processed
+                    tiles = cached.tiles
+                } else {
+                    guard let made = ImageProcessing.process(
+                        src: src, width: w, height: h,
+                        adapt: adaptMode, borderColor: borderColor)
+                    else { return nil }
+                    processed = made
+                    tiles = ImageProcessing.tiles(
+                        of: processed, width: w, height: h)
+                    if tiles.count != w * h { return nil }
+                }
                 let options = MapArtEngine.Options(
                     width: w, height: h, quantBits: quant,
                     templateName: tplName, artName: art,
@@ -1109,7 +1231,7 @@ final class MapArtStore: ObservableObject {
                     tiles: tiles, width: w, height: h, quantBits: quant)
                 else { return nil }
                 return (processed, preview,
-                        Int64(Double(delta) * 1.15))
+                        Int64(Double(delta) * 1.15), tiles)
             }.value
             // 代际号丢弃过期结果，不拿旧图冒充当前设置。
             guard generation == refreshGeneration else { return }
@@ -1121,6 +1243,8 @@ final class MapArtStore: ObservableObject {
                 errorMessage = "预览生成失败，换一张图片试试"
                 return
             }
+            tilesCacheKey = cacheKey
+            tilesCache = (computed.processed, computed.tiles)
             processedCG = computed.processed
             processedImage = UIImage(cgImage: computed.preview)
             estimate = computed.estimate
@@ -1132,6 +1256,12 @@ final class MapArtStore: ObservableObject {
 
     func doImport() {
         guard busyMessage == nil else { return }
+        // 连导第二次也要重新弹完成页；导出格式/写法重置为
+        // 跟随本次导入格式 + 另外导出，清跨次残留。
+        step = 0
+        if let importFormat { exportFormat = importFormat }
+        writeMode = .exportCopy
+        restoredBackup = false
         guard !rotating else {
             errorMessage = "正在旋转图片，等一下再导入"
             return
@@ -1439,31 +1569,56 @@ final class MapArtStore: ObservableObject {
                 let (out, backup) = try await Task.detached(
                     priority: .userInitiated
                 ) { () throws -> (URL, URL) in
-                    // 导出名与原文件同路径时打到临时区，避免打包
-                    // 先把原文件覆盖了、备份备到的是新包。
+                    // 先打到临时 staging，注入成功后再落到
+                    // 导出/plannedOutputName，不留 UUID 临时名；
+                    // 与原文件同路径时 output 即原文件本身。
                     let exportsOut = AppFiles.exports
                         .appendingPathComponent(outName)
-                    let staging: URL? = exportsOut.standardizedFileURL.path
-                        == target.standardizedFileURL.path
-                        ? FileManager.default.temporaryDirectory
-                            .appendingPathComponent(
-                                "mapart-inject-\(UUID().uuidString)-\(outName)")
-                        : nil
-                    let out = try Self.packOutput(
+                    let staging = FileManager.default.temporaryDirectory
+                        .appendingPathComponent(
+                            "mapart-inject-\(UUID().uuidString)-\(outName)")
+                    let packed = try Self.packOutput(
                         zipRoot: zipRoot, prefix: prefix,
                         worldRoot: root, format: format, key: key,
                         outName: outName, adapter: adapter, to: staging)
                     if adapter.isCancelled() {
+                        try? FileManager.default.removeItem(at: packed)
                         throw ZipArchive.ZipError(message: "已取消")
                     }
-                    let backup = try SaveCrypto.inject(
-                        produced: out, into: target,
-                        expectEncrypted: format.isEncrypted)
+                    let backup: URL
+                    do {
+                        backup = try SaveCrypto.inject(
+                            produced: packed, into: target,
+                            expectEncrypted: format.isEncrypted)
+                    } catch {
+                        try? FileManager.default.removeItem(at: packed)
+                        throw error
+                    }
+                    let out: URL
+                    if exportsOut.standardizedFileURL.path
+                        == target.standardizedFileURL.path {
+                        try? FileManager.default.removeItem(at: packed)
+                        out = target
+                    } else {
+                        AppFiles.ensureDirectories()
+                        if FileManager.default.fileExists(
+                            atPath: exportsOut.path) {
+                            _ = try? FileManager.default.replaceItemAt(
+                                exportsOut, withItemAt: packed)
+                            out = exportsOut
+                        } else if (try? FileManager.default.moveItem(
+                            at: packed, to: exportsOut)) != nil {
+                            out = exportsOut
+                        } else {
+                            out = packed
+                        }
+                    }
                     return (out, backup)
                 }.value
                 outputURL = out
                 outputFormat = format
                 injected = true
+                restoredBackup = false
                 backupAvailable = true
                 exportMessage = "已直接注入「\(target.lastPathComponent)」"
                     + "（\(format.exportLabel)），原文件备份在"
@@ -1504,6 +1659,7 @@ final class MapArtStore: ObservableObject {
                     try SaveCrypto.restoreBackup(for: target)
                 }.value
                 injected = false
+                restoredBackup = true
                 backupAvailable = true
                 exportMessage = "已用备份恢复「\(target.lastPathComponent)」，"
                     + "备份文件还保留着。"
@@ -1526,12 +1682,13 @@ final class MapArtStore: ObservableObject {
     /// 复制实际写入的模板名（不是输入框里可能改过的原文）；
     /// 无结果不复制、更不冒充已复制。
     func copyTemplateName() {
-        guard let result else {
-            copied = false
-            return
-        }
-        UIPasteboard.general.string = result.templateName
+        // 未导入时复制输入框里的模板名（界面注明），
+        // 已导入复制实际写入的名字。
+        UIPasteboard.general.string = result?.templateName
+            ?? normalizedTemplateName
         copied = true
+        noticeMessage = result == nil
+            ? "已复制输入的模板名（还没导入）" : "已复制模板名"
         Haptics.success()
     }
 
@@ -1581,7 +1738,7 @@ final class MapArtStore: ObservableObject {
         return presented
     }
 
-    /// 保存新存档到文件 App（先按当前格式 prepareOutput，
+    /// 保存副本到文件 App（先按当前格式 prepareOutput，
     /// 真保存成功才置 exportSaved）。
     func presentExportToFiles() {
         prepareOutput { [weak self] success in
@@ -1618,8 +1775,16 @@ final class MapArtStore: ObservableObject {
     /// 回默认，已选存档和图片不动并重算预览。
     func resetSettings() {
         guard busyMessage == nil else { return }
-        gridW = 4
-        gridH = 4
+        // 有图按图片比例推荐尺寸，无图回 4×4。
+        if let image = sourceImage {
+            let recommended = ImageProcessing.recommendedGrid(
+                imageWidth: image.width, imageHeight: image.height)
+            gridW = recommended.w
+            gridH = recommended.h
+        } else {
+            gridW = 4
+            gridH = 4
+        }
         quantBits = 5
         adapt = .crop
         borderChoice = 0
@@ -1653,6 +1818,7 @@ final class MapArtStore: ObservableObject {
         exportMessage = nil
         exportError = nil
         injected = false
+        restoredBackup = false
         backupAvailable = false
         cryptoKey = nil
         sourceFileURL = nil

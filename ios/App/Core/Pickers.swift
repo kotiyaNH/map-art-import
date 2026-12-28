@@ -194,7 +194,7 @@ enum PickerPresenter {
         return true
     }
 
-    /// 保存新存档到文件 App 选的位置（asCopy，导出文件保留供分享）。
+    /// 保存副本到文件 App 选的位置（asCopy，导出文件保留供分享）。
     /// 真保存成功才回调 onSaved，取消不算。
     @discardableResult
     static func presentExport(url: URL,

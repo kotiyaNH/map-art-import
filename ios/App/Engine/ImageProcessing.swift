@@ -29,26 +29,27 @@ enum ImageProcessing {
 
     /// 从数据解码图片，长边超过 4096 时降采样（照安卓 decodeBitmap）。
     /// CreateThumbnailWithTransform 同时按 EXIF 方向校正（含镜像）。
-    static func decode(data: Data) throws -> CGImage {
+    static func decode(data: Data, maxPixelSize: Int = 4096) throws -> CGImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw ImageError(message: "这张图片读不出来，换一张试试")
         }
-        return try thumbnail(from: source)
+        return try thumbnail(from: source, maxPixelSize: maxPixelSize)
     }
 
     /// 从文件解码（不把整个文件读进内存，大图也稳）。
-    static func decode(url: URL) throws -> CGImage {
+    static func decode(url: URL, maxPixelSize: Int = 4096) throws -> CGImage {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             throw ImageError(message: "这张图片读不出来，换一张试试")
         }
-        return try thumbnail(from: source)
+        return try thumbnail(from: source, maxPixelSize: maxPixelSize)
     }
 
-    private static func thumbnail(from source: CGImageSource) throws -> CGImage {
+    private static func thumbnail(from source: CGImageSource,
+                                  maxPixelSize: Int) throws -> CGImage {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 4096,
+            kCGImageSourceThumbnailMaxPixelSize: max(2048, min(4096, maxPixelSize)),
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             throw ImageError(message: "这张图片读不出来，换一张试试")
@@ -149,9 +150,10 @@ enum ImageProcessing {
                     for y in 0..<128 {
                         let srcRow = ((row * 128 + y) * tw + col * 128) * 4
                         let dstRow = y * 128 * 4
-                        for x in 0..<(128 * 4) {
-                            out[dstRow + x] = px[srcRow + x]
-                        }
+                        // 整行拷贝，不逐字节搬。
+                        out.advanced(by: dstRow)
+                            .assign(from: px.advanced(by: srcRow),
+                                    count: 128 * 4)
                     }
                     // alpha 压平：半透明像素先反预乘还原原色再把 alpha
                     // 设 255（照安卓 getPixels 原色 + 强制 255）；
@@ -184,7 +186,10 @@ enum ImageProcessing {
         let tw = w * 128
         let th = h * 128
         let mask: UInt8 = quantBits == 5 ? 0xF8 : quantBits == 4 ? 0xF0 : 0xFF
-        var buf = [UInt8](repeating: 0, count: tw * th * 4)
+        // 直接写进上下文缓冲，免 buf→Data 二次拷贝。
+        guard let ctx = makeContext(width: tw, height: th),
+              let data = ctx.data else { return nil }
+        let buf = data.assumingMemoryBound(to: UInt8.self)
         for row in 0..<h {
             for col in 0..<w {
                 let tile = tiles[row * w + col]
@@ -203,15 +208,7 @@ enum ImageProcessing {
                 }
             }
         }
-        // alpha 全 255，预乘与直通等价，显示像素即 buf 原值；行序左上起与切块一致。
-        guard let provider = CGDataProvider(data: Data(buf) as CFData) else { return nil }
-        return CGImage(width: tw, height: th, bitsPerComponent: 8, bitsPerPixel: 32,
-                       bytesPerRow: tw * 4, space: CGColorSpaceCreateDeviceRGB(),
-                       bitmapInfo: CGBitmapInfo(rawValue:
-                           CGImageAlphaInfo.premultipliedLast.rawValue
-                           | CGBitmapInfo.byteOrder32Big.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: false,
-                       intent: .defaultIntent)
+        return ctx.makeImage()
     }
 
     /// 选图后按比例推荐宽高（总块数约 16，照安卓算法）。

@@ -117,7 +117,7 @@ enum MapArtNaming {
         normalizedTemplateName(lhs) == normalizedTemplateName(rhs)
     }
 
-    /// 导出文件名清理：原存档名去扩展、非法字符/控制符换 _、
+    /// 导出文件名清理：画名（无画名时存档名）去扩展、非法字符/控制符换 _、
     /// 去首尾点空白、截 60 字、空兜底「存档」。显示名可能带路径
     /// 分隔符和控制字符，不能直接拼进文件路径。
     static func sanitizeFileBase(_ name: String) -> String {

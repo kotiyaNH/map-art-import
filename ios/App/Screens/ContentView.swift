@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 根界面（从零重写）
 //
@@ -34,20 +35,25 @@ struct ContentView: View {
     @AppStorage("schemeChoice") private var schemeChoice = 0
     // 开屏引导首次只自动看一遍，之后只能从设置重看
     @AppStorage("orangeOnboardingSeen") private var onboardingSeen = false
-    // 调试二分开关（设置页）：再闪退可当场关橙线/关引导定位
+    // 调试开关（长按版本号露出）：再闪退可当场关开屏橙线/关引导定位
     @AppStorage("debugDisableLines") private var debugDisableLines = false
     @AppStorage("debugDisableOnboarding") private var debugDisableOnboarding = false
-    @State private var linesVisible = false
+    @State private var presentationToken = 0
     // 文件浏览器「— 收起」保留位置：记住上次目录，重开回到原处；
     // 持久化，进程被杀重开也还在（失效路径浏览器自己会回默认目录）
-    @AppStorage("browserLastDir") private var browserLastDirStorage = ""
-    private var browserLastDir: Binding<String?> {
-        Binding(get: { browserLastDirStorage.isEmpty ? nil : browserLastDirStorage },
-                set: { browserLastDirStorage = $0 ?? "" })
+    // 文件浏览器分模式记目录（打开存档/选择图片/保存副本三键）。
+    @AppStorage("browserLastDirSave") private var browserDirSave = ""
+    @AppStorage("browserLastDirImage") private var browserDirImage = ""
+    @AppStorage("browserLastDirExport") private var browserDirExport = ""
+    private func browserLastDir(_ storage: Binding<String>) -> Binding<String?> {
+        Binding(get: { storage.wrappedValue.isEmpty ? nil : storage.wrappedValue },
+                set: { storage.wrappedValue = $0 ?? "" })
     }
     // 弹窗：单一 sheet + 单一 alert
     @State private var sheet: InfoSheet?
     @State private var confirmingClear = false
+    @State private var lastTier: PanelLayout?
+    @State private var dropHighlighted = false
 
     private var ink: Ink { Ink(scheme: colorScheme) }
 
@@ -74,16 +80,16 @@ struct ContentView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let tier = PanelLayout.forWidth(geo.size.width)
+            // 档位 ±24pt 迟滞：拖宽在断点附近不反复跳档丢状态。
+            let tier = PanelLayout.forWidth(geo.size.width,
+                                            previous: lastTier)
             // 矮窗口（Stage Manager / 分屏横置）：状态栏先让位给画布，
             // 信息在工具栏预计增量和右面板里都有，不丢功能
             let compactHeight = geo.size.height < 560
             ZStack {
+                // 内容页停常驻橙线（动态线只保留开屏引导），
+                // 静止页无持续重绘、玻璃栏不采样游线。
                 ink.window.ignoresSafeArea()
-                if !debugDisableLines {
-                    OrangeLinesView().ignoresSafeArea()
-                        .opacity(linesVisible ? 1 : 0)
-                }
                 if tier == .compact {
                     // iPhone：模块化原生单栏，标题/菜单/工具/状态栏
                     // 桌面件一律不出现，菜单收进各页「更多」
@@ -100,15 +106,48 @@ struct ContentView: View {
                     VStack(spacing: 0) {
                         titleBar(tier: tier)
                         if !focusCanvas {
-                            menuBar(tier: tier)
-                            toolBar(tier: tier)
+                            // 矮窗菜单栏并入工具栏「更多」，给画布让高。
+                            if !compactHeight { menuBar(tier: tier) }
+                            toolBar(tier: tier, compactHeight: compactHeight)
                         }
                         mainArea(tier: tier, size: geo.size)
                         if !compactHeight {
                             statusBar(tier: tier)
                         }
                     }
+                    .frame(maxWidth: 1600)
+                    .frame(maxWidth: .infinity)
                 }
+            }
+            .onAppear { lastTier = tier }
+            .onChange(of: tier) { _, newTier in lastTier = newTier }
+            .overlay {
+                if dropHighlighted {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(ink.accent, lineWidth: 3)
+                        .padding(8)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $dropHighlighted) { providers in
+                guard let provider = providers.first else { return false }
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier,
+                                  options: nil) { item, _ in
+                    let url = (item as? URL)
+                        ?? (item as? Data).flatMap {
+                            URL(dataRepresentation: $0, relativeTo: nil)
+                        }
+                    guard let url else { return }
+                    Task { @MainActor in
+                        let ext = url.pathExtension.lowercased()
+                        if ["zip", "mcworld"].contains(ext) {
+                            store.openExternalSave(url: url)
+                        } else {
+                            store.loadImageFile(url: url)
+                        }
+                    }
+                }
+                return true
             }
             .animation(.spring(response: 0.38, dampingFraction: 0.88),
                        value: overlayLeft)
@@ -125,12 +164,35 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default
             .publisher(for: .mapArtOpenURL)) { note in
             guard let url = note.object as? URL else { return }
+            if store.busyMessage != nil {
+                store.errorMessage = "正在处理中，这个存档没读入，等它完成再打开"
+                return
+            }
             sheet = nil
             store.openExternalSave(url: url)
         }
         .overlay { busyOverlay }
+        .overlay(alignment: .bottom) {
+            if let notice = store.noticeMessage {
+                Text(notice)
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(ink.panel, in: Capsule())
+                    .overlay(Capsule().stroke(ink.border, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                    .padding(.bottom, 24)
+                    .task(id: notice) {
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        if store.noticeMessage == notice {
+                            store.noticeMessage = nil
+                        }
+                    }
+            }
+        }
         .alert(alertTitle, isPresented: alertBinding) {
             if confirmingClear {
+                Button("取消", role: .cancel) { confirmingClear = false }
                 Button("清空项目", role: .destructive) {
                     confirmingClear = false
                     store.clearProject()
@@ -139,7 +201,6 @@ struct ContentView: View {
                     zoom = 1
                     baseZoom = 1
                 }
-                Button("取消", role: .cancel) { confirmingClear = false }
             } else {
                 Button("知道了", role: .cancel) { store.errorMessage = nil }
             }
@@ -150,9 +211,6 @@ struct ContentView: View {
             sheetContent(item)
         }
         .task {
-            // 橙线延迟 0.3s 淡入：首帧先出静态界面，TimelineView 不抢首帧
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            withAnimation(.easeIn(duration: 0.6)) { linesVisible = true }
             // 首帧未入窗口层级就呈现 sheet 会触发呈现竞态闪退，等界面站稳再弹
             if !onboardingSeen && !debugDisableOnboarding && sheet == nil {
                 try? await Task.sleep(nanoseconds: 600_000_000)
@@ -168,6 +226,15 @@ struct ContentView: View {
                 sheet = .done
             }
         }
+        .onChange(of: splitVisibility) { _, newValue in
+            if newValue == .detailOnly {
+                showLeft = false
+                showRight = false
+            } else if newValue == .all {
+                showLeft = true
+                showRight = true
+            }
+        }
         .onChange(of: store.errorMessage) { _, newValue in
             if newValue != nil { Haptics.error() }
         }
@@ -175,20 +242,14 @@ struct ContentView: View {
             zoom = 1
             baseZoom = 1
         }
+        // 预览重算只由 store 内部 didSet 触发（唯一真源），
+        // 这里只做选中块钳制，不重复重算。
         .onChange(of: store.gridW) { _, newValue in
             selectedCol = min(selectedCol, max(1, newValue))
-            store.refreshPreview()
         }
         .onChange(of: store.gridH) { _, newValue in
             selectedRow = min(selectedRow, max(1, newValue))
-            store.refreshPreview()
         }
-        .onChange(of: store.quantBits) { _, _ in store.refreshPreview() }
-        .onChange(of: store.adapt) { _, _ in store.refreshPreview() }
-        .onChange(of: store.borderChoice) { _, _ in store.refreshPreview() }
-        .onChange(of: store.backing) { _, _ in store.refreshPreview() }
-        // 预置开关影响预计增量（多一条玩家记录），重算估算
-        .onChange(of: store.presetEnabled) { _, _ in store.refreshPreview() }
     }
 
     // MARK: 根 alert / 忙碌遮罩
@@ -213,6 +274,7 @@ struct ContentView: View {
                 Color.black.opacity(0.35).ignoresSafeArea()
                 // 大字号/矮窗口时卡片可滚动，不溢出屏幕
                 ScrollView { busyCard(message: message) }
+                    .accessibilityAddTraits(.isModal)
                     .padding(32)
             }
         }
@@ -221,7 +283,7 @@ struct ContentView: View {
     private func busyCard(message: String) -> some View {
         VStack(spacing: 16) {
             Text("处理中").font(.headline)
-            HStack(spacing: 14) {
+            HStack(spacing: 16) {
                 ProgressView()
                 Text(message)
                     .font(.subheadline)
@@ -257,8 +319,8 @@ struct ContentView: View {
     private func titleBar(tier: PanelLayout) -> some View {
         let canCollapse = tier.leftInline || tier.rightInline
             || overlayLeft || overlayRight
-        return HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(LinearGradient(colors: [ink.accent, ink.primary],
                                      startPoint: .topLeading,
                                      endPoint: .bottomTrailing))
@@ -299,9 +361,9 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .frame(minHeight: 50)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(minHeight: 48)
         .barSurface(border: ink.border, edge: .bottom)
     }
 
@@ -319,7 +381,7 @@ struct ContentView: View {
 
     private func menuBar(tier: PanelLayout) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 fileMenu
                 editMenu
                 importMenu
@@ -339,6 +401,7 @@ struct ContentView: View {
             Button { openSave() } label: {
                 Label("打开存档…", systemImage: "archivebox")
             }
+            .keyboardShortcut("o", modifiers: .command)
             Button { openSaveFromFilesApp() } label: {
                 Label("从文件 App 打开存档…", systemImage: "folder")
             }
@@ -351,20 +414,39 @@ struct ContentView: View {
         } label: { CapsuleMenuLabel(ink: ink, title: "文件") }
     }
 
+    @ViewBuilder
+    private var fileMenuContent: some View {
+        Button { openSave() } label: {
+            Label("打开存档…", systemImage: "archivebox")
+        }
+        Button { sheet = .help } label: {
+            Label("使用说明", systemImage: "questionmark.circle")
+        }
+        Button { sheet = .settings } label: {
+            Label("设置", systemImage: "gearshape")
+        }
+        Button(role: .destructive) { confirmingClear = true } label: {
+            Label("清空项目…", systemImage: "trash")
+        }
+        .disabled(store.busyMessage != nil)
+    }
+
     private var editMenu: some View {
         Menu {
             Button { store.rotateImage() } label: {
                 Label("旋转 90°", systemImage: "rotate.right")
             }
+            .keyboardShortcut("r", modifiers: .command)
             .disabled(store.sourceImage == nil || store.rotating
                       || store.busyMessage != nil)
             Button { store.copyTemplateName() } label: {
-                Label("复制模板名", systemImage: "doc.on.doc")
+                Label(store.result == nil ? "复制模板名（输入的）" : "复制模板名",
+                      systemImage: "doc.on.doc")
             }
-            .disabled(store.result == nil)
             Divider()
             Button { store.resetSettings() } label: {
-                Label("重置拼图设置", systemImage: "arrow.counterclockwise")
+                Label("重置拼图设置（含命名与预置）",
+                      systemImage: "arrow.counterclockwise")
             }
             .disabled(store.busyMessage != nil)
         } label: { CapsuleMenuLabel(ink: ink, title: "编辑") }
@@ -375,6 +457,7 @@ struct ContentView: View {
             Button { store.doImport() } label: {
                 Label("导入生成", systemImage: "square.grid.3x3.fill")
             }
+            .keyboardShortcut(.return, modifiers: .command)
             .disabled(!store.canImport)
             Button { sheet = .done } label: {
                 Label("查看导入结果", systemImage: "checkmark.circle")
@@ -393,6 +476,7 @@ struct ContentView: View {
                 Label("保存副本到应用文件区…",
                       systemImage: "square.and.arrow.down")
             }
+            .keyboardShortcut("s", modifiers: .command)
             .disabled(store.result == nil || store.busyMessage != nil)
             Button { saveCopyToFilesApp() } label: {
                 Label("保存到文件 App…", systemImage: "folder")
@@ -404,9 +488,14 @@ struct ContentView: View {
             .disabled(store.result == nil || store.busyMessage != nil)
             Divider()
             Button { store.copyTemplateName() } label: {
-                Label("复制模板名", systemImage: "doc.on.doc")
+                Label(store.result == nil ? "复制模板名（输入的）" : "复制模板名",
+                      systemImage: "doc.on.doc")
             }
-            .disabled(store.result == nil)
+            if store.canInject && store.backupAvailable {
+                Button { sheet = .done } label: {
+                    Label("恢复备份…", systemImage: "arrow.counterclockwise")
+                }
+            }
         } label: { CapsuleMenuLabel(ink: ink, title: "导出") }
     }
 
@@ -507,7 +596,8 @@ struct ContentView: View {
 
     // MARK: 工具栏（导入生成/右面板钮固定在滚动区外，窄屏不用横滑找）
 
-    private func toolBar(tier: PanelLayout) -> some View {
+    private func toolBar(tier: PanelLayout,
+                         compactHeight: Bool = false) -> some View {
         let isCompact = tier == .compact
         let btnPad: CGFloat = isCompact ? 12 : 16
         let iconPad: CGFloat = isCompact ? 10 : 14
@@ -576,6 +666,14 @@ struct ContentView: View {
                                         horizontalPadding: btnPad))
             .disabled(!store.canImport)
             .accessibilityLabel("导入生成")
+            if compactHeight {
+                Menu {
+                    fileMenuContent
+                } label: {
+                    CapsuleMenuLabel(ink: ink, title: "更多",
+                                     horizontalPadding: btnPad)
+                }
+            }
             Button { toggleRightPanel(tier: tier) } label: {
                 Image(systemName: "sidebar.right")
             }
@@ -589,8 +687,8 @@ struct ContentView: View {
                     Text("预计增量")
                         .font(.caption2)
                         .foregroundStyle(ink.secondary)
-                    Text(store.estimate < 0 ? "—"
-                         : "+\(fmtBytes(store.estimate))")
+                    Text(store.estimate == -1 ? "—"
+                         : fmtSignedBytes(store.estimate))
                         .font(.headline)
                         .foregroundStyle(ink.accent)
                         .lineLimit(1)
@@ -599,7 +697,7 @@ struct ContentView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(store.estimate < 0
                                     ? "预计增量未计算"
-                                    : "预计增量加 \(fmtBytes(store.estimate))")
+                                    : "预计增量 \(fmtSignedBytes(store.estimate))")
             }
         }
         .padding(.horizontal, isCompact ? 8 : 12)
@@ -663,7 +761,7 @@ struct ContentView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     if tier.leftInline && showLeft && !focusCanvas {
                         projectPanel
                             .frame(width: leftWidth)
@@ -680,7 +778,7 @@ struct ContentView: View {
                             .cardStyle(border: ink.border)
                     }
                 }
-                .padding(10)
+                .padding(12)
             }
             if showOverlayLeft || showOverlayRight {
                 // 遮罩只盖主区域，不蔓延到标题/工具/状态栏；点按关双抽屉
@@ -748,7 +846,7 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(ink.secondary)
                 .fixedSize()
-            Text("坐标 \(selectedRow),\(selectedCol)")
+            Text("行 \(selectedRow) 列 \(selectedCol)")
                 .font(.caption)
                 .foregroundStyle(ink.secondary)
                 .fixedSize()
@@ -769,13 +867,14 @@ struct ContentView: View {
         if let message = store.busyMessage {
             return "忙碌 · \(message)"
         }
-        var parts = ["就绪"]
+        var parts: [String] = []
+        if let hint = store.importHint { parts.append(hint) }
         if store.saveLabel != nil { parts.append("存档已载入") }
         parts.append("\(store.gridW * store.gridH) 块地图")
         if let result = store.result {
             parts.append("去重后新增 \(result.newMapCount) 块 · 复用 \(result.reusedMapCount) 块")
         } else if store.estimate >= 0 {
-            parts.append("预计 +\(fmtBytes(store.estimate))")
+            parts.append("预计 \(fmtSignedBytes(store.estimate))")
         }
         return parts.joined(separator: " · ")
     }
@@ -809,23 +908,33 @@ struct ContentView: View {
                           debugDisableOnboarding: $debugDisableOnboarding,
                           sheet: $sheet)
         case .browserOpenSave:
-            FileBrowserView(mode: .openSave, lastDir: browserLastDir,
+            FileBrowserView(mode: .openSave,
+                            lastDir: browserLastDir($browserDirSave),
+                            protectedPaths: store.protectedFilePaths,
                             onOpen: { url in
                                 sheet = nil
                                 store.openLibrarySave(url: url)
                             },
                             onClose: { sheet = nil })
         case .browserOpenImage:
-            FileBrowserView(mode: .openImage, lastDir: browserLastDir,
+            FileBrowserView(mode: .openImage,
+                            lastDir: browserLastDir($browserDirImage),
+                            protectedPaths: store.protectedFilePaths,
                             onOpen: { url in
                                 sheet = nil
                                 store.openLibraryImage(url: url)
                             },
                             onClose: { sheet = nil })
         case .browserSave:
-            FileBrowserView(mode: .saveCopy, lastDir: browserLastDir,
+            FileBrowserView(mode: .saveCopy,
+                            lastDir: browserLastDir($browserDirExport),
                             saveSource: store.outputURL,
-                            onSaved: { store.exportSaved = true },
+                            onSaved: { dest in
+                                store.exportSaved = true
+                                store.exportMessage = "已保存副本到「\(dest.lastPathComponent)」（\(dest.deletingLastPathComponent().lastPathComponent)）"
+                                sheet = .done
+                            },
+                            protectedPaths: store.protectedFilePaths,
                             onSaveToFilesApp: { saveCopyToFilesApp() },
                             onShare: { shareOutput() },
                             onClose: { sheet = nil })
@@ -836,7 +945,7 @@ struct ContentView: View {
 
     private func setZoom(_ value: CGFloat) {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) {
-            zoom = min(4, max(0.5, value))
+            zoom = min(4, max(0.25, value))
         }
         baseZoom = zoom
     }
@@ -908,8 +1017,10 @@ struct ContentView: View {
                 sheet = .browserSave
             } else {
                 sheet = nil
+                presentationToken += 1
+                let token = presentationToken
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    sheet = .browserSave
+                    if token == presentationToken { sheet = .browserSave }
                 }
             }
         }
@@ -961,7 +1072,11 @@ struct ContentView: View {
             action()
         } else {
             sheet = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { action() }
+            presentationToken += 1
+            let token = presentationToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                if token == presentationToken { action() }
+            }
         }
     }
 }

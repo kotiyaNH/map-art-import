@@ -4,11 +4,6 @@ import android.graphics.Paint
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,10 +12,12 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +26,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeContent
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -83,13 +88,14 @@ import kotlin.math.sin
 
 // 主题与面板组件层（安卓重写一线）：橙线令牌/配色/玻璃按钮/对话框/
 // 引导/自研菜单/行组件。签名与旧 OrangeLine.kt + Panels.kt 一致，
-// 差异见文件内注释（菜单自研、预置方块 9 种、引导返回键拦截）。
+// 差异见文件内注释（菜单自研、预置方块 10 种含边界方块、引导返回键拦截）。
 
 /** 橙线设计令牌：双库（Mochi 主题种子 / Glasmio accent）共用这一套。 */
 internal object Orange {
     val Line = Color(0xFFD97757)          // 陶土橙
     val LineSoft = Color(0xFFE8A87C)      // 细线
     val Deep = Color(0xFFB9552F)          // 按钮深橙（白字 4.77:1）
+    val DeepText = Color(0xFFA84A28)      // 小字深橙（定版，对比度达标）
     val Cream = Color(0xFFFAF9F5)         // 浅奶油纸
     val WarmBlack = Color(0xFF1C1917)     // 深暖黑
     val Serif = FontFamily.Serif
@@ -103,7 +109,8 @@ internal class OrangePalette(
     val accent: Color, val accentText: Color, val selBg: Color,
     val tileBg: Color, val inputBg: Color, val gridLine: Color,
     val warnBg: Color, val warnText: Color, val closeRed: Color,
-    val navBg: Color, val dialogBg: Color, val dialogSelBg: Color
+    val navBg: Color, val dialogBg: Color, val dialogSelBg: Color,
+    val controlBorder: Color, val inputBorder: Color
 )
 
 internal fun orangePalette(dark: Boolean): OrangePalette = if (dark) OrangePalette(
@@ -115,45 +122,52 @@ internal fun orangePalette(dark: Boolean): OrangePalette = if (dark) OrangePalet
     accentText = Color(0xFFF0B48E), selBg = Color(0xFF4A2E20),
     tileBg = Color(0xFF3A2A20), inputBg = Color(0xFF332C27),
     gridLine = Color(0x1FFFFFFF), warnBg = Color(0xFF4A3A12),
-    warnText = Color(0xFFF2D38A), closeRed = Color(0xFFFF6961),
+    warnText = Color(0xFFF2D38A), closeRed = Color(0xFFFF8A80),
     navBg = Color(0xFF292524), dialogBg = Color(0xFF292524),
-    dialogSelBg = Color(0xFF4A2E20)
+    dialogSelBg = Color(0xFF4A2E20),
+    controlBorder = Color(0xFF8A7A6B), inputBorder = Color(0xFF8A7A6B)
 ) else OrangePalette(
     appBg = Orange.Cream,
     menuBg = Orange.Cream, panelBg = Color(0xFFFFFFFF),
     canvasBg = Color(0xFFF3EFE6), btnBg = Color(0xFFF0E9DE),
     border = Color(0xFFE3D9CB), text = Color(0xFF292524),
-    muted = Color(0xFF7A6F63), accent = Orange.Deep,
-    accentText = Orange.Deep, selBg = Color(0xFFF7E3D3),
-    tileBg = Color(0xFFF3E7D8), inputBg = Color(0xFFFFFFFF),
+    muted = Color(0xFF6B5D52), accent = Orange.Deep,
+    accentText = Orange.DeepText, selBg = Color(0xFFF7E3D3),
+    tileBg = Color(0xFFF3E7D8), inputBg = Color(0xFFF6F1E8),
     gridLine = Color(0x14000000), warnBg = Color(0xFFFDF3D6),
-    warnText = Color(0xFF7A4D00), closeRed = Color(0xFFD64541),
+    warnText = Color(0xFF7A4D00), closeRed = Color(0xFFB03A2E),
     navBg = Color(0xFFFFFFFF), dialogBg = Color(0xFFFFFFFF),
-    dialogSelBg = Color(0xFFF7E3D3)
+    dialogSelBg = Color(0xFFF7E3D3),
+    controlBorder = Color(0xFFC97B54), inputBorder = Orange.Deep
 )
 
 @Composable
 internal fun rememberReducedMotion(): Boolean {
     val ctx = LocalContext.current
-    return remember {
-        Settings.Global.getFloat(
-            ctx.contentResolver,
-            Settings.Global.ANIMATOR_DURATION_SCALE, 1f
-        ) == 0f
-    }
+    // 不缓存：系统里改了减动效，回到应用重组时即时生效
+    return Settings.Global.getFloat(
+        ctx.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+    ) == 0f
 }
 
 /** 内容逐项浮现：错峰淡入上移，减少动态时直接显示。 */
+private var orangeRisePlayed = false
+
 @Composable
 internal fun Modifier.orangeRise(index: Int): Modifier {
     val reduced = rememberReducedMotion()
-    val progress = remember { Animatable(if (reduced) 1f else 0f) }
+    // 只首屏播一次：切页/跨档重组不再重播
+    val progress = remember {
+        Animatable(if (reduced || orangeRisePlayed) 1f else 0f)
+    }
     LaunchedEffect(Unit) {
-        if (!reduced) {
+        if (!reduced && !orangeRisePlayed) {
             progress.animateTo(
                 1f,
-                tween(650, delayMillis = index * 110)
+                tween(400, delayMillis = index * 60)
             )
+            if (index == 0) orangeRisePlayed = true
         }
     }
     return this.graphicsLayer {
@@ -163,7 +177,7 @@ internal fun Modifier.orangeRise(index: Int): Modifier {
 }
 
 /**
- * 三根橙线完全动态全屏游荡：每根线由一组控制点牵引，控制点各自做
+ * 两根橙线完全动态全屏游荡（只开屏引导用，内容页停常驻线）：每根线由一组控制点牵引，控制点各自做
  * 不同频率/相位的李萨如式游走——横穿、打圈、永动，无固定轨迹。
  * 线本身就是全部，无任何圆点/光点点缀；减少动态时静止一帧。
  * 纯 Canvas 绘制、无 pointerInput，绝不吞触摸（放进
@@ -172,24 +186,24 @@ internal fun Modifier.orangeRise(index: Int): Modifier {
 @Composable
 internal fun OrangeLines(dark: Boolean, modifier: Modifier = Modifier) {
     val reduced = rememberReducedMotion()
-    val phase = if (reduced) 1.7f else {
-        val transition = rememberInfiniteTransition(label = "orangeWander")
-        val value by transition.animateFloat(
-            initialValue = 0f, targetValue = (Math.PI * 2).toFloat(),
-            animationSpec = infiniteRepeatable(
-                tween(47000, easing = LinearEasing), RepeatMode.Restart
-            ),
-            label = "orangeWanderPhase"
-        )
-        value
+    // 相位连续累加（不按周期重启），两根线不同速度也不会跳变
+    var phase by remember { mutableStateOf(1.7f) }
+    LaunchedEffect(reduced) {
+        if (!reduced) {
+            var last = withFrameMillis { it }
+            while (true) {
+                val now = withFrameMillis { it }
+                phase += (now - last) / 47000f * (Math.PI * 2).toFloat()
+                last = now
+            }
+        }
     }
     // 每根线 9 个控制点的游走参数（种子固定、轨迹不固定）：
     // 基准位置 + 两组不同频正弦叠加，幅度大到横穿/打圈
     val lines = remember {
         listOf(
             LineSpec(widthDp = 2.6f, alpha = 0.9f, seed = 0f, speed = 1f),
-            LineSpec(widthDp = 1.4f, alpha = 0.75f, seed = 2.3f, speed = 1.37f),
-            LineSpec(widthDp = 1f, alpha = 0.45f, seed = 4.1f, speed = 0.73f)
+            LineSpec(widthDp = 1.4f, alpha = 0.75f, seed = 2.3f, speed = 1.37f)
         )
     }
     Canvas(modifier.fillMaxSize()) {
@@ -301,10 +315,12 @@ internal fun OrangeDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        val maxDialogH = (LocalConfiguration.current.screenHeightDp * 0.92f).dp
         MochiSurface(
             modifier = Modifier
                 .padding(horizontal = 24.dp)
                 .widthIn(max = 560.dp)
+                .heightIn(max = maxDialogH)
                 .fillMaxWidth(),
             shape = MochiRoundedRectangle(28.dp),
             color = pal.panelBg,
@@ -349,30 +365,39 @@ internal fun OrangeDialog(
 
 /** 像素地图块墙：引导与空状态共用的地图画特色意象（3x4 编号格，编号=行-列）。 */
 @Composable
-internal fun PixelWall(pal: OrangePalette, modifier: Modifier = Modifier) {
+internal fun PixelWall(pal: OrangePalette, modifier: Modifier = Modifier, frame: Int = 0) {
     val tileColors = listOf(
         Color(0xFF93B294), Color(0xFFA8BFA8), Color(0xFFE8B04B),
         Color(0xFF7FA184), Color(0xFF5F7263), Color(0xFF8A9B6E),
         Color(0xFF4A5D4F), Color(0xFF66754E), Color(0xFF3A4A3E),
-        Color(0xFF77875C), Color(0xFF5F7263), Color(0xFF8A9B6E)
+        Color(0xFF62755A), Color(0xFF5F7263), Color(0xFF8A9B6E)
     )
     Column(
         modifier,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         for (r in 0 until 3) {
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (c in 0 until 4) {
                     Box(
                         Modifier.size(52.dp)
-                            .clip(MochiRoundedRectangle(10.dp))
-                            .background(tileColors[r * 4 + c])
-                            .padding(5.dp),
+                            .clip(MochiRoundedRectangle(12.dp))
+                            .background(
+                                tileColors[(r * 4 + c + frame * 3) %
+                                    tileColors.size]
+                            )
+                            .padding(4.dp),
                         contentAlignment = Alignment.BottomStart
                     ) {
+                        val tile = tileColors[(r * 4 + c + frame * 3) %
+                            tileColors.size]
+                        // 按格底色明暗选字色，浅格深字、深格白字
+                        val lum = 0.299f * tile.red + 0.587f * tile.green +
+                            0.114f * tile.blue
                         Text(
-                            "${r + 1}-${c + 1}", fontSize = 10.sp,
-                            color = Color.White.copy(alpha = 0.92f),
+                            "${r + 1}-${c + 1}", fontSize = 11.sp,
+                            color = if (lum > 0.62f) Color(0xFF292524)
+                                else Color.White,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -382,20 +407,21 @@ internal fun PixelWall(pal: OrangePalette, modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FeatureChips(pal: OrangePalette, labels: List<String>) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        labels.chunked(2).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { label ->
-                    Box(
-                        Modifier.clip(MochiCapsule)
-                            .background(Orange.Line.copy(alpha = 0.14f))
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    ) {
-                        Text(label, fontSize = 13.sp, color = pal.text)
-                    }
-                }
+    // 只读说明签（不可点），FlowRow 按宽自然换行不截断
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        labels.forEach { label ->
+            Box(
+                Modifier.clip(MochiCapsule)
+                    .background(pal.selBg)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(label, fontSize = 13.sp, color = pal.text)
             }
         }
     }
@@ -419,12 +445,15 @@ internal fun OnboardingOverlay(
     Box(
         Modifier.fillMaxSize()
             .background(if (dark) Orange.WarmBlack else Orange.Cream)
+            .windowInsetsPadding(WindowInsets.safeContent)
     ) {
         OrangeLines(dark)
         Column(
-            Modifier.fillMaxSize()
+            Modifier.align(Alignment.Center)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth().fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 32.dp, vertical = 48.dp),
+                .padding(horizontal = 32.dp, vertical = 32.dp),
             verticalArrangement = Arrangement.Center
         ) {
             when (frame) {
@@ -435,9 +464,9 @@ internal fun OnboardingOverlay(
                         color = pal.text,
                         modifier = Modifier.orangeRise(0)
                     )
-                    Spacer(Modifier.height(28.dp))
-                    PixelWall(pal, Modifier.orangeRise(2))
-                    Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.height(24.dp))
+                    PixelWall(pal, Modifier.orangeRise(2), frame = frame)
+                    Spacer(Modifier.height(24.dp))
                     Text(
                         "三格式自动识别", fontFamily = Orange.Serif,
                         fontSize = 24.sp, fontWeight = FontWeight.Bold,
@@ -462,7 +491,7 @@ internal fun OnboardingOverlay(
                         modifier = Modifier.orangeRise(0)
                     )
                     Spacer(Modifier.height(24.dp))
-                    PixelWall(pal, Modifier.orangeRise(1))
+                    PixelWall(pal, Modifier.orangeRise(1), frame = frame)
                     Spacer(Modifier.height(24.dp))
                     Box(Modifier.orangeRise(2)) {
                         FeatureChips(
@@ -492,7 +521,7 @@ internal fun OnboardingOverlay(
                         modifier = Modifier.orangeRise(0)
                     )
                     Spacer(Modifier.height(24.dp))
-                    PixelWall(pal, Modifier.orangeRise(1))
+                    PixelWall(pal, Modifier.orangeRise(1), frame = frame)
                     Spacer(Modifier.height(24.dp))
                     Box(Modifier.orangeRise(2)) {
                         FeatureChips(
@@ -500,7 +529,7 @@ internal fun OnboardingOverlay(
                             listOf(
                                 "另外导出不碰原存档",
                                 "直接注入自动备份",
-                                "背包预置结构方块",
+                                "背包预置结构方块（可选）",
                                 "中文命名模板与画名"
                             )
                         )
@@ -513,7 +542,22 @@ internal fun OnboardingOverlay(
                     )
                 }
             }
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(32.dp))
+            // 细线进度 + 帧号（不用圆点）
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.weight(1f).height(2.dp)
+                        .background(pal.border)
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth((frame + 1) / 3f)
+                            .height(2.dp).background(Orange.Deep)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text("${frame + 1}/3", color = pal.muted, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(16.dp))
             GlassPrimaryButton(
                 if (frame < 2) "继续" else "开始",
                 modifier = Modifier.fillMaxWidth()
@@ -633,12 +677,30 @@ internal fun Modifier.hoverHighlight(base: Color, hover: Color): Modifier {
 internal fun WindowKey(
     symbol: String, color: Color, width: Dp = 52.dp,
     hoverColor: Color = Color.Transparent,
+    label: String? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val humanLabel = label ?: when (symbol) {
+        "—" -> "最小化"
+        "▢" -> "全屏"
+        "❐" -> "还原窗口"
+        "✕" -> "关闭"
+        "−" -> "减小"
+        "＋" -> "增大"
+        "←" -> "左移一格"
+        "→" -> "右移一格"
+        "↑" -> "上移一格"
+        "↓" -> "下移一格"
+        else -> symbol
+    }
     Box(
         Modifier.size(width = width, height = 48.dp)
-            .semantics { contentDescription = symbol }
-            .clickable(role = Role.Button) { onClick() },
+            .semantics {
+                contentDescription = humanLabel
+                if (!enabled) stateDescription = "已到界限"
+            }
+            .clickable(role = Role.Button, enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -730,10 +792,10 @@ internal fun TreeChild(pal: OrangePalette, text: String) {
 internal fun PropValueRow(pal: OrangePalette, label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = pal.muted, fontSize = 14.sp,
-            modifier = Modifier.width(76.dp))
+            modifier = Modifier.widthIn(min = 76.dp, max = 120.dp))
         MochiSurface(
-            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-            shape = MochiRoundedRectangle(14.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            shape = MochiRoundedRectangle(16.dp),
             color = pal.inputBg,
             contentColor = pal.text
         ) {
@@ -748,27 +810,21 @@ internal fun PropValueRow(pal: OrangePalette, label: String, value: String) {
     }
 }
 
-/** 宽/高/数量：−/＋ 精确步进 + Glasmio 滑杆透镜刻度吸附，值在右侧。 */
+/** 宽/高/数量：−/＋ 精确步进 + Glasmio 滑杆透镜刻度吸附，值在右侧。
+ *  窄面板两行式：标签+值一行，滑杆整宽一行，滑杆不被挤短。 */
 @Composable
 internal fun StepperRow(
     pal: OrangePalette, label: String, value: Int,
     minValue: Int = 1, maxValue: Int = 16, onChange: (Int) -> Unit
 ) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, color = pal.muted, fontSize = 14.sp,
-            modifier = Modifier.width(64.dp))
-        WindowKey("−", if (value > minValue) pal.text else pal.muted,
-            width = 40.dp, hoverColor = pal.selBg) {
-            onChange((value - 1).coerceIn(minValue, maxValue))
-        }
+    val slider: @Composable (Modifier) -> Unit = { modifier ->
         GlasmioSlider(
             value = value.toFloat(),
             onValueChange = { onChange(it.roundToInt().coerceIn(minValue, maxValue)) },
-            modifier = Modifier.weight(1f)
-                .semantics { contentDescription = label },
+            modifier = modifier.semantics {
+                contentDescription = label
+                stateDescription = "$value"
+            },
             valueRange = minValue.toFloat()..maxValue.toFloat(),
             trackConfiguration = GlasmioSliderTrackConfiguration(
                 numberOfTicks = maxValue - minValue + 1,
@@ -776,17 +832,63 @@ internal fun StepperRow(
             ),
             minimumTrackTintColor = Orange.Deep
         )
+    }
+    val minus: @Composable () -> Unit = {
+        WindowKey("−", if (value > minValue) pal.text else pal.muted,
+            width = 48.dp, hoverColor = pal.selBg,
+            label = "$label 减小", enabled = value > minValue) {
+            onChange((value - 1).coerceIn(minValue, maxValue))
+        }
+    }
+    val plus: @Composable () -> Unit = {
         WindowKey("＋", if (value < maxValue) pal.text else pal.muted,
-            width = 40.dp, hoverColor = pal.selBg) {
+            width = 48.dp, hoverColor = pal.selBg,
+            label = "$label 增大", enabled = value < maxValue) {
             onChange((value + 1).coerceIn(minValue, maxValue))
         }
-        Spacer(Modifier.width(4.dp))
-        Text(
-            "$value", color = pal.text, fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(36.dp),
-            textAlign = TextAlign.End
-        )
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 340.dp) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(label, color = pal.muted, fontSize = 14.sp,
+                        modifier = Modifier.weight(1f))
+                    Text(
+                        "$value", color = pal.text, fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold, textAlign = TextAlign.End
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    minus()
+                    slider(Modifier.weight(1f))
+                    plus()
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(label, color = pal.muted, fontSize = 14.sp,
+                    modifier = Modifier.width(64.dp))
+                minus()
+                slider(Modifier.weight(1f))
+                plus()
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "$value", color = pal.text, fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.width(36.dp),
+                    textAlign = TextAlign.End
+                )
+            }
+        }
     }
 }
 
@@ -796,23 +898,39 @@ internal fun SegmentedRow(
     pal: OrangePalette, label: String, options: List<String>, selected: Int,
     onSelect: (Int) -> Unit
 ) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, color = pal.muted, fontSize = 14.sp,
-            modifier = Modifier.width(64.dp))
-        GlasmioSegmentedControl(
-            items = options.mapIndexed { i, text -> i to text },
-            selected = selected,
-            onSelected = onSelect,
-            modifier = Modifier.weight(1f),
-            height = 48.dp
-        )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 340.dp) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(label, color = pal.muted, fontSize = 14.sp,
+                    modifier = Modifier.heightIn(min = 32.dp))
+                GlasmioSegmentedControl(
+                    items = options.mapIndexed { i, text -> i to text },
+                    selected = selected,
+                    onSelected = onSelect,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 48.dp
+                )
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(label, color = pal.muted, fontSize = 14.sp,
+                    modifier = Modifier.width(64.dp))
+                GlasmioSegmentedControl(
+                    items = options.mapIndexed { i, text -> i to text },
+                    selected = selected,
+                    onSelected = onSelect,
+                    modifier = Modifier.weight(1f),
+                    height = 48.dp
+                )
+            }
+        }
     }
 }
 
-/** 画布顶部标尺：每块一刻度，隔几块标块号（0 起）。 */
+/** 画布顶部标尺：每块一刻度，标块号 1…N（与编号行-列一致）。 */
 @Composable
 internal fun RulerH(pal: OrangePalette, blocks: Int, width: Dp) {
     Canvas(Modifier.width(width).height(22.dp)) {
@@ -824,12 +942,12 @@ internal fun RulerH(pal: OrangePalette, blocks: Int, width: Dp) {
         paint.textAlign = Paint.Align.CENTER
         for (i in 0..blocks) {
             val x = size.width * i / blocks
-            val major = i % labelStep == 0 || i == blocks
+            val major = i < blocks && i % labelStep == 0
             val tickH = if (major) 9.dp.toPx() else 5.dp.toPx()
             drawLine(pal.muted.copy(alpha = 0.6f),
                 Offset(x, size.height - tickH), Offset(x, size.height), 1f)
             if (major) {
-                val label = i.toString()
+                val label = (i + 1).toString()
                 val half = paint.measureText(label) / 2f
                 val labelX = if (size.width > half * 2) {
                     x.coerceIn(half, size.width - half)
@@ -855,7 +973,7 @@ internal fun RulerV(pal: OrangePalette, blocks: Int, height: Dp) {
         paint.textAlign = Paint.Align.RIGHT
         for (i in 0..blocks) {
             val y = size.height * i / blocks
-            val major = i % labelStep == 0 || i == blocks
+            val major = i < blocks && i % labelStep == 0
             val tickW = if (major) 9.dp.toPx() else 5.dp.toPx()
             drawLine(pal.muted.copy(alpha = 0.6f),
                 Offset(size.width - tickW, y), Offset(size.width, y), 1f)
@@ -865,7 +983,7 @@ internal fun RulerV(pal: OrangePalette, blocks: Int, height: Dp) {
                     -fm.ascent,
                     maxOf(-fm.ascent, size.height - fm.descent))
                 drawContext.canvas.nativeCanvas.drawText(
-                    i.toString(), size.width - 12.dp.toPx(),
+                    (i + 1).toString(), size.width - 12.dp.toPx(),
                     baseline, paint)
             }
         }
@@ -874,8 +992,9 @@ internal fun RulerV(pal: OrangePalette, blocks: Int, height: Dp) {
 
 @Composable
 internal fun InfoRow(pal: OrangePalette, k: String, v: String) {
-    Row(Modifier.fillMaxWidth()) {
-        Text(k, color = pal.muted)
+    Row(Modifier.fillMaxWidth().heightIn(min = 32.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(k, color = pal.muted, modifier = Modifier.widthIn(min = 76.dp, max = 140.dp))
         Spacer(Modifier.width(16.dp))
         Text(v, fontWeight = FontWeight.Medium, color = pal.text,
             modifier = Modifier.weight(1f), textAlign = TextAlign.End)
@@ -888,8 +1007,8 @@ internal fun backingLabel(b: MapArtEngine.Backing): String = when (b) {
     MapArtEngine.Backing.NONE -> "无"
 }
 
-/** 背包预置隐藏方块清单（9 种，不含边界方块）：
- *  id / 胶囊名 / 格子简称。旧版 10 种含边界方块，已按规格去掉。 */
+/** 背包预置隐藏方块清单（10 种，含边界方块，与 iOS 对齐）：
+ *  id / 胶囊名 / 格子简称。 */
 internal val PRESET_BLOCKS: List<Triple<String, String, String>> = listOf(
     Triple("minecraft:structure_block", "结构方块", "结"),
     Triple("minecraft:command_block", "命令方块", "命"),
@@ -899,7 +1018,8 @@ internal val PRESET_BLOCKS: List<Triple<String, String, String>> = listOf(
     Triple("minecraft:light_block", "光源方块", "光"),
     Triple("minecraft:structure_void", "结构空位", "空"),
     Triple("minecraft:deny", "拒绝方块", "拒"),
-    Triple("minecraft:allow", "允许方块", "允")
+    Triple("minecraft:allow", "允许方块", "允"),
+    Triple("minecraft:border_block", "边界方块", "界")
 )
 
 internal fun presetBlockLabel(blockId: String): String =

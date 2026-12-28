@@ -52,7 +52,7 @@ enum Palette {
 
     /// accent 小字：浅底压深一档橙才够对比，深底提亮一档。
     static func accent(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(rgb: 0xE8A87C) : deepOrange
+        scheme == .dark ? Color(rgb: 0xE8A87C) : Color(rgb: 0xA84A28)
     }
 
     /// 主按钮底（深橙，白字走 Liquid Glass tint）。
@@ -74,7 +74,12 @@ enum Palette {
     }
 
     static func dangerText(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(rgb: 0xFF6961) : Color(rgb: 0xC81E1E)
+        scheme == .dark ? Color(rgb: 0xFF8A80) : Color(rgb: 0xB03A2E)
+    }
+
+    static func closeRed(_ scheme: ColorScheme) -> Color { dangerText(scheme) }
+    static func progress(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(rgb: 0xE8A87C) : Color(rgb: 0xA84A28)
     }
 
     /// 工具栏实色钮底（白 / 深灰，与面板同档但独立令牌便于单调）。

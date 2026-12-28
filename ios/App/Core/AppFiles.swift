@@ -7,11 +7,23 @@ import UIKit
 /// 文件大小人话格式：B / KB / MB 一位小数（存档行、预计、实际增量、
 /// 文件浏览器共用同一口径）。
 func fmtBytes(_ bytes: Int64) -> String {
-    if bytes < 1024 { return "\(bytes) B" }
-    if bytes < 1024 * 1024 {
-        return String(format: "%.1f KB", Double(bytes) / 1024)
+    let sign = bytes < 0 ? "-" : ""
+    let value = bytes.magnitude
+    if value < 1024 { return "\(sign)\(value) B" }
+    if value < 1024 * 1024 {
+        return sign + String(format: "%.1f KB", Double(value) / 1024)
     }
-    return String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
+    if value < 1024 * 1024 * 1024 {
+        return sign + String(format: "%.1f MB",
+                             Double(value) / 1024 / 1024)
+    }
+    return sign + String(format: "%.2f GB",
+                         Double(value) / 1024 / 1024 / 1024)
+}
+
+/// 增量显示：正数带 +，负数只带 -（不出现 +-）。
+func fmtSignedBytes(_ bytes: Int64) -> String {
+    bytes >= 0 ? "+\(fmtBytes(bytes))" : fmtBytes(bytes)
 }
 
 /// 触感反馈三档：轻点 / 选择 / 成功 / 出错，只在关键动作上用。
@@ -37,8 +49,8 @@ enum Haptics {
 
 // MARK: - 应用文件区
 //
-// iOS 沙盒不许浏览整个内部存储：自研文件浏览器只看应用自己的
-// Documents（文件 App 里也能看到，UIFileSharingEnabled 已开）+ 临时区。
+// 自研文件浏览器只看应用自己的 Documents
+// （文件 App 里也能看到，UIFileSharingEnabled 已开）。
 // 外部存档/图片走系统选择器一次导入，导入后副本归档进 Documents 的
 // 「导入的存档 / 导入的图片」，之后能在自研浏览器里再次打开；
 // 导出落在 Documents/导出，浏览器里可见、可再保存。
@@ -83,8 +95,7 @@ enum AppFiles {
         [("应用文件区", documents),
          ("导入的存档", importedSaves),
          ("导入的图片", importedImages),
-         ("导出", exports),
-         ("临时区", temporary)]
+         ("导出", exports)]
     }
 
     static func ensureDirectories() {
@@ -210,6 +221,16 @@ enum AppFiles {
             ext = "heic"
         } else {
             ext = "img"
+        }
+        // 内容哈希去重：同一张相册图重复选不重复归档。
+        let digest = SHA256.hash(data: data)
+            .map { String(format: "%02x", $0) }.joined()
+        if let existing = try? FileManager.default
+            .contentsOfDirectory(at: importedImages,
+                                 includingPropertiesForKeys: nil) {
+            for url in existing where url.pathExtension.lowercased() == ext {
+                if fileHash(url) == digest { return url }
+            }
         }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"

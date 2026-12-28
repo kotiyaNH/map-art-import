@@ -2,8 +2,8 @@ import SwiftUI
 
 // MARK: - 画布（从零重写）
 //
-// 最近邻预览（与游戏像素一致）+ 块间双描边网格 + 点选地图块 +
-// 捏合缩放 0.5–4（超出双向滚动）+ 顶部/左侧标尺 + 底部说明栏三态 +
+// 预览就是游戏里的样子+ 块间双描边网格 + 点选地图块 +
+// 捏合缩放 0.25–4（超出双向滚动）+ 顶部/左侧标尺 + 底部说明栏三态 +
 // 空状态卡 + 预览未生成态。网格/标尺按预览图自身块数画：设置刚改、
 // 预览重算中时不拉伸旧图冒充新设置。
 
@@ -40,9 +40,9 @@ struct CanvasPanel: View {
             return "打开存档、选择图片后在这里预览拼图 · 默认另外导出，原存档不动"
         }
         if store.saveLabel == nil {
-            return "预览与游戏内像素一致 · 最近邻渲染 · 还差一步：打开存档"
+            return "预览就是游戏里的样子 · 还差一步：打开存档"
         }
-        return "预览与游戏内像素一致 · 最近邻渲染 · \(store.gridW) × \(store.gridH) 块 · 每块 128×128 · 点预览选块，捏合缩放"
+        return "预览就是游戏里的样子 · \(store.gridW) × \(store.gridH) 块 · 每块 128×128 · 点预览选块，捏合缩放 · 缩放 \(Int((zoom * 100).rounded()))% · 透明处会变黑"
     }
 
     @ViewBuilder
@@ -85,7 +85,8 @@ struct CanvasPanel: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 16)
-            .frame(minWidth: size.width, minHeight: max(0, size.height))
+            .frame(minWidth: size.width, minHeight: max(0, size.height),
+                   alignment: .center)
         }
         .scrollDisabled(!needsScroll)
         .simultaneousGesture(magnifyGesture)
@@ -107,7 +108,7 @@ struct CanvasPanel: View {
     private var magnifyGesture: some Gesture {
         MagnifyGesture()
             .onChanged { value in
-                zoom = min(4, max(0.5, baseZoom * value.magnification))
+                zoom = min(4, max(0.25, baseZoom * value.magnification))
             }
             .onEnded { _ in baseZoom = zoom }
     }
@@ -124,7 +125,7 @@ struct CanvasPanel: View {
         return ZStack(alignment: .topLeading) {
             ZStack(alignment: .topLeading) {
                 Image(uiImage: image)
-                    .interpolation(.none) // 最近邻：像素块分明，与游戏内一致
+                    .interpolation(.none) // 像素块分明，与游戏内一致
                     .resizable()
                     .frame(width: width, height: height)
                 Canvas { context, canvasSize in
@@ -162,8 +163,11 @@ struct CanvasPanel: View {
                 .stroke(ink.border, lineWidth: 1))
             if selectedCol <= blocksW && selectedRow <= blocksH {
                 Rectangle()
-                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 4)
-                    .overlay(Rectangle().strokeBorder(ink.accent, lineWidth: 2))
+                    .strokeBorder(Color.black, lineWidth: 6)
+                    .overlay(Rectangle()
+                        .strokeBorder(Color.white, lineWidth: 4))
+                    .overlay(Rectangle()
+                        .strokeBorder(ink.accent, lineWidth: 2))
                     .frame(width: cellW, height: cellH)
                     .offset(x: CGFloat(selectedCol - 1) * cellW,
                             y: CGFloat(selectedRow - 1) * cellH)
@@ -184,10 +188,20 @@ struct CanvasPanel: View {
                                   max(1, Int(location.y / max(cellH, 1)) + 1))
             }
         }
-        .accessibilityLabel("拼图预览，\(blocksW) 列 \(blocksH) 行")
+        .accessibilityLabel("拼图预览 \(blocksW) 列 \(blocksH) 行，已选行 \(selectedRow) 列 \(selectedCol)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                selectedCol = min(blocksW, selectedCol + 1)
+            case .decrement:
+                selectedCol = max(1, selectedCol - 1)
+            @unknown default:
+                break
+            }
+        }
     }
 
-    /// 顶部标尺：刻度按块，数字标块序号（0 起，与预览图一致）；
+    /// 顶部标尺：刻度按块，数字标块号 1…N，与编号 1-1 一致；
     /// 块数 >6 步长 2、>12 步长 4。
     private func topRuler(width: CGFloat, blocks: Int) -> some View {
         let blocks = max(1, blocks)
@@ -199,14 +213,13 @@ struct CanvasPanel: View {
                     .fill(Color.primary.opacity(0.6))
                     .frame(width: 1, height: i % labelStep == 0 ? 9 : 5)
                     .offset(x: x - 0.5, y: 13)
-                if i % labelStep == 0 || i == blocks {
+                if i > 0 && ((i - 1) % labelStep == 0 || i == blocks) {
                     Text("\(i)")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
                         .foregroundStyle(Color.primary.opacity(0.6))
                         .frame(width: 24, alignment: .center)
-                        .offset(x: x - 12, y: 0)
+                        .offset(x: x - width / CGFloat(blocks) / 2 - 12, y: 0)
                 }
             }
         }
@@ -225,14 +238,13 @@ struct CanvasPanel: View {
                     .fill(Color.primary.opacity(0.6))
                     .frame(width: i % labelStep == 0 ? 9 : 5, height: 1)
                     .offset(x: 19, y: y - 0.5)
-                if i % labelStep == 0 || i == blocks {
+                if i > 0 && ((i - 1) % labelStep == 0 || i == blocks) {
                     Text("\(i)")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
                         .foregroundStyle(Color.primary.opacity(0.6))
                         .frame(width: 18, alignment: .trailing)
-                        .offset(x: 0, y: y - 6)
+                        .offset(x: 0, y: y - height / CGFloat(blocks) / 2 - 6)
                 }
             }
         }
@@ -274,7 +286,7 @@ struct CanvasPanel: View {
     }
 
     private var emptyCanvasCard: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Image(systemName: "map")
                 .font(.system(size: 44))
                 .foregroundStyle(ink.accent.opacity(0.75))
@@ -286,7 +298,7 @@ struct CanvasPanel: View {
                 .foregroundStyle(ink.secondary)
                 .multilineTextAlignment(.center)
             // 窄屏 / 大字号时两按钮上下排，不挤爆
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Button { actions.openSave() } label: {
                     Label(store.saveLabel == nil ? "打开存档" : "换一个存档",
                           systemImage: "archivebox")

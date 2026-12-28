@@ -14,10 +14,24 @@
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection|density"
             android:resizeableActivity="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 外部打开存档：文件管理器/聊天里点 .mcworld/.zip 进本应用 -->
+            <intent-filter android:label="用地图画导入打开存档">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:pathPattern=".*\\.mcworld" />
+                <data android:pathPattern=".*\\.zip" />
             </intent-filter>
         </activity>
         <provider
