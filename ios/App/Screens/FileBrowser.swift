@@ -5,7 +5,7 @@ import SwiftUI
 // 三模式：打开存档 / 选择图片 / 保存副本。只浏览应用文件区四根
 // （应用文件区/导入的存档/导入的图片/导出）；外部文件经系统
 // 选择器导入一次后副本在此。标题栏三键（— 收起保留位置、▢ 半屏/
-// 全屏、✕ 关闭清位置）、面包屑、搜索、快速访问侧栏/chips、详细信息
+// 全屏、红关闭清位置；iPhone 只文字按钮无窗口元素）、面包屑、搜索、
 // 列表列头排序、类型过滤、长按删除、底部文件名+打开/保存校验与
 // 覆盖确认。覆盖/删除确认是 sheet 内部的单个 alert(item:)。
 
@@ -219,46 +219,54 @@ struct FileBrowserView: View {
         }
     }
 
-    // MARK: 标题栏三键（都是真功能）
+    // MARK: 标题栏（iPad Mac 红黄绿；iPhone 文字按钮无窗口元素）
 
     private func titleBar(narrow: Bool) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: mode == .openImage ? "photo" : "archivebox")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ink.accent)
-                .accessibilityHidden(true)
+        let isPhone = narrow || horizontalSizeClass == .compact
+        return ZStack {
             Text(title)
-                .font(.headline)
+                .font(.system(size: UiSize.title, design: .serif)
+                    .weight(.semibold))
                 .lineLimit(1)
-            Spacer(minLength: 4)
-            WindowButton(ink: ink, symbol: "minus",
-                         label: "收起（保留当前位置，下次打开回到这里）") {
-                onClose()
-            }
-            // 窄屏只有整屏一档，窗口化按钮隐藏（点了也没处去）
-            if !narrow && horizontalSizeClass != .compact {
-                WindowButton(ink: ink,
-                             symbol: detent == .large
-                                 ? "arrow.down.right.and.arrow.up.left"
-                                 : "square",
-                             label: detent == .large
-                                 ? "窗口化（半屏）" : "全屏（整屏）") {
-                    withAnimation(.spring(response: 0.38,
-                                          dampingFraction: 0.88)) {
-                        detent = detent == .large ? .medium : .large
+                .padding(.horizontal, isPhone ? 96 : 120)
+            HStack(spacing: 4) {
+                if isPhone {
+                    Spacer(minLength: 0)
+                    Button("收起") { onClose() }
+                        .font(.system(size: UiSize.body))
+                        .frame(minHeight: UiSize.button)
+                        .accessibilityLabel("收起（保留当前位置，下次打开回到这里）")
+                    Button("关闭") {
+                        lastDir = nil
+                        onClose()
                     }
+                    .font(.system(size: UiSize.body).weight(.semibold))
+                    .frame(minHeight: UiSize.button)
+                    .accessibilityLabel("关闭（下次打开回到默认文件夹）")
+                } else {
+                    MacTrafficButton(color: MacTraffic.red,
+                                     label: "关闭（下次打开回到默认文件夹）") {
+                        lastDir = nil
+                        onClose()
+                    }
+                    MacTrafficButton(color: MacTraffic.yellow,
+                                     label: "收起（保留当前位置，下次打开回到这里）") {
+                        onClose()
+                    }
+                    MacTrafficButton(color: MacTraffic.green,
+                                     label: detent == .large
+                                         ? "窗口化（半屏）" : "全屏（整屏）") {
+                        withAnimation(.spring(response: 0.38,
+                                              dampingFraction: 0.88)) {
+                            detent = detent == .large ? .medium : .large
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
             }
-            WindowButton(ink: ink, symbol: "xmark",
-                         label: "关闭（下次打开回到默认文件夹）",
-                         danger: true) {
-                lastDir = nil
-                onClose()
-            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .frame(minHeight: 50)
+        .padding(.horizontal, UiSize.page)
+        .frame(minHeight: UiSize.button)
         .barSurface(border: ink.separator, edge: .bottom)
     }
 
@@ -290,13 +298,14 @@ struct FileBrowserView: View {
                 }
             } label: {
                 Image(systemName: "arrow.up")
-                    .font(.footnote.weight(.semibold))
-                    .frame(width: 44, height: 44)
+                    .font(.system(size: UiSize.small).weight(.semibold))
+                    .foregroundStyle(parentWithinRoots(of: currentDir) == nil
+                                     ? ink.secondary : Color.primary)
+                    .frame(width: UiSize.button, height: UiSize.button)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(parentWithinRoots(of: currentDir) == nil)
-            .opacity(parentWithinRoots(of: currentDir) == nil ? 0.35 : 1)
             .accessibilityLabel("上一级文件夹")
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -305,19 +314,19 @@ struct FileBrowserView: View {
                                 id: \.offset) { index, crumb in
                             if index > 0 {
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: UiSize.small, weight: .semibold))
                                     .foregroundStyle(ink.secondary)
                             }
                             Button {
                                 currentDir = crumb.url
                             } label: {
                                 Text(crumb.name)
-                                    .font(.footnote.weight(
+                                    .font(.system(size: UiSize.small).weight(
                                         index == breadcrumb.count - 1
                                             ? .semibold : .regular))
                                     .lineLimit(1)
                                     .padding(.horizontal, 6)
-                                    .frame(minHeight: 44)
+                                    .frame(minHeight: UiSize.button)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -336,7 +345,7 @@ struct FileBrowserView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 6)
-        .frame(minHeight: 44)
+        .frame(minHeight: UiSize.button)
         .background(ink.field,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -346,7 +355,7 @@ struct FileBrowserView: View {
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.footnote)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
             TextField("搜索当前文件夹", text: $searchText)
                 .onChange(of: searchText) { _, value in
@@ -355,7 +364,7 @@ struct FileBrowserView: View {
                     }
                 }
                 .textFieldStyle(.plain)
-                .font(.callout)
+                .font(.system(size: UiSize.body))
                 .autocorrectionDisabled()
                 .submitLabel(.search)
             if !searchText.isEmpty {
@@ -372,7 +381,7 @@ struct FileBrowserView: View {
             }
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 44)
+        .frame(minHeight: UiSize.button)
         .background(ink.field, in: Capsule())
         .overlay(Capsule().stroke(ink.separator, lineWidth: 1))
     }
@@ -412,7 +421,7 @@ struct FileBrowserView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 Text("快速访问")
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: UiSize.small).weight(.semibold))
                     .foregroundStyle(ink.secondary)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 4)
@@ -423,19 +432,19 @@ struct FileBrowserView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: rootIcon(root.name))
-                                .font(.footnote)
+                                .font(.system(size: UiSize.small))
                                 .foregroundStyle(active ? ink.accent
                                                  : ink.secondary)
                                 .frame(width: 18)
                             Text(root.name)
-                                .font(.footnote.weight(active
+                                .font(.system(size: UiSize.small).weight(active
                                                        ? .semibold : .regular))
                                 .foregroundStyle(Color.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 10)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: UiSize.button)
                         .background(active ? ink.selectedBg : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 12,
                                                          style: .continuous))
@@ -445,7 +454,7 @@ struct FileBrowserView: View {
                     .accessibilityAddTraits(active ? .isSelected : [])
                 }
                 Text("只能浏览应用自己的文件区。外部存档/图片先经系统选择器导入一次，副本会存到这里。")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
@@ -467,13 +476,13 @@ struct FileBrowserView: View {
                         currentDir = root.url
                     } label: {
                         Text(root.name)
-                            .font(.footnote.weight(active
+                            .font(.system(size: UiSize.small).weight(active
                                                    ? .semibold : .regular))
                             .foregroundStyle(active ? Color.white
                                              : Color.primary)
                             .lineLimit(1)
                             .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
+                            .frame(minHeight: UiSize.button)
                             .background(active ? ink.primary : ink.field,
                                         in: Capsule())
                             .overlay(Capsule().stroke(ink.separator,
@@ -561,7 +570,7 @@ struct FileBrowserView: View {
             Color.clear.frame(width: 12, height: 1)
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 44)
+        .frame(minHeight: UiSize.button)
         .background(ink.sidebar)
         .overlay(alignment: .bottom) { Divider().overlay(ink.separator) }
     }
@@ -579,18 +588,18 @@ struct FileBrowserView: View {
             HStack(spacing: 4) {
                 if alignment == .trailing { Spacer(minLength: 0) }
                 Text(title)
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: UiSize.small).weight(.semibold))
                     .foregroundStyle(ink.secondary)
                 if sortKey == key {
                     Image(systemName: sortAscending
                           ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.bold))
+                        .font(.system(size: UiSize.small).weight(.bold))
                         .foregroundStyle(ink.accent)
                 }
                 if alignment != .trailing { Spacer(minLength: 0) }
             }
             // 命中区满列宽、高 44，不只文字那一小块
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: alignment)
+            .frame(maxWidth: .infinity, minHeight: UiSize.button, alignment: alignment)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -635,13 +644,13 @@ struct FileBrowserView: View {
                         .multilineTextAlignment(.center)
                     if searchText.isEmpty && mode == .openSave {
                         Text("外部存档先用「文件 → 从文件 App 打开存档」导入一次，副本会出现在这里。")
-                            .font(.footnote)
+                            .font(.system(size: UiSize.small))
                             .foregroundStyle(ink.secondary)
                             .multilineTextAlignment(.center)
                     }
                     if searchText.isEmpty && mode == .openImage {
                         Text("外部图片先从相册或文件选择一次，副本会出现在这里。")
-                            .font(.footnote)
+                            .font(.system(size: UiSize.small))
                             .foregroundStyle(ink.secondary)
                             .multilineTextAlignment(.center)
                     }
@@ -678,40 +687,40 @@ struct FileBrowserView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: entryIcon(entry))
-                    .font(.callout)
+                    .font(.system(size: UiSize.body))
                     .foregroundStyle(entry.isDirectory ? ink.accent
                                      : ink.secondary)
                     .frame(width: 20)
                 Text(entry.name)
-                    .font(.footnote.weight(selected ? .semibold : .regular))
+                    .font(.system(size: UiSize.small).weight(selected ? .semibold : .regular))
                     .foregroundStyle(Color.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !narrow {
                     Text(Self.dateText(entry.modified))
-                        .font(.footnote)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                         .frame(width: 96, alignment: .leading)
                     Text(entry.typeLabel)
-                        .font(.footnote)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                         .lineLimit(1)
                         .frame(width: 112, alignment: .leading)
                 }
                 Text(entry.isDirectory ? "—" : fmtBytes(entry.size))
-                    .font(.footnote)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                     .frame(width: 72, alignment: .trailing)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: UiSize.small, weight: .semibold))
                     .foregroundStyle(ink.secondary)
                     .opacity(entry.isDirectory ? 1 : 0)
                     .frame(width: 12)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
-            .frame(minHeight: 44)
+            .frame(minHeight: UiSize.button)
             .background(selected ? ink.selectedBg : Color.clear,
                         in: RoundedRectangle(cornerRadius: 12,
                                              style: .continuous))
@@ -796,7 +805,7 @@ struct FileBrowserView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.circle.fill")
-                    .font(.footnote.weight(.medium))
+                    .font(.system(size: UiSize.small).weight(.medium))
                     .foregroundStyle(ink.danger)
             }
             // 窄屏：文件名一行、类型一行、操作按钮一行，互不挤压
@@ -839,7 +848,7 @@ struct FileBrowserView: View {
     private var fileNameRow: some View {
         HStack(spacing: 12) {
             Text("文件名:")
-                .font(.footnote)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
                 .fixedSize()
             TextField(mode == .saveCopy ? "新存档名.zip" : "选择或输入文件名",
@@ -850,13 +859,13 @@ struct FileBrowserView: View {
                     }
                 }
                 .textFieldStyle(.plain)
-                .font(.callout)
+                .font(.system(size: UiSize.body))
                 .autocorrectionDisabled()
                 .focused($nameFocused)
                 .submitLabel(mode == .saveCopy ? .done : .go)
                 .onSubmit { confirmPrimary() }
                 .padding(.horizontal, 12)
-                .frame(minHeight: 44)
+                .frame(minHeight: UiSize.button)
                 .background(ink.field,
                             in: RoundedRectangle(cornerRadius: 12,
                                                  style: .continuous))
@@ -890,16 +899,16 @@ struct FileBrowserView: View {
         } label: {
             HStack(spacing: 8) {
                 Text(typeFilterLabel)
-                    .font(.footnote)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(Color.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: UiSize.small, weight: .semibold))
                     .foregroundStyle(ink.secondary)
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 44)
+            .frame(minHeight: UiSize.button)
             .background(ink.field, in: Capsule())
             .overlay(Capsule().stroke(ink.separator, lineWidth: 1))
             .contentShape(Capsule())

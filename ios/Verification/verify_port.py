@@ -3369,7 +3369,7 @@ def crypto_tests(work_root):
           "恢复备份写回原文件且 .bak 保留")
 
     # 静态核对 Swift 侧：GPL 头、魔数/密钥、注入入口、默认另外导出、
-    # 闪退回退项不加回、版本 2.0.1 (25)、新结构 Core/Screens/Design/Engine
+    # 闪退回退项不加回、版本 2.0.1 (26)、新结构 Core/Screens/Design/Engine
     here = Path(__file__).resolve().parent
     crypto_swift = (here.parent / "App" / "Engine" / "SaveCrypto.swift").read_text(
         encoding="utf-8")
@@ -3435,8 +3435,8 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "25"' in project_yml,
-          "静态: 版本 v2.0.1 build 25")
+          and 'CURRENT_PROJECT_VERSION: "26"' in project_yml,
+          "静态: 版本 v2.0.1 build 26")
     # 新结构：sources 四层、旧 Theme/Model/Views 不再引用
     for layer in ("App/Core", "App/Screens", "App/Design", "App/Engine"):
         check("- path: " + layer in project_yml,

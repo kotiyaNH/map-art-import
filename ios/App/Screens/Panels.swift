@@ -14,7 +14,7 @@ struct ProjectPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("项目")
-                    .font(.system(.headline, design: .serif).weight(.semibold))
+                    .font(.system(size: UiSize.title, design: .serif).weight(.semibold))
                     .foregroundStyle(ink.secondary)
                 VStack(alignment: .leading, spacing: 4) {
                     treeRow(icon: "archivebox",
@@ -55,13 +55,13 @@ struct ProjectPanel: View {
                 }
                 Divider().overlay(ink.border)
                 Text("图层 / 地图块")
-                    .font(.footnote.weight(.semibold))
+                    .font(.system(size: UiSize.small).weight(.semibold))
                     .foregroundStyle(ink.secondary)
                 TileGridView(store: store, ink: ink,
                              selectedCol: $selectedCol,
                              selectedRow: $selectedRow)
                 Text("已选 \(selectedRow)-\(selectedCol)（行-列）· 第 \(selectedRow) 行第 \(selectedCol) 列")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
             }
             .padding(16)
@@ -75,18 +75,18 @@ struct ProjectPanel: View {
                            highlighted: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(highlighted ? ink.accent : ink.secondary)
                 .frame(width: 16)
             Text(text)
-                .font(.footnote.weight(highlighted ? .semibold : .regular))
+                .font(.system(size: UiSize.small).weight(highlighted ? .semibold : .regular))
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
-        .frame(minHeight: 44)
+        .frame(minHeight: UiSize.button)
         .background(highlighted ? ink.accentBg : Color.clear,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
@@ -103,10 +103,10 @@ struct ProjectPanel: View {
     private func treeGroupTitle(_ text: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "folder")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
                 .frame(width: 16)
-            Text(text).font(.footnote)
+            Text(text).font(.system(size: UiSize.small))
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
@@ -115,7 +115,7 @@ struct ProjectPanel: View {
 
     private func treeChild(_ text: String) -> some View {
         Text(text)
-            .font(.footnote)
+            .font(.system(size: UiSize.small))
             .foregroundStyle(ink.secondary)
             .lineLimit(1)
             .truncationMode(.middle)
@@ -213,7 +213,7 @@ struct PropertyPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("属性")
-                    .font(.system(.headline, design: .serif).weight(.semibold))
+                    .font(.system(size: UiSize.title, design: .serif).weight(.semibold))
                     .foregroundStyle(ink.secondary)
                 PropertyRow(ink: ink, label: "宽（块）") {
                     CompactStepper(value: $store.gridW, label: "宽")
@@ -224,7 +224,7 @@ struct PropertyPanel: View {
                         set: { store.gridW = Int($0.rounded()) }),
                            in: 1...16, step: 1)
                         .tint(ink.accent)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: UiSize.button)
                         .accessibilityLabel("宽滑杆")
                     .accessibilityValue("\(store.gridW) 块")
                 PropertyRow(ink: ink, label: "高（块）") {
@@ -300,7 +300,7 @@ struct PropertyPanel: View {
                 }
                 if let missing = store.importHint {
                     Text(missing)
-                        .font(.footnote.weight(.medium))
+                        .font(.system(size: UiSize.small).weight(.medium))
                         .foregroundStyle(ink.amberText)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
@@ -335,7 +335,7 @@ struct PropertyPanel: View {
                                                 fillWidth: true))
                 }
                 Text("导入只写存档副本。完成页可选导出格式（网易加密 / 解密 zip / .mcworld，默认跟随导入格式）；默认另外导出、原存档不动，应用文件区的存档也可直接注入（先备份 .bak）。")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
             }
             .padding(16)
@@ -387,15 +387,15 @@ struct PresetSection: View {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("背包预置方块（可选）")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.system(size: UiSize.body).weight(.semibold))
                     Text("开启后导入时写入玩家背包，默认关")
-                        .font(.caption)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                 }
                 Spacer(minLength: 0)
                 Toggle("背包预置方块", isOn: $store.presetEnabled)
                     .labelsHidden()
-                    .frame(minWidth: 51, minHeight: 44)
+                    .frame(minWidth: 51, minHeight: UiSize.button)
                     .accessibilityLabel("背包预置方块开关")
             }
             if store.presetEnabled {
@@ -413,7 +413,7 @@ struct PresetSection: View {
     @ViewBuilder
     private var enabledBody: some View {
         Text("方块类型")
-            .font(.footnote.weight(.semibold))
+            .font(.system(size: UiSize.small).weight(.semibold))
             .foregroundStyle(ink.secondary)
         VStack(spacing: 8) {
             ForEach(Array(blockRows.enumerated()), id: \.offset) { _, row in
@@ -424,10 +424,10 @@ struct PresetSection: View {
                             store.presetBlockId = block.id
                         } label: {
                             Text(capsuleLabel(block))
-                                .font(.footnote.weight(.semibold))
+                                .font(.system(size: UiSize.small).weight(.semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .frame(maxWidth: .infinity, minHeight: UiSize.button)
                         }
                         .buttonStyle(ProButtonStyle(
                             background: store.presetBlockId == block.id
@@ -441,7 +441,7 @@ struct PresetSection: View {
                     }
                     ForEach(0..<(3 - row.count), id: \.self) { _ in
                         Color.clear
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity, minHeight: UiSize.button)
                     }
                 }
             }
@@ -449,28 +449,28 @@ struct PresetSection: View {
         if store.presetBlockId == "minecraft:structure_block" {
             VStack(alignment: .leading, spacing: 8) {
                 Text("结构名（默认填本次模板名）")
-                    .font(.footnote.weight(.semibold))
+                    .font(.system(size: UiSize.small).weight(.semibold))
                     .foregroundStyle(ink.secondary)
                 NameField(ink: ink, placeholder: "mapart:海报1",
                           text: structureBinding, noCapitalize: true)
                 HStack(spacing: 12) {
                     Text("跟随模板名")
-                        .font(.footnote)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                     Spacer(minLength: 0)
                     Toggle("跟随模板名",
                            isOn: $store.presetStructureFollowsTemplate)
                         .labelsHidden()
-                        .frame(minWidth: 51, minHeight: 44)
+                        .frame(minWidth: 51, minHeight: UiSize.button)
                         .accessibilityLabel("结构名跟随模板名开关")
                 }
                 if let nameError = store.presetStructureNameError {
                     Text(nameError)
-                        .font(.caption)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.danger)
                 }
                 Text("预填加载模式，尺寸 \(store.backing == .none ? 1 : 2)×\(store.gridH)×\(store.gridW)（厚×行×列，含背板时厚 2），放下就能加载整面墙。")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
             }
         }
@@ -480,18 +480,18 @@ struct PresetSection: View {
         }
         VStack(alignment: .leading, spacing: 8) {
             Text("放进哪一格（点选，背包满也替换该格）")
-                .font(.footnote.weight(.semibold))
+                .font(.system(size: UiSize.small).weight(.semibold))
                 .foregroundStyle(ink.secondary)
             Text("上三行是背包 1–27，下行是快捷栏 1–9；格子可左右滑动。")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
             presetSlotGrid
         }
         VStack(alignment: .leading, spacing: 4) {
             Text("\(MapArtEngine.InventoryPreset.slotLabel(store.presetSlot)) · 该格原物品会被替换掉")
-                .font(.footnote.weight(.semibold))
+                .font(.system(size: UiSize.small).weight(.semibold))
             Text("生存模式需创造 / OP 才能使用这些方块。存档没有玩家记录时会跳过预置，导入照常。")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
         }
         .foregroundStyle(ink.amberText)
         .frame(maxWidth: .infinity, alignment: .leading)

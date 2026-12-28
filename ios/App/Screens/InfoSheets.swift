@@ -19,15 +19,15 @@ struct OnboardingSheet: View {
             VStack(spacing: 16) {
                 HStack {
                     Text("\(pageIndex + 1) / 3")
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: UiSize.small).weight(.semibold))
                         .foregroundStyle(ink.secondary)
                     Spacer()
                     Button("跳过") {
                         onboardingSeen = true
                         sheet = nil
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
+                    .font(.system(size: UiSize.body).weight(.semibold))
+                    .frame(minHeight: UiSize.button)
                 }
                 .padding(.horizontal, 24)
                 // 细线进度（不用圆点）
@@ -94,7 +94,7 @@ struct OnboardingSheet: View {
             Text(title)
                 .font(.system(.largeTitle, design: .serif).weight(.semibold))
             Text(body)
-                .font(.callout)
+                .font(.system(size: UiSize.body))
                 .foregroundStyle(ink.secondary)
                 .multilineTextAlignment(.center)
                 .lineSpacing(5)
@@ -140,9 +140,9 @@ struct SettingsSheet: View {
                             .tint(ink.accent)
                     }
                     Text("地图画导入 v\(MapArtStore.appVersion)")
-                        .font(.caption)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: UiSize.button)
                         .contentShape(Rectangle())
                         .onLongPressGesture { showDebug.toggle() }
                         .accessibilityHint("长按显示调试开关")
@@ -163,7 +163,7 @@ struct SettingsSheet: View {
 
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
-            .font(.footnote.weight(.semibold))
+            .font(.system(size: UiSize.small).weight(.semibold))
             .foregroundStyle(ink.secondary)
     }
 
@@ -195,7 +195,7 @@ struct TextSheet: View {
         NavigationStack {
             ScrollView {
                 Text(text)
-                    .font(.callout)
+                    .font(.system(size: UiSize.body))
                     .lineSpacing(5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(20)

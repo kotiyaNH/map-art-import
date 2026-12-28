@@ -65,7 +65,7 @@
 - zip 解压 / 打包：`App/Engine/ZipArchive.swift`，无第三方库，中央目录解析 +
   Compression 框架流式 inflate/deflate，CRC32 校验，路径穿越防护。
 - 工程：XcodeGen（`project.yml`），包名 `ci.kz.kotiya.mapart`，最低 iOS 26，
-  版本 2.0.1 (25)。源码分四层：`App/Core`（模型 / 文件 / 选择器）、
+  版本 2.0.1 (26)。源码分四层：`App/Core`（模型 / 文件 / 选择器）、
   `App/Screens`（界面）、`App/Design`（配色 / 橙线 / 通用组件）、
   `App/Engine`（引擎）；入口 `App/MapArtImportApp.swift` 只挂 ContentView、
   陶土橙 tint、深浅选择（schemeChoice）与 onOpenURL 通知转发

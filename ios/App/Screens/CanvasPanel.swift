@@ -24,7 +24,7 @@ struct CanvasPanel: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Text(caption)
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,7 +215,7 @@ struct CanvasPanel: View {
                     .offset(x: x - 0.5, y: 13)
                 if i > 0 && ((i - 1) % labelStep == 0 || i == blocks) {
                     Text("\(i)")
-                        .font(.system(size: 11))
+                        .font(.system(size: UiSize.small))
                         .lineLimit(1)
                         .foregroundStyle(Color.primary.opacity(0.6))
                         .frame(width: 24, alignment: .center)
@@ -240,7 +240,7 @@ struct CanvasPanel: View {
                     .offset(x: 19, y: y - 0.5)
                 if i > 0 && ((i - 1) % labelStep == 0 || i == blocks) {
                     Text("\(i)")
-                        .font(.system(size: 11))
+                        .font(.system(size: UiSize.small))
                         .lineLimit(1)
                         .foregroundStyle(Color.primary.opacity(0.6))
                         .frame(width: 18, alignment: .trailing)
@@ -292,9 +292,9 @@ struct CanvasPanel: View {
                 .foregroundStyle(ink.accent.opacity(0.75))
                 .accessibilityHidden(true)
             Text("还没有图片")
-                .font(.headline)
+                .font(.system(size: UiSize.body).weight(.semibold))
             Text("1. 打开存档（网易加密 / 解密 zip / .mcworld 都行，加密的自动解密）\n2. 选择要拼成地图画的图片\n3. 在属性页调尺寸、画质、命名，点「导入生成」")
-                .font(.footnote)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
                 .multilineTextAlignment(.center)
             // 窄屏 / 大字号时两按钮上下排，不挤爆
@@ -317,7 +317,7 @@ struct CanvasPanel: View {
             if store.saveLabel != nil {
                 Label("存档已载入，就差图片了",
                       systemImage: "checkmark.circle.fill")
-                    .font(.footnote.weight(.medium))
+                    .font(.system(size: UiSize.small).weight(.medium))
                     .foregroundStyle(ink.accent)
             }
         }

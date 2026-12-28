@@ -35,8 +35,9 @@ struct OrangeButtonSurface: ViewModifier {
     }
 }
 
-/// 胶囊按钮样式：高度 ≥44pt。foreground 为白即主按钮（玻璃），
-/// 其余实色。fillWidth 撑满一行，horizontalPadding 按场景收放。
+/// 胶囊按钮样式：高度 48pt（UiSize.button）。foreground 为白即主按钮
+/// （玻璃），其余实色。禁用态换实色浅底+次级字、不降整钮透明度，
+/// 白字主钮禁用也不会变白字浅底。
 struct ProButtonStyle: ButtonStyle {
     let background: Color
     let foreground: Color
@@ -44,23 +45,27 @@ struct ProButtonStyle: ButtonStyle {
     var fillWidth = false
     var horizontalPadding: CGFloat = 16
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
+            .font(.system(size: UiSize.body).weight(.semibold))
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            .foregroundStyle(foreground)
+            .foregroundStyle(isEnabled ? foreground
+                             : Palette.disabledText(colorScheme))
             .padding(.horizontal, horizontalPadding)
-            .frame(maxWidth: fillWidth ? .infinity : nil, minHeight: 44)
-            .modifier(OrangeButtonSurface(background: background,
-                                          border: border,
-                                          glass: foreground == .white,
-                                          pressed: configuration.isPressed))
+            .frame(maxWidth: fillWidth ? .infinity : nil,
+                   minHeight: UiSize.button)
+            .modifier(OrangeButtonSurface(
+                background: isEnabled ? background
+                    : Palette.disabledBg(colorScheme),
+                border: border,
+                glass: isEnabled && foreground == .white,
+                pressed: configuration.isPressed))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.spring(response: 0.28, dampingFraction: 0.8),
                        value: configuration.isPressed)
-            .opacity(isEnabled ? 1 : 0.55)
     }
 }
 
@@ -68,8 +73,8 @@ extension View {
     /// 正文实色卡：大圆角连续曲线裁切 + 橙调描边（面板 / 画布共用）。
     /// 底色由调用方先铺 Palette.panelBg，卡面不透、橙线从卡后游过。
     func cardStyle(border: Color) -> some View {
-        self.clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+        self.clipShape(RoundedRectangle(cornerRadius: UiSize.radius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: UiSize.radius, style: .continuous)
                 .stroke(border, lineWidth: 1))
     }
 
@@ -95,11 +100,11 @@ struct SegmentedRow<T: Hashable>: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(label)
-                    .font(.footnote)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(Palette.secondaryText(colorScheme))
                 if let caption {
                     Text(caption)
-                        .font(.caption)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(Palette.secondaryText(colorScheme))
                         .lineLimit(1)
                 }
@@ -112,10 +117,10 @@ struct SegmentedRow<T: Hashable>: View {
                         selection = option.0
                     } label: {
                         Text(option.1)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(size: UiSize.body).weight(.semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity, minHeight: UiSize.button)
                     }
                     .buttonStyle(ProButtonStyle(
                         background: selection == option.0
@@ -136,7 +141,7 @@ struct SegmentedRow<T: Hashable>: View {
     }
 }
 
-/// 步进器：− 数值 ＋，到界禁用（44pt 命中，比系统 Stepper 好按）。
+/// 步进器：− 数值 ＋，到界禁用（48pt 命中，比系统 Stepper 好按）。
 struct CompactStepper: View {
     @Binding var value: Int
     let label: String
@@ -152,8 +157,8 @@ struct CompactStepper: View {
                 value = max(minValue, value - 1)
             } label: {
                 Image(systemName: "minus")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 44, height: 44)
+                    .font(.system(size: UiSize.body).weight(.semibold))
+                    .frame(width: UiSize.button, height: UiSize.button)
             }
             .buttonStyle(ProButtonStyle(
                 background: Palette.fieldBg(colorScheme),
@@ -163,8 +168,8 @@ struct CompactStepper: View {
             .disabled(value <= minValue)
             .accessibilityLabel("\(label)减少")
             Text("\(value)")
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .font(.system(size: UiSize.body).weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: UiSize.button)
                 .background(Palette.fieldBg(colorScheme),
                             in: RoundedRectangle(cornerRadius: 12,
                                                  style: .continuous))
@@ -174,8 +179,8 @@ struct CompactStepper: View {
                 value = min(maxValue, value + 1)
             } label: {
                 Image(systemName: "plus")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 44, height: 44)
+                    .font(.system(size: UiSize.body).weight(.semibold))
+                    .frame(width: UiSize.button, height: UiSize.button)
             }
             .buttonStyle(ProButtonStyle(
                 background: Palette.fieldBg(colorScheme),

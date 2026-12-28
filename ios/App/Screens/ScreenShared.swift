@@ -107,12 +107,11 @@ enum ScreenLabels {
 
 // MARK: - 通用控件
 
-/// 圆形实色小按钮（视觉 36pt、命中 44pt）：标题栏/浏览器三键共用。
-struct WindowButton: View {
-    let ink: Ink
-    let symbol: String
+/// Mac 窗口红黄绿三键：纯圆无符号（视觉 12pt、命中 48pt），
+/// 只在 iPad 多栏档出现，iPhone 单栏无窗口元素。
+struct MacTrafficButton: View {
+    let color: Color
     let label: String
-    var danger = false
     let action: () -> Void
 
     var body: some View {
@@ -120,19 +119,22 @@ struct WindowButton: View {
             Haptics.tap()
             action()
         } label: {
-            Image(systemName: symbol)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(danger ? ink.danger : Color.primary)
-                .frame(width: 36, height: 36)
-                .background(ink.field, in: Circle())
-                .overlay(Circle().stroke(ink.border, lineWidth: 1))
-                .frame(width: 44, height: 44)
+            Circle()
+                .fill(color)
+                .frame(width: 12, height: 12)
+                .frame(width: 28, height: UiSize.button)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .accessibilityLabel(label)
     }
+}
+
+enum MacTraffic {
+    static let red = Color(rgb: 0xFF5F57)
+    static let yellow = Color(rgb: 0xFEBC2E)
+    static let green = Color(rgb: 0x28C840)
 }
 
 /// 胶囊菜单标签（菜单栏七组 / 选择图片菜单共用形态）。
@@ -150,12 +152,12 @@ struct CapsuleMenuLabel: View {
                 Text(title)
             }
         }
-        .font(.subheadline.weight(.semibold))
+        .font(.system(size: UiSize.body).weight(.semibold))
         .foregroundStyle(Color.primary)
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.horizontal, horizontalPadding)
-        .frame(minHeight: 44)
+        .frame(minHeight: UiSize.button)
         .background(ink.field, in: Capsule())
         .overlay(Capsule().stroke(ink.border, lineWidth: 1))
         .contentShape(Capsule())
@@ -173,14 +175,14 @@ struct PropertyRow<Content: View>: View {
         if dynamicTypeSize >= .accessibility1 {
             VStack(alignment: .leading, spacing: 8) {
                 Text(label)
-                    .font(.footnote)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                 content().frame(maxWidth: .infinity)
             }
         } else {
             HStack(spacing: 12) {
                 Text(label)
-                    .font(.footnote)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -200,7 +202,7 @@ struct PanelNote: View {
 
     var body: some View {
         Text(text)
-            .font(.caption)
+            .font(.system(size: UiSize.small))
             .foregroundStyle(color)
             .padding(.leading, dynamicTypeSize >= .accessibility1 ? 0 : 72)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -214,11 +216,11 @@ struct ReadOnlyField: View {
 
     var body: some View {
         Text(text)
-            .font(.footnote.weight(.medium))
+            .font(.system(size: UiSize.small).weight(.medium))
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: UiSize.button, alignment: .leading)
             .background(ink.field,
                         in: RoundedRectangle(cornerRadius: 12,
                                              style: .continuous))
@@ -236,7 +238,7 @@ struct NameField: View {
     var body: some View {
         TextField(placeholder, text: $text)
             .textFieldStyle(.plain)
-            .font(.callout)
+            .font(.system(size: UiSize.body))
             .autocorrectionDisabled()
             .textInputAutocapitalization(noCapitalize ? .never : .sentences)
             .submitLabel(.done)
@@ -244,7 +246,7 @@ struct NameField: View {
                 if value.count > 256 { text = String(value.prefix(256)) }
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 44)
+            .frame(minHeight: UiSize.button)
             .background(ink.field,
                         in: RoundedRectangle(cornerRadius: 12,
                                              style: .continuous))

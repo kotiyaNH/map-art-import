@@ -201,7 +201,7 @@ struct ProjectModulePage: View {
                                  selectedCol: $selectedCol,
                                  selectedRow: $selectedRow)
                     Text("已选 \(selectedRow)-\(selectedCol)（行-列）")
-                        .font(.caption)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                 }
             }
@@ -233,7 +233,7 @@ struct SaveModule: View {
             }
             if let label = store.saveLabel {
                 Text(ScreenLabels.splitLabel(label, specCount: 3).spec)
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
             }
             Button { actions.openSaveFromFilesApp() } label: {
@@ -260,7 +260,7 @@ struct ImageModule: View {
             }
             if let label = store.imageLabel {
                 Text(ScreenLabels.splitLabel(label, specCount: 1).spec)
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
             }
             Button { store.rotateImage() } label: {
@@ -322,8 +322,8 @@ struct CanvasModulePage: View {
                             zoom: $zoom, baseZoom: $baseZoom)
                 if !focusCanvas && verticalSizeClass != .compact {
                     ImportModule(store: store, ink: ink, actions: actions)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
+                        .padding(.horizontal, UiSize.page)
+                        .padding(.vertical, UiSize.spacing)
                 }
             }
             .navigationTitle(store.sourceImage != nil
@@ -365,21 +365,21 @@ struct ImportModule: View {
     let actions: ScreenActions
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: UiSize.spacing) {
             if let missing = store.importHint {
                 Text(missing)
-                    .font(.footnote)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.amberText)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: UiSize.spacing) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("预计增量")
-                        .font(.caption2)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                     Text(store.estimate == -1 ? "—"
                          : fmtSignedBytes(store.estimate))
-                        .font(.headline)
+                        .font(.system(size: UiSize.title).weight(.semibold))
                         .foregroundStyle(ink.accent)
                 }
                 Button { store.doImport() } label: {
@@ -452,7 +452,7 @@ struct ChoiceRows<T: Hashable>: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(minHeight: 44)
+            .frame(minHeight: UiSize.button)
         }
     }
 
@@ -546,15 +546,15 @@ struct NamingModule: View {
             }
             if let nameError = store.templateNameError {
                 Text(nameError)
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.danger)
             } else if store.pendingMatches {
                 Text("已写入存档副本，再点导入只重新打包")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
             } else if store.templateNameTaken {
                 Text("存档里已有同名模板，换个名字")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.danger)
             }
             LabeledContent("地图画名") {
@@ -564,11 +564,11 @@ struct NamingModule: View {
                     .submitLabel(.done)
             }
             Text("每张自动编号 \(ScreenLabels.numberingRange(w: store.gridW, h: store.gridH))（行-列）")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
             if let nameError = store.artNameError {
                 Text(nameError)
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.danger)
             }
         }
@@ -594,11 +594,11 @@ struct EstimateModule: View {
                            } ?? "—")
             if let result = store.result {
                 Text("地图记录：新建 \(result.newMapCount) 条 · 复用 \(result.reusedMapCount) 条")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                 if result.inventoryPreset.enabled {
                     Text("背包预置：\(result.inventoryPreset.summary)")
-                        .font(.caption)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                 }
             }
@@ -638,7 +638,7 @@ struct ExportModule: View {
                 }
             }
             Text("导入只写存档副本。完成页可选导出格式（网易加密 / 解密 zip / .mcworld，默认跟随导入格式）；默认另外导出、原存档不动，应用文件区的存档也可直接注入（先备份 .bak）。")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
         }
     }
@@ -699,9 +699,9 @@ struct SettingsModulePage: View {
                 }
                 Section {
                     Text("地图画导入 v\(MapArtStore.appVersion)")
-                        .font(.caption)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: UiSize.button)
                         .contentShape(Rectangle())
                         .onLongPressGesture { showDebug.toggle() }
                         .accessibilityHint("长按显示调试开关")

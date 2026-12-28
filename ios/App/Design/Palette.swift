@@ -15,6 +15,18 @@ extension Color {
     }
 }
 
+/// 尺寸令牌（与安卓 vc26 同口径）：标题20/正文15/小字13，
+/// 按钮48、页边24、间距16。Screens 不再各写一套大小。
+enum UiSize {
+    static let title: CGFloat = 20
+    static let body: CGFloat = 15
+    static let small: CGFloat = 13
+    static let button: CGFloat = 48
+    static let page: CGFloat = 24
+    static let spacing: CGFloat = 16
+    static let radius: CGFloat = 20
+}
+
 enum Palette {
     /// 陶土橙：双线、tint、描边基色（深浅同值，靠透明度分层）。
     static let terracotta = Color(rgb: 0xD97757)
@@ -75,6 +87,15 @@ enum Palette {
 
     static func dangerText(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color(rgb: 0xFF8A80) : Color(rgb: 0xB03A2E)
+    }
+
+    /// 禁用态按钮：实色浅底 + 次级字，不降整钮透明度
+    /// （白字主钮降透明会变白字浅底看不见，安卓 vc25 旧伤）。
+    static func disabledBg(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(rgb: 0x332E2A) : Color(rgb: 0xEDE6DA)
+    }
+    static func disabledText(_ scheme: ColorScheme) -> Color {
+        secondaryText(scheme)
     }
 
     static func closeRed(_ scheme: ColorScheme) -> Color { dangerText(scheme) }

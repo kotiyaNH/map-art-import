@@ -37,7 +37,7 @@ struct DoneSheet: View {
                     feedback
                     againButton
                     Text("用法：结构方块填模板名加载。另外导出默认名以画名为基底带「-地图画」，不会覆盖原存档；直接注入会先备份 .bak、校验后原子替换，失败自动回滚。")
-                        .font(.footnote)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                 }
                 .padding(20)
@@ -100,22 +100,22 @@ struct DoneSheet: View {
                 .font(.system(size: 56))
                 .foregroundStyle(ink.accent)
             Text(store.injected ? "已直接注入原存档" : "新存档已生成")
-                .font(.title2.weight(.bold))
+                .font(.system(size: UiSize.title).weight(.bold))
             Text(store.injected
                  ? "生成的新存档已经写回原存档（有 .bak 备份可恢复）"
                  : "只是生成了新存档：还没保存到别处，也没注入原存档")
-                .font(.footnote)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
                 .multilineTextAlignment(.center)
             Text(statusLine)
-                .font(.footnote.weight(.medium))
+                .font(.system(size: UiSize.small).weight(.medium))
                 .foregroundStyle(ink.accent)
                 .multilineTextAlignment(.center)
             Text("模板名（进游戏填这个）")
-                .font(.footnote)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
             Text(store.result?.templateName ?? store.normalizedTemplateName)
-                .font(.title.weight(.bold))
+                .font(.system(size: UiSize.title).weight(.bold))
                 .foregroundStyle(ink.accent)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
@@ -143,9 +143,9 @@ struct DoneSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("先在空地试加载确认朝向，再正式放。",
                   systemImage: "exclamationmark.triangle.fill")
-                .font(.subheadline.weight(.semibold))
+                .font(.system(size: UiSize.body).weight(.semibold))
             Text("生成位置错了会覆盖那里的方块，游戏里没有撤销；结构方块需要创造 / OP 才能拿。")
-                .font(.footnote)
+                .font(.system(size: UiSize.small))
         }
         .foregroundStyle(ink.amberText)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,7 +188,7 @@ struct DoneSheet: View {
             Text(value).fontWeight(.medium)
                 .multilineTextAlignment(.trailing)
         }
-        .font(.subheadline)
+        .font(.system(size: UiSize.body))
     }
 
     // MARK: 导出格式 / 写到哪里
@@ -204,15 +204,15 @@ struct DoneSheet: View {
                          unselectedBg: ink.panel)
             Text("\(store.exportFormat.exportLabel) · "
                  + "\(store.exportFormat.exportDetail)")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
             Text("选哪个只是决定大按钮做什么；保存、分享、注入都可以分别做。")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
             if let importFormat = store.importFormat,
                importFormat != store.exportFormat {
                 Text("注意：导出格式和导入格式不一样，注入后原存档会变成\(store.exportFormat.exportLabel)格式。")
-                    .font(.caption.weight(.medium))
+                    .font(.system(size: UiSize.small).weight(.medium))
                     .foregroundStyle(ink.amberText)
             }
             writeModeRow
@@ -229,17 +229,16 @@ struct DoneSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("写到哪里")
-                    .font(.footnote)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                 Text("默认另外导出")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                 Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
                 modeButton("另外导出", mode: .exportCopy, enabled: true)
                 modeButton("直接注入", mode: .inject, enabled: store.canInject)
-                    .opacity(store.canInject ? 1 : 0.45)
             }
             .padding(4)
             .background(ink.field, in: Capsule())
@@ -250,7 +249,7 @@ struct DoneSheet: View {
                    + "失败自动回滚；注入需二次确认。"
                  : "这个存档是从外部打开的，拿不到原文件位置，只能另外导出；"
                    + "从应用文件区打开的存档才能直接注入。")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
         }
     }
@@ -262,9 +261,9 @@ struct DoneSheet: View {
             store.writeMode = mode
         } label: {
             Text(title)
-                .font(.subheadline.weight(.semibold))
+                .font(.system(size: UiSize.body).weight(.semibold))
                 .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: UiSize.button)
         }
         .buttonStyle(ProButtonStyle(
             background: store.writeMode == mode ? ink.primary : ink.panel,
@@ -340,7 +339,7 @@ struct DoneSheet: View {
     private var feedback: some View {
         if let message = store.exportMessage {
             Label(message, systemImage: "checkmark.circle.fill")
-                .font(.footnote.weight(.medium))
+                .font(.system(size: UiSize.small).weight(.medium))
                 .foregroundStyle(ink.accent)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -350,7 +349,7 @@ struct DoneSheet: View {
         }
         if let exportError = store.exportError {
             Label(exportError, systemImage: "exclamationmark.triangle.fill")
-                .font(.footnote.weight(.medium))
+                .font(.system(size: UiSize.small).weight(.medium))
                 .foregroundStyle(ink.danger)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -362,12 +361,12 @@ struct DoneSheet: View {
             HStack(spacing: 8) {
                 ProgressView()
                 Text(busy)
-                    .font(.footnote)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                 if store.busyCancellable {
                     Button("取消") { store.cancelBusy() }
-                        .font(.footnote.weight(.semibold))
-                        .frame(minHeight: 44)
+                        .font(.system(size: UiSize.small).weight(.semibold))
+                        .frame(minHeight: UiSize.button)
                 }
             }
         }
@@ -379,9 +378,9 @@ struct DoneSheet: View {
             sheet = nil
         }
         .disabled(store.busyMessage != nil)
-            .font(.subheadline.weight(.semibold))
+            .font(.system(size: UiSize.body).weight(.semibold))
             .foregroundStyle(ink.accent)
             .buttonStyle(.plain)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: UiSize.button)
     }
 }

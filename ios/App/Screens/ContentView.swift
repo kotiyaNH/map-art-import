@@ -7,9 +7,9 @@ import UniformTypeIdentifiers
 // （项目/画布/属性/设置）+ NavigationStack + List/Form 模块流，
 // 见 PhoneModules.swift，不保留电脑样；iPad ≥1024 原生
 // NavigationSplitView 三栏，700–1023 右内嵌左抽屉。
-// 标题栏三键是真功能（iOS 不能真最小化/退出，
-// 不假装）：— 收起左右面板只留画布；▢ 专注画布开关（连菜单/工具栏
-// 一起收）；✕ 清空当前项目（先确认）。
+// iPad 多栏 Mac 窗口：左上红黄绿纯圆三键、标题居中、圆角外框。
+// 三键是真功能（iOS 不能真最小化/退出，不假装）：红清空当前项目
+// （先确认）；黄收起左右面板只留画布；绿专注画布开关。
 // 首屏极简：首帧只出静态界面，橙线延迟淡入（TimelineView 不抢首帧、
 // 无复杂 Canvas 首帧），引导延迟呈现防呈现竞态闪退。
 // 单一 alert + 单一 sheet；UIKit 选择器走 PickerPresenter 从顶层呈现。
@@ -17,6 +17,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @StateObject private var store = MapArtStore()
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     // 面板/布局状态
     @State private var showLeft = true
@@ -81,8 +82,12 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in
             // 档位 ±24pt 迟滞：拖宽在断点附近不反复跳档丢状态。
-            let tier = PanelLayout.forWidth(geo.size.width,
-                                            previous: lastTier)
+            // iPhone 横屏宽过 700 也不进桌面档：compact sizeClass
+            // 强制手机单栏无窗口；只有 iPad（regular）才多栏 Mac 窗口。
+            let tier = horizontalSizeClass == .compact
+                ? PanelLayout.compact
+                : PanelLayout.forWidth(geo.size.width,
+                                       previous: lastTier)
             // 矮窗口（Stage Manager / 分屏横置）：状态栏先让位给画布，
             // 信息在工具栏预计增量和右面板里都有，不丢功能
             let compactHeight = geo.size.height < 560
@@ -116,6 +121,13 @@ struct ContentView: View {
                         }
                     }
                     .frame(maxWidth: 1600)
+                    .background(ink.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: UiSize.radius,
+                                                style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: UiSize.radius,
+                                              style: .continuous)
+                        .stroke(ink.border, lineWidth: 1))
+                    .padding(UiSize.spacing)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -175,7 +187,7 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             if let notice = store.noticeMessage {
                 Text(notice)
-                    .font(.footnote.weight(.medium))
+                    .font(.system(size: UiSize.small).weight(.medium))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .background(ink.panel, in: Capsule())
@@ -282,11 +294,11 @@ struct ContentView: View {
 
     private func busyCard(message: String) -> some View {
         VStack(spacing: 16) {
-            Text("处理中").font(.headline)
+            Text("处理中").font(.system(size: UiSize.body).weight(.semibold))
             HStack(spacing: 16) {
                 ProgressView()
                 Text(message)
-                    .font(.subheadline)
+                    .font(.system(size: UiSize.body))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
@@ -317,53 +329,43 @@ struct ContentView: View {
     }
 
     private func titleBar(tier: PanelLayout) -> some View {
-        let canCollapse = tier.leftInline || tier.rightInline
-            || overlayLeft || overlayRight
-        return HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(LinearGradient(colors: [ink.accent, ink.primary],
-                                     startPoint: .topLeading,
-                                     endPoint: .bottomTrailing))
-                .frame(width: 28, height: 28)
-                .overlay(Image(systemName: "map.fill")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white))
-                .shadow(color: ink.accent.opacity(0.35), radius: 5, y: 2)
-                .accessibilityHidden(true)
+        // Mac 窗口标题栏：左上红黄绿纯圆、标题居中。
+        ZStack {
             Text(displayTitle)
-                .font(.system(.title3, design: .serif).weight(.semibold))
+                .font(.system(size: UiSize.title, design: .serif)
+                    .weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .truncationMode(.middle)
-            Spacer(minLength: 4)
-            if canCollapse {
-                WindowButton(ink: ink, symbol: "minus",
-                             label: "收起左右面板，只留画布") {
+                .padding(.horizontal, 120)
+            HStack(spacing: 4) {
+                MacTrafficButton(color: MacTraffic.red,
+                                 label: "清空当前项目") {
+                    if store.busyMessage == nil {
+                        confirmingClear = true
+                    } else {
+                        store.errorMessage = "正在处理中，等它完成再清空项目"
+                    }
+                }
+                MacTrafficButton(color: MacTraffic.yellow,
+                                 label: "收起左右面板，只留画布") {
                     focusCanvas = false
                     if tier.leftInline { showLeft = false }
                     if tier.rightInline { showRight = false }
                     overlayLeft = false
                     overlayRight = false
                 }
-            }
-            WindowButton(ink: ink,
-                         symbol: focusCanvas
-                             ? "arrow.down.right.and.arrow.up.left" : "square",
-                         label: focusCanvas ? "退出专注画布，恢复面板" : "专注画布") {
-                toggleFocusCanvas()
-            }
-            WindowButton(ink: ink, symbol: "xmark",
-                         label: "清空当前项目", danger: true) {
-                if store.busyMessage == nil {
-                    confirmingClear = true
-                } else {
-                    store.errorMessage = "正在处理中，等它完成再清空项目"
+                MacTrafficButton(color: MacTraffic.green,
+                                 label: focusCanvas
+                                     ? "退出专注画布，恢复面板"
+                                     : "专注画布") {
+                    toggleFocusCanvas()
                 }
+                Spacer(minLength: 0)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(minHeight: 48)
+        .padding(.horizontal, UiSize.page)
+        .frame(minHeight: UiSize.button)
         .barSurface(border: ink.border, edge: .bottom)
     }
 
@@ -390,8 +392,8 @@ struct ContentView: View {
                 toolsMenu
                 helpMenu
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
+            .padding(.horizontal, UiSize.page)
+            .padding(.vertical, 4)
         }
         .barSurface(border: ink.border, edge: .bottom)
     }
@@ -685,11 +687,11 @@ struct ContentView: View {
             if tier != .compact {
                 VStack(alignment: .trailing, spacing: 0) {
                     Text("预计增量")
-                        .font(.caption2)
+                        .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                     Text(store.estimate == -1 ? "—"
                          : fmtSignedBytes(store.estimate))
-                        .font(.headline)
+                        .font(.system(size: UiSize.title).weight(.semibold))
                         .foregroundStyle(ink.accent)
                         .lineLimit(1)
                 }
@@ -700,7 +702,7 @@ struct ContentView: View {
                                     : "预计增量 \(fmtSignedBytes(store.estimate))")
             }
         }
-        .padding(.horizontal, isCompact ? 8 : 12)
+        .padding(.horizontal, UiSize.page)
         .padding(.vertical, 6)
         .barSurface(border: ink.border, edge: .bottom)
     }
@@ -761,7 +763,7 @@ struct ContentView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {
-                HStack(spacing: 12) {
+                HStack(spacing: UiSize.spacing) {
                     if tier.leftInline && showLeft && !focusCanvas {
                         projectPanel
                             .frame(width: leftWidth)
@@ -778,7 +780,7 @@ struct ContentView: View {
                             .cardStyle(border: ink.border)
                     }
                 }
-                .padding(12)
+                .padding(UiSize.spacing)
             }
             if showOverlayLeft || showOverlayRight {
                 // 遮罩只盖主区域，不蔓延到标题/工具/状态栏；点按关双抽屉
@@ -838,28 +840,27 @@ struct ContentView: View {
     private func statusBar(tier: PanelLayout) -> some View {
         HStack(spacing: 8) {
             Text(statusText)
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 8)
             Text("缩放 \(Int((zoom * 100).rounded()))%")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
                 .fixedSize()
             Text("行 \(selectedRow) 列 \(selectedCol)")
-                .font(.caption)
+                .font(.system(size: UiSize.small))
                 .foregroundStyle(ink.secondary)
                 .fixedSize()
             if tier != .compact {
                 Text("v\(MapArtStore.appVersion)")
-                    .font(.caption)
+                    .font(.system(size: UiSize.small))
                     .foregroundStyle(ink.secondary)
                     .fixedSize()
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .frame(minHeight: 34)
+        .padding(.horizontal, UiSize.page)
+        .frame(minHeight: UiSize.button)
         .barSurface(border: ink.border, edge: .top)
     }
 
