@@ -170,6 +170,9 @@ struct FileBrowserView: View {
         .presentationDetents(horizontalSizeClass == .compact
                              ? [.large] : [.medium, .large],
                              selection: $detent)
+        .presentationBackgroundInteraction(
+            horizontalSizeClass == .compact
+                ? .automatic : .enabled(upThrough: .medium))
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
         .background(ink.sidebar.ignoresSafeArea())

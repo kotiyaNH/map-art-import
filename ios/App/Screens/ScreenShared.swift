@@ -49,6 +49,9 @@ extension View {
     /// sheet 统一呈现：拖拽指示 + 圆角 24。
     func screenSheetChrome(detents: Set<PresentationDetent>) -> some View {
         self.presentationDetents(detents)
+            .presentationBackgroundInteraction(
+                detents.contains(.medium)
+                    ? .enabled(upThrough: .medium) : .automatic)
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(24)
     }

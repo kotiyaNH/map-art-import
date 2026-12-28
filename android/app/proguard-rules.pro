@@ -5,8 +5,9 @@
 # 崩溃栈可读
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
-# glasmio-icons 已在 gradle 排除（SF 字形 72MiB+版权）；GlassSurface
-# 字节码引用 SfSymbolKt 仅在传 systemName 的分支，我们从不传。
+# glasmio-icons 已排除（SF 字形 72MiB+版权）；运行期真会走到的
+# SfSymbolKt 已由同名空桩提供（dex 已核对定义类名），其余 icons
+# 类只在从不调用的 SF 分支引用，dontwarn 只抑制这类永不运行的类。
 -dontwarn io.github.neoruaa.glasmio.icons.**
 
 # SfSymbol 空桩必须保留原名，GlassSurface 按原签名引用

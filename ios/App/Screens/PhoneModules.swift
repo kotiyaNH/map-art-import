@@ -341,6 +341,8 @@ struct CanvasModulePage: View {
                         Image(systemName: focusCanvas
                               ? "arrow.down.right.and.arrow.up.left"
                               : "arrow.up.left.and.arrow.down.right")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel(focusCanvas ? "退出专注画布"
                                                     : "专注画布")

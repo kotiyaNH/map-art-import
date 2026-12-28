@@ -170,7 +170,7 @@ struct TileGridView: View {
             }
         } label: {
             Text(store.gridW > 6 ? "\(col)" : "\(row)-\(col)")
-                .font(.system(size: 11,
+                .font(.system(size: 13,
                               weight: selected ? .bold : .regular))
                 .lineLimit(1)
                 .foregroundStyle(selected ? Color.white : Color.primary)

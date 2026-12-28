@@ -211,6 +211,8 @@ internal fun OrangeLines(dark: Boolean, modifier: Modifier = Modifier) {
                 val now = withFrameMillis { it }
                 phase += (now - last) / 47000f * (Math.PI * 2).toFloat()
                 last = now
+                // 封 30fps：120Hz 屏不白烧 GPU（橙线慢游荡 30 够顺）
+                kotlinx.coroutines.delay(24)
             }
         }
     }
@@ -279,12 +281,31 @@ internal fun GlassPrimaryButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    if (!enabled) {
+        // 禁用态不用玻璃：实色浅底+次级字（对比浅5.10/深5.39），
+        // 避免 Glasmio 禁用底上白字看不见（vc25 旧伤）。
+        val dark = androidx.compose.foundation.isSystemInDarkTheme()
+        Box(
+            modifier.heightIn(min = 48.dp)
+                .clip(MochiRoundedRectangle(24.dp))
+                .background(if (dark) Color(0xFF4A2E20) else Color(0xFFF7E3D3))
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                color = if (dark) Color(0xFFB8A99A) else Color(0xFF6B5D52),
+                maxLines = 1)
+        }
+        return
+    }
     GlasmioButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        // 实色深橙垫底：玻璃透亮底时白字对比不跌破 4.5
+        modifier = modifier.heightIn(min = 48.dp)
+            .background(Orange.Deep, MochiRoundedRectangle(24.dp)),
         emphasis = GlassEmphasis.Prominent,
         size = GlasmioButtonSize.Large,
-        enabled = enabled
+        enabled = true
     ) {
         Text(label, fontSize = 15.sp, fontWeight = FontWeight.Bold,
             color = Color.White, maxLines = 1)
