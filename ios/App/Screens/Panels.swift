@@ -132,8 +132,9 @@ struct TileGridView: View {
     let ink: Ink
     @Binding var selectedCol: Int
     @Binding var selectedRow: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 图层格：每格最小 44×44pt 横向滑动不压小，选中自动滚入；
+    /// 图层格：每格 48×48pt 横向滑动不压小，选中自动滚入；
     /// W>6 格内只显列号，完整行-列在格下方与无障碍标签里。
     var body: some View {
         ScrollViewReader { proxy in
@@ -164,7 +165,9 @@ struct TileGridView: View {
         let selected = col == selectedCol && row == selectedRow
         return Button {
             Haptics.selection()
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            withAnimation(reduceMotion ? nil
+                          : .spring(response: 0.3,
+                                    dampingFraction: 0.85)) {
                 selectedCol = col
                 selectedRow = row
             }
@@ -174,7 +177,7 @@ struct TileGridView: View {
                               weight: selected ? .bold : .regular))
                 .lineLimit(1)
                 .foregroundStyle(selected ? Color.white : ink.text)
-                .frame(width: 44, height: 44)
+                .frame(width: 48, height: 48)
                 .background(selected ? ink.primary
                             : ink.accent.opacity(
                                 0.16 + 0.07 * Double((col + row) % 3)),
@@ -249,6 +252,7 @@ struct PropertyPanel: View {
                              options: [(MapArtEngine.Backing.smoothStone, "平滑石头"),
                                        (MapArtEngine.Backing.quartz, "石英块"),
                                        (MapArtEngine.Backing.none, "无")])
+                PuzzlePresetSection(store: store, ink: ink)
                 PropertyRow(ink: ink, label: "模板名") {
                     NameField(ink: ink, placeholder: "mapart:海报1",
                               text: $store.templateName, noCapitalize: true)
@@ -340,6 +344,8 @@ struct PropertyPanel: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // 忙碌时设置控件禁用，处理中途不改拼图参数。
+            .disabled(store.busyMessage != nil)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(ink.panel)
@@ -354,6 +360,7 @@ struct PropertyPanel: View {
 struct PresetSection: View {
     @ObservedObject var store: MapArtStore
     let ink: Ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 胶囊短名：连锁/循环去掉「方块」才不截断。
     private func capsuleLabel(
@@ -402,12 +409,11 @@ struct PresetSection: View {
                 enabledBody
             }
         }
-        .padding(12)
+        // 预置区去卡面：不再套一层底+描边，与面板同面。
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ink.toolbarBg,
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .stroke(ink.border, lineWidth: 1))
+        .animation(reduceMotion ? nil
+                   : .spring(response: 0.35, dampingFraction: 0.88),
+                   value: store.presetEnabled)
     }
 
     @ViewBuilder
@@ -500,7 +506,7 @@ struct PresetSection: View {
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    /// 36 格点选：每格 44×44 命中，9 列横向滚动不压小，
+    /// 36 格点选：每格 48×48 命中，9 列横向滚动不压小，
     /// 选中格深橙显方块一字简称，出现/变更自动滚到选中列。
     private var presetSlotGrid: some View {
         ScrollViewReader { proxy in
@@ -543,7 +549,7 @@ struct PresetSection: View {
                          : "\(slot < 9 ? slot + 1 : slot - 8)")
                         .font(selected ? .subheadline.weight(.bold) : .footnote)
                         .foregroundStyle(selected ? Color.white : ink.secondary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 48, height: 48)
                         .background(selected ? ink.primary : ink.field,
                                     in: RoundedRectangle(cornerRadius: 12,
                                                          style: .continuous))
@@ -560,5 +566,95 @@ struct PresetSection: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+    }
+}
+
+
+/// 拼图预设收藏（iPad 属性面板与手机属性页共用）：
+/// 收藏当前宽高/画质/适配/边色/背板，上限 8、去重（store 层），
+/// 点条目套用（尺寸算手动），垃圾桶删除；重置设置不删收藏。
+struct PuzzlePresetSection: View {
+    @ObservedObject var store: MapArtStore
+    let ink: Ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func summary(_ preset: PuzzlePreset) -> String {
+        let adapt = AdaptMode(rawValue: preset.adaptRaw) ?? .crop
+        let backing: MapArtEngine.Backing = preset.backingIndex == 1
+            ? .quartz : (preset.backingIndex == 2 ? .none : .smoothStone)
+        var text = "\(preset.gridW)×\(preset.gridH) · "
+            + ScreenLabels.quant(preset.quantBits)
+            + " · " + ScreenLabels.adapt(adapt)
+        if adapt == .fit {
+            text += " · 边色" + ScreenLabels.border(preset.borderChoice)
+        }
+        text += " · 背板" + ScreenLabels.backing(backing)
+        return text
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("拼图预设收藏")
+                    .font(.system(size: UiSize.small).weight(.semibold))
+                    .foregroundStyle(ink.secondary)
+                Spacer(minLength: 0)
+                Button {
+                    store.addCurrentPuzzlePreset()
+                } label: {
+                    Label("收藏当前", systemImage: "star")
+                        .font(.system(size: UiSize.small).weight(.semibold))
+                        .frame(minWidth: 48, minHeight: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(ink.accent)
+                .disabled(store.busyMessage != nil)
+                .accessibilityLabel("收藏当前拼图设置")
+            }
+            if store.puzzlePresets.isEmpty {
+                Text("还没收藏。调好宽高画质后点「收藏当前」，下次一键套用（最多 8 个）。")
+                    .font(.system(size: UiSize.small))
+                    .foregroundStyle(ink.secondary)
+            } else {
+                ForEach(store.puzzlePresets) { preset in
+                    HStack(spacing: 8) {
+                        Button {
+                            Haptics.selection()
+                            store.applyPuzzlePreset(preset)
+                        } label: {
+                            Text(summary(preset))
+                                .font(.system(size: UiSize.small))
+                                .foregroundStyle(ink.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity, minHeight: 48,
+                                       alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.busyMessage != nil)
+                        .accessibilityLabel("套用预设 \(summary(preset))")
+                        Button(role: .destructive) {
+                            store.deletePuzzlePreset(preset)
+                        } label: {
+                            Image(systemName: "trash")
+                                .frame(width: 48, height: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.busyMessage != nil)
+                        .accessibilityLabel("删除这个预设收藏")
+                    }
+                    .padding(.horizontal, 12)
+                    .background(ink.field,
+                                in: RoundedRectangle(cornerRadius: 12,
+                                                     style: .continuous))
+                }
+            }
+        }
+        .animation(reduceMotion ? nil
+                   : .spring(response: 0.35, dampingFraction: 0.88),
+                   value: store.puzzlePresets.count)
     }
 }

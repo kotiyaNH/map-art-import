@@ -43,16 +43,17 @@ struct Ink {
     var sidebar: Color { Palette.windowBg(scheme) }
     /// 浏览器分隔线：系统 separator，深浅都自然。
     var separator: Color { Color(.separator) }
-    var selectedBg: Color { accent.opacity(isDark ? 0.26 : 0.15) }
+    /// 选中底：accent 0.12/0.20 叠 window/panel，派生已按两底保 ≥4.6。
+    var selectedBg: Color { accent.opacity(isDark ? 0.20 : 0.12) }
 }
 
 extension View {
     /// sheet 统一呈现：拖拽指示 + 圆角 24。
     func screenSheetChrome(detents: Set<PresentationDetent>) -> some View {
         self.presentationDetents(detents)
-            .presentationBackgroundInteraction(
-                detents.contains(.medium)
-                    ? .enabled(upThrough: .medium) : .automatic)
+            // 半屏也不放行背景交互：设置/说明/浏览器统一 automatic，
+            // 免得半屏时误触背景改设置。
+            .presentationBackgroundInteraction(.automatic)
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(24)
     }
@@ -131,7 +132,7 @@ struct CapsuleMenuLabel: View {
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.horizontal, horizontalPadding)
-        .frame(minHeight: UiSize.button)
+        .frame(minWidth: 48, minHeight: UiSize.button)
         .background(ink.field, in: Capsule())
         .overlay(Capsule().stroke(ink.border, lineWidth: 1))
         .contentShape(Capsule())

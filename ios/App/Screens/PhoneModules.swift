@@ -29,9 +29,11 @@ struct PhoneRootView: View {
     @Binding var schemeChoice: Int
     @Binding var debugDisableLines: Bool
     @Binding var debugDisableOnboarding: Bool
-    @State private var tab: PhoneTab = .project
+    /// tab 状态上提 ContentView：跨档位（横竖/分屏）切回不丢页。
+    @Binding var tab: PhoneTab
     @State private var focusCanvas = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// iPhone 横屏：画布沉浸（藏底栏与导入模块），其余页照常。
     private var landscapeImmersive: Bool {
         verticalSizeClass == .compact && tab == .canvas
@@ -69,6 +71,70 @@ struct PhoneRootView: View {
         }
         .toolbar((focusCanvas || landscapeImmersive) && tab == .canvas ? .hidden : .visible,
                  for: .tabBar)
+        .font(.system(size: UiSize.body))
+        .animation(reduceMotion ? nil
+                   : .spring(response: 0.35, dampingFraction: 0.88),
+                   value: tab)
+        .overlay(alignment: .bottom) {
+            // iPhone 横屏画布极简悬浮栏：底栏/导航栏沉浸藏起时，
+            // 切页 + 导入 + 退出专注不丢（不藏死）。
+            if landscapeImmersive || (focusCanvas && tab == .canvas) {
+                landscapeFloatingBar
+            }
+        }
+    }
+
+    private var landscapeFloatingBar: some View {
+        HStack(spacing: 8) {
+            floatingTabButton("项目", tab: .project)
+            floatingTabButton("属性", tab: .property)
+            floatingTabButton("设置", tab: .settings)
+            Button {
+                store.doImport()
+            } label: {
+                Label("导入", systemImage: "square.grid.3x3.fill")
+                    .font(.system(size: UiSize.small).weight(.semibold))
+                    .frame(minWidth: 48, minHeight: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(store.canImport ? ink.accent : ink.secondary)
+            .disabled(!store.canImport)
+            if focusCanvas {
+                Button {
+                    Haptics.tap()
+                    focusCanvas = false
+                } label: {
+                    Image(systemName:
+                          "arrow.down.right.and.arrow.up.left")
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("退出专注画布")
+            }
+        }
+        .padding(.horizontal, 12)
+        .background(ink.panel, in: Capsule())
+        .overlay(Capsule().stroke(ink.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        .padding(.bottom, 12)
+    }
+
+    private func floatingTabButton(_ title: String,
+                                   tab target: PhoneTab) -> some View {
+        Button {
+            Haptics.selection()
+            tab = target
+        } label: {
+            Text(title)
+                .font(.system(size: UiSize.small).weight(.semibold))
+                .frame(minWidth: 48, minHeight: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(ink.text)
+        .accessibilityLabel("切到\(title)页")
     }
 }
 
@@ -207,7 +273,9 @@ struct ProjectModulePage: View {
             }
             .scrollContentBackground(.hidden)
             .background(ink.window)
+            .listRowBackground(ink.panel)
             .navigationTitle("项目")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     PhoneMoreMenu(store: store, actions: actions,
@@ -341,7 +409,7 @@ struct CanvasModulePage: View {
                         Image(systemName: focusCanvas
                               ? "arrow.down.right.and.arrow.up.left"
                               : "arrow.up.left.and.arrow.down.right")
-                            .frame(width: 44, height: 44)
+                            .frame(width: 48, height: 48)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(focusCanvas ? "退出专注画布"
@@ -411,6 +479,10 @@ struct PropertyModulePage: View {
         NavigationStack {
             Form {
                 PuzzleSettingsModule(store: store)
+                Section("拼图预设收藏") {
+                    PuzzlePresetSection(store: store, ink: ink)
+                        .listRowInsets(EdgeInsets())
+                }
                 NamingModule(store: store, ink: ink)
                 Section("背包预置") {
                     PresetSection(store: store, ink: ink)
@@ -424,7 +496,10 @@ struct PropertyModulePage: View {
             }
             .scrollContentBackground(.hidden)
             .background(ink.window)
+            .listRowBackground(ink.panel)
             .navigationTitle("属性")
+            .navigationBarTitleDisplayMode(.inline)
+            .disabled(store.busyMessage != nil)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     PhoneMoreMenu(store: store, actions: actions,
@@ -669,6 +744,12 @@ struct SettingsModulePage: View {
                                          (2, "深色")],
                                selection: $schemeChoice)
                 }
+                Section("记录") {
+                    Button { sheet = .history } label: {
+                        Label("导入历史",
+                              systemImage: "clock.arrow.circlepath")
+                    }
+                }
                 Section("引导与说明") {
                     Button { sheet = .onboarding } label: {
                         Label("重看开屏引导", systemImage: "play.circle")
@@ -714,7 +795,11 @@ struct SettingsModulePage: View {
             }
             .scrollContentBackground(.hidden)
             .background(ink.window)
+            .listRowBackground(ink.panel)
             .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            // 忙碌时设置控件禁用（根遮罩外再加一层口径）。
+            .disabled(store.busyMessage != nil)
         }
     }
 }

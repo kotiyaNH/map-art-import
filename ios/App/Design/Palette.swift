@@ -116,8 +116,15 @@ enum Palette {
 
     /// 主题色发丝描边（卡、栏、分段共用，线色低透明度）。
     static func borderColor(_ scheme: ColorScheme) -> Color {
-        let t = tokens(scheme)
-        return t.line.color.opacity(scheme == .dark ? 0.28 : 0.22)
+        // alpha 提到 0.45：旧 0.22/0.28 在浅底上几乎看不见分层。
+        tokens(scheme).line.color.opacity(0.45)
+    }
+
+    /// 色块上的勾选色：黑/白取与底色对比度高者（浅种子白勾看不见）。
+    static func bestCheckColor(seedHex: String) -> Color {
+        guard let seed = RGB(hexString: seedHex) else { return .white }
+        return contrast(RGB(0, 0, 0), seed) >= contrast(RGB(1, 1, 1), seed)
+            ? .black : .white
     }
 
     /// 正文色（随主题轻染；橙线暖墨 / 暖白）。
@@ -264,7 +271,7 @@ enum Palette {
                           toolbar: RGB(hex: 0x332E2A),
                           disabled: RGB(hex: 0x332E2A),
                           text: RGB(hex: 0xF5EFE8),
-                          muted: RGB(hex: 0xB8ADA2),
+                          muted: RGB(hex: 0xBDB1A5),
                           accent: RGB(hex: 0xE8A87C),
                           primary: RGB(hex: 0xB9552F),
                           line: RGB(hex: 0xD97757),
@@ -278,7 +285,7 @@ enum Palette {
                       disabled: RGB(hex: 0xEDE6DA),
                       text: RGB(hex: 0x26201C),
                       muted: RGB(hex: 0x6B5D52),
-                      accent: RGB(hex: 0xA84A28),
+                      accent: RGB(hex: 0xA54826),
                       primary: RGB(hex: 0xB9552F),
                       line: RGB(hex: 0xD97757),
                       lineSoft: RGB(hex: 0xE8A87C))
@@ -314,15 +321,22 @@ enum Palette {
         var accentL = dark ? clamp(l, 0.45, 0.72) : clamp(l, 0.25, 0.55)
         var accent = rgb(h: h, s: accentS, l: accentL)
         for _ in 0..<240 {
-            let bg = composite(accent, alpha: dark ? 0.20 : 0.12,
-                               over: panel)
+            // selectedBg 是 accent 以 0.12/0.20 叠在 window 或 panel
+            // 上，两底都纳入 ensureContrast，目标 ≥4.6。
+            let selAlpha = dark ? 0.20 : 0.12
+            let bgPanel = composite(accent, alpha: selAlpha, over: panel)
+            let bgWindow = composite(accent, alpha: selAlpha, over: window)
             if min(contrast(accent, window), contrast(accent, panel),
-                   contrast(accent, bg)) >= 4.6 { break }
+                   contrast(accent, bgPanel),
+                   contrast(accent, bgWindow)) >= 4.6 { break }
             accentL = clamp(accentL + (dark ? 0.005 : -0.005), 0.02, 0.98)
             accent = rgb(h: h, s: accentS, l: accentL)
         }
         let accentBg = composite(accent, alpha: dark ? 0.20 : 0.12,
                                  over: panel)
+        let accentBgWindow = composite(accent,
+                                       alpha: dark ? 0.20 : 0.12,
+                                       over: window)
 
         // 主钮底：压深至白字 ≥4.6（深浅同值，玻璃 tint 随之）
         var primaryL = clamp(l, 0.32, 0.62)
@@ -339,7 +353,9 @@ enum Palette {
         var muted = rgb(h: h, s: mutedS, l: mutedL)
         for _ in 0..<240 {
             if min(contrast(muted, window), contrast(muted, panel),
-                   contrast(muted, accentBg), contrast(muted, canvas),
+                   contrast(muted, accentBg),
+                   contrast(muted, accentBgWindow),
+                   contrast(muted, canvas),
                    contrast(muted, field)) >= 4.6 { break }
             mutedL = clamp(mutedL + (dark ? 0.005 : -0.005), 0.02, 0.98)
             muted = rgb(h: h, s: mutedS, l: mutedL)

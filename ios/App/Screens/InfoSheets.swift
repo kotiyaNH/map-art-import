@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 引导三帧 / 设置 / 说明 sheets（从零重写）
 
@@ -10,12 +11,17 @@ struct OnboardingSheet: View {
     @Binding var sheet: InfoSheet?
     @State private var pageIndex = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 调试开关真生效：关了就不挂橙线（排查闪退用）。
+    @AppStorage("debugDisableLines") private var debugDisableLines = false
 
     var body: some View {
         ZStack {
             ink.window.ignoresSafeArea()
-            // 动态主题线只保留开屏引导，内容页已停常驻线。
-            OrangeLinesView().ignoresSafeArea()
+            // 动态主题线只保留开屏引导，内容页已停常驻线；
+            // debugDisableLines 开时整层不挂。
+            if !debugDisableLines {
+                OrangeLinesView().ignoresSafeArea()
+            }
             VStack(spacing: 16) {
                 HStack {
                     Text("\(pageIndex + 1) / 3")
@@ -27,7 +33,7 @@ struct OnboardingSheet: View {
                         sheet = nil
                     }
                     .font(.system(size: UiSize.body).weight(.semibold))
-                    .frame(minHeight: UiSize.button)
+                    .frame(minWidth: 48, minHeight: UiSize.button)
                 }
                 .padding(.horizontal, 24)
                 // 细线进度（不用圆点）
@@ -109,6 +115,7 @@ struct OnboardingSheet: View {
 /// 与主题正交）+ 引导区
 /// 三钮（关设置延迟 0.45s 换 sheet，防叠呈现）+ 版本行（长按露出调试开关）。
 struct SettingsSheet: View {
+    @ObservedObject var store: MapArtStore
     let ink: Ink
     @Binding var schemeChoice: Int
     @Binding var debugDisableLines: Bool
@@ -127,6 +134,9 @@ struct SettingsSheet: View {
                                  selection: $schemeChoice,
                                  options: [(0, "跟随系统"), (1, "浅色"),
                                            (2, "深色")])
+                    sectionTitle("记录")
+                    navButton("导入历史", symbol: "clock.arrow.circlepath",
+                              target: .history)
                     sectionTitle("引导")
                     navButton("重看开屏引导", symbol: "play.circle",
                               target: .onboarding)
@@ -151,6 +161,8 @@ struct SettingsSheet: View {
                         .accessibilityHint("长按显示调试开关")
                 }
                 .padding(24)
+                // 忙碌时设置控件全禁用，免得处理中途改主题/深浅。
+                .disabled(store.busyMessage != nil)
             }
             .background(ink.panel)
             .navigationTitle("设置")
@@ -158,10 +170,13 @@ struct SettingsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("关闭") { sheet = nil }
+                        .frame(minWidth: 48, minHeight: 48)
+                        .disabled(store.busyMessage != nil)
                 }
             }
         }
         .screenSheetChrome(detents: [.medium, .large])
+        .interactiveDismissDisabled(store.busyMessage != nil)
     }
 
     private func sectionTitle(_ text: String) -> some View {
@@ -209,6 +224,7 @@ struct TextSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("关闭") { sheet = nil }
+                        .frame(minWidth: 48, minHeight: 48)
                 }
             }
         }
@@ -263,5 +279,173 @@ enum InfoTexts {
             text += "\n\n上次导入：新建 \(result.newMapCount) 条 · 复用 \(result.reusedMapCount) 条。"
         }
         return text
+    }
+}
+
+
+/// 导入历史（设置 sheet 与手机设置页两入口）：上限 50，
+/// 复制模板名/套用设置/再分享（查文件还在）/删单条/清空。
+struct HistorySheet: View {
+    @ObservedObject var store: MapArtStore
+    let ink: Ink
+    @Binding var sheet: InfoSheet?
+    @State private var confirmingClearHistory = false
+    @State private var shareError: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if store.importHistory.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 36))
+                            .foregroundStyle(ink.accent)
+                        Text("还没有导入历史")
+                            .foregroundStyle(ink.secondary)
+                        Text("导入生成成功后会自动记在这里（最多 50 条）。")
+                            .font(.system(size: UiSize.small))
+                            .foregroundStyle(ink.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        if let shareError {
+                            Text(shareError)
+                                .font(.system(size: UiSize.small)
+                                    .weight(.medium))
+                                .foregroundStyle(ink.danger)
+                                .listRowBackground(ink.panel)
+                        }
+                        ForEach(store.importHistory) { entry in
+                            historyRow(entry)
+                                .listRowBackground(ink.panel)
+                        }
+                    }
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .background(ink.window)
+            .navigationTitle("导入历史")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !store.importHistory.isEmpty {
+                        Button("清空", role: .destructive) {
+                            confirmingClearHistory = true
+                        }
+                        .frame(minWidth: 48, minHeight: 48)
+                        .disabled(store.busyMessage != nil)
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { sheet = nil }
+                        .frame(minWidth: 48, minHeight: 48)
+                }
+            }
+            .alert("清空导入历史？", isPresented: $confirmingClearHistory) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) {
+                    store.clearImportHistory()
+                }
+            } message: {
+                Text("只删历史记录，不删已导出的存档文件。")
+            }
+        }
+        .screenSheetChrome(detents: [.medium, .large])
+        .interactiveDismissDisabled(store.busyMessage != nil)
+    }
+
+    private func summary(_ entry: ImportHistoryEntry) -> String {
+        let format = SaveFormat(rawValue: entry.exportFormatRaw)
+            ?? .decryptedZip
+        let backing: MapArtEngine.Backing = entry.backingIndex == 1
+            ? .quartz : (entry.backingIndex == 2 ? .none : .smoothStone)
+        return "\(entry.gridW)×\(entry.gridH) · "
+            + ScreenLabels.quant(entry.quantBits)
+            + " · 背板" + ScreenLabels.backing(backing)
+            + " · " + format.exportLabel
+            + (entry.injectedFormatRaw == entry.exportFormatRaw
+               ? " · 已注入" : " · 未注入")
+    }
+
+    private func historyRow(_ entry: ImportHistoryEntry) -> some View {
+        let fileExists = entry.outputPath.map {
+            FileManager.default.fileExists(atPath: $0)
+        } ?? false
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.templateName)
+                        .font(.system(size: UiSize.body)
+                            .weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(entry.artName) · \(summary(entry))")
+                        .font(.system(size: UiSize.small))
+                        .foregroundStyle(ink.secondary)
+                        .lineLimit(2)
+                    Text(entry.date.formatted(
+                        date: .abbreviated, time: .shortened)
+                         + " · " + entry.outputName
+                         + (fileExists ? "" : " · 文件已不在"))
+                        .font(.system(size: UiSize.small))
+                        .foregroundStyle(fileExists ? ink.secondary
+                                                    : ink.danger)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                Button(role: .destructive) {
+                    store.deleteHistoryEntry(entry)
+                } label: {
+                    Image(systemName: "trash")
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.busyMessage != nil)
+                .accessibilityLabel("删除这条历史")
+            }
+            HStack(spacing: 8) {
+                Button("复制模板名") {
+                    UIPasteboard.general.string = entry.templateName
+                    store.noticeMessage = "已复制模板名"
+                    Haptics.success()
+                }
+                Button("套用") {
+                    store.applyHistoryEntry(entry)
+                    sheet = nil
+                }
+                Button(fileExists ? "再分享" : "文件已不在") {
+                    reshare(entry)
+                }
+                .disabled(!fileExists)
+            }
+            .font(.system(size: UiSize.small).weight(.semibold))
+            .foregroundStyle(ink.accent)
+            .frame(minHeight: 48)
+            .disabled(store.busyMessage != nil)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func reshare(_ entry: ImportHistoryEntry) {
+        guard let path = entry.outputPath,
+              FileManager.default.fileExists(atPath: path) else {
+            shareError = "「\(entry.outputName)」已不在应用文件区，没法再分享；套用设置重新导入一次。"
+            return
+        }
+        shareError = nil
+        let url = URL(fileURLWithPath: path)
+        let text = store.usageInstructionsText(for: entry)
+        sheet = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            if !PickerPresenter.presentShare(url: url, text: text,
+                                             onShared: {}) {
+                store.errorMessage = "分享界面没打开，稍后再试一次"
+            }
+        }
     }
 }

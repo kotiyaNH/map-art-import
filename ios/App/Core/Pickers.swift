@@ -207,12 +207,15 @@ enum PickerPresenter {
                                      onCancel: onCancel)
     }
 
-    /// 分享新存档。真分享出去才回调 onShared，用户取消不算。
+    /// 分享新存档（附带使用说明文本，接收方不用再问怎么用）。
+    /// 真分享出去才回调 onShared，用户取消不算。
     @discardableResult
-    static func presentShare(url: URL,
+    static func presentShare(url: URL, text: String? = nil,
                              onShared: @escaping () -> Void) -> Bool {
         guard canPresent() else { return false }
-        let activity = UIActivityViewController(activityItems: [url],
+        var items: [Any] = [url]
+        if let text, !text.isEmpty { items.append(text) }
+        let activity = UIActivityViewController(activityItems: items,
                                                 applicationActivities: nil)
         activity.completionWithItemsHandler = { _, completed, _, _ in
             if completed { onShared() }

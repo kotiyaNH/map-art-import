@@ -42,7 +42,7 @@ android {
         applicationId = "ci.kz.kotiya.mapart"
         minSdk = 31
         targetSdk = 37
-        versionCode = 31
+        versionCode = 32
         versionName = "2.0.1"
         // 只出 arm64-v8a 单包（主流机型+kotiya 设备全覆盖，省其余 ABI 的 .so）；
         // 选 ndk.abiFilters 而非 splits：单 APK 不分包，安装/分发口径不变。

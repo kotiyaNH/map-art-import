@@ -17,6 +17,9 @@ struct ContentView: View {
     @StateObject private var store = MapArtStore()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 手机 tab 上提到根部：跨档位切回手机不丢当前页。
+    @State private var phoneTab: PhoneTab = .project
 
     // 面板/布局状态
     @State private var showLeft = true
@@ -25,6 +28,9 @@ struct ContentView: View {
     @State private var overlayLeft = false
     @State private var overlayRight = false
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
+    /// 程序化同步 splitVisibility 的目标值：onChange 见到它就跳过，
+    /// 免得「左开右关→.all」被 onChange 反手把右面板又打开。
+    @State private var programmaticSplit: NavigationSplitViewVisibility?
     // 选中地图块（1 起，行/列）
     @State private var selectedCol = 1
     @State private var selectedRow = 1
@@ -110,7 +116,8 @@ struct ContentView: View {
                                   schemeChoice: $schemeChoice,
                                   debugDisableLines: $debugDisableLines,
                                   debugDisableOnboarding:
-                                      $debugDisableOnboarding)
+                                      $debugDisableOnboarding,
+                                  tab: $phoneTab)
                 } else {
                     VStack(spacing: 0) {
                         titleBar(tier: tier)
@@ -131,6 +138,32 @@ struct ContentView: View {
             }
             .onAppear { lastTier = tier }
             .onChange(of: tier) { _, newTier in lastTier = newTier }
+            .overlay(alignment: .topTrailing) {
+                // iPad 专注画布保留悬浮退出钮：菜单/工具栏藏起后
+                // 不用靠手势猜怎么退出。
+                if focusCanvas && tier != .compact {
+                    Button {
+                        Haptics.tap()
+                        toggleFocusCanvas()
+                    } label: {
+                        Label("退出专注",
+                              systemImage:
+                                "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: UiSize.small)
+                                .weight(.semibold))
+                            .frame(minWidth: 48, minHeight: 48)
+                            .padding(.horizontal, 8)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(ink.text)
+                    .background(ink.panel, in: Capsule())
+                    .overlay(Capsule().stroke(ink.border, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                    .padding(24)
+                    .accessibilityLabel("退出专注画布")
+                }
+            }
             .overlay {
                 if dropHighlighted {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -159,12 +192,21 @@ struct ContentView: View {
                 }
                 return true
             }
-            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+            .animation(reduceMotion ? nil
+                       : .spring(response: 0.38, dampingFraction: 0.88),
                        value: overlayLeft)
-            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+            .animation(reduceMotion ? nil
+                       : .spring(response: 0.38, dampingFraction: 0.88),
                        value: overlayRight)
-            .animation(.spring(response: 0.38, dampingFraction: 0.88),
+            .animation(reduceMotion ? nil
+                       : .spring(response: 0.38, dampingFraction: 0.88),
                        value: focusCanvas)
+            .animation(reduceMotion ? nil
+                       : .spring(response: 0.38, dampingFraction: 0.88),
+                       value: showLeft)
+            .animation(reduceMotion ? nil
+                       : .spring(response: 0.38, dampingFraction: 0.88),
+                       value: showRight)
         }
         .tint(ink.accent)
         .preferredColorScheme(Palette.preferredScheme(choice: schemeChoice))
@@ -174,6 +216,8 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default
             .publisher(for: .mapArtOpenURL)) { note in
             guard let url = note.object as? URL else { return }
+            // 外部打开先清清空确认，免得 alert 与新存档打架。
+            confirmingClear = false
             if store.busyMessage != nil {
                 store.errorMessage = "正在处理中，这个存档没读入，等它完成再打开"
                 return
@@ -191,7 +235,10 @@ struct ContentView: View {
                     .background(ink.panel, in: Capsule())
                     .overlay(Capsule().stroke(ink.border, lineWidth: 1))
                     .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-                    .padding(.bottom, 24)
+                    // toast 避底栏：手机避 TabView 底栏，
+                    // 大屏避状态栏，不压在栏上。
+                    .padding(.bottom,
+                             horizontalSizeClass == .compact ? 96 : 72)
                     .task(id: notice) {
                         try? await Task.sleep(nanoseconds: 3_000_000_000)
                         if store.noticeMessage == notice {
@@ -219,6 +266,7 @@ struct ContentView: View {
         }
         .sheet(item: $sheet) { item in
             sheetContent(item)
+                .interactiveDismissDisabled(store.busyMessage != nil)
         }
         .task {
             // 首帧未入窗口层级就呈现 sheet 会触发呈现竞态闪退，等界面站稳再弹
@@ -237,12 +285,24 @@ struct ContentView: View {
             }
         }
         .onChange(of: splitVisibility) { _, newValue in
-            if newValue == .detailOnly {
+            if newValue == programmaticSplit {
+                programmaticSplit = nil
+                return
+            }
+            // 系统侧栏手势/按钮改了显隐，同步回 showLeft/showRight，
+            // 菜单文案与面板状态不脱节。
+            switch newValue {
+            case .detailOnly:
                 showLeft = false
                 showRight = false
-            } else if newValue == .all {
+            case .doubleColumn:
+                showLeft = false
+                showRight = true
+            case .all:
                 showLeft = true
                 showRight = true
+            default:
+                break
             }
         }
         .onChange(of: store.errorMessage) { _, newValue in
@@ -349,6 +409,25 @@ struct ContentView: View {
         if !focusCanvas {
             showLeft = true
             showRight = true
+            syncSplitVisibility()
+        }
+    }
+
+    /// showLeft/showRight → splitVisibility 单向同步
+    /// （三栏无「只藏 detail」档：左开右关走 .all + 空 detail，
+    /// 其余档位一一对应）。
+    private func syncSplitVisibility() {
+        let target: NavigationSplitViewVisibility
+        if !showLeft && !showRight {
+            target = .detailOnly
+        } else if !showLeft {
+            target = .doubleColumn
+        } else {
+            target = .all
+        }
+        if splitVisibility != target {
+            programmaticSplit = target
+            splitVisibility = target
         }
     }
 
@@ -683,16 +762,22 @@ struct ContentView: View {
     // MARK: 主区域三档组装（内嵌面板 / 抽屉+遮罩），画布优先
 
     private func leftPanelVisible(tier: PanelLayout) -> Bool {
-        tier.leftInline ? (showLeft && !focusCanvas) : overlayLeft
+        if !tier.leftInline { return overlayLeft }
+        return showLeft && !focusCanvas
+            && splitVisibility != .detailOnly
+            && splitVisibility != .doubleColumn
     }
     private func rightPanelVisible(tier: PanelLayout) -> Bool {
-        tier.rightInline ? (showRight && !focusCanvas) : overlayRight
+        if !tier.rightInline { return overlayRight }
+        return showRight && !focusCanvas
+            && splitVisibility != .detailOnly
     }
     private func toggleLeftPanel(tier: PanelLayout) {
         Haptics.tap()
         if tier.leftInline {
             focusCanvas = false
             showLeft.toggle()
+            syncSplitVisibility()
         } else {
             overlayLeft.toggle()
             if overlayLeft { overlayRight = false }
@@ -703,6 +788,7 @@ struct ContentView: View {
         if tier.rightInline {
             focusCanvas = false
             showRight.toggle()
+            syncSplitVisibility()
         } else {
             overlayRight.toggle()
             if overlayRight { overlayLeft = false }
@@ -753,7 +839,7 @@ struct ContentView: View {
                             .cardStyle(border: ink.border)
                     }
                 }
-                .padding(UiSize.spacing)
+                .padding(UiSize.page)
             }
             if showOverlayLeft || showOverlayRight {
                 // 遮罩只盖主区域，不蔓延到标题/工具/状态栏；点按关双抽屉
@@ -876,8 +962,11 @@ struct ContentView: View {
         case .onboarding:
             OnboardingSheet(ink: ink, onboardingSeen: $onboardingSeen,
                             sheet: $sheet)
+        case .history:
+            HistorySheet(store: store, ink: ink, sheet: $sheet)
         case .settings:
-            SettingsSheet(ink: ink, schemeChoice: $schemeChoice,
+            SettingsSheet(store: store, ink: ink,
+                          schemeChoice: $schemeChoice,
                           debugDisableLines: $debugDisableLines,
                           debugDisableOnboarding: $debugDisableOnboarding,
                           sheet: $sheet)
@@ -1030,9 +1119,9 @@ struct ContentView: View {
                 return
             }
             presentAfterSheetDismissed {
-                if !PickerPresenter.presentShare(url: out, onShared: {
-                    store.shared = true
-                }) {
+                if !PickerPresenter.presentShare(
+                    url: out, text: store.usageInstructionsText,
+                    onShared: { store.shared = true }) {
                     store.errorMessage = "分享界面没打开，稍后再试一次"
                 }
             }

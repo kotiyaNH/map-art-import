@@ -8,6 +8,9 @@ struct OrangeLinesView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var visible = false
+    /// 60s 后冻结静止：开屏引导久置不持续重绘发烫。
+    @State private var frozen = false
+    @State private var frozenTime: Double = 0
 
     /// 锚点（归一化坐标）：横穿全屏、打圈、再甩向对侧。
     /// 每点漂移幅度 / 频率 / 相位各不相同，轨迹永不重复成固定线。
@@ -73,10 +76,14 @@ struct OrangeLinesView: View {
 
     var body: some View {
         Group {
-            if reduceMotion {
-                Canvas { context, size in draw(&context, size: size, time: 0) }
+            if reduceMotion || frozen {
+                Canvas { context, size in
+                    draw(&context, size: size,
+                         time: reduceMotion ? 0 : frozenTime)
+                }
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) {
+                // 20fps 足够顺滑，比 30fps 省电不烫。
+                TimelineView(.animation(minimumInterval: 1.0 / 20.0)) {
                     timeline in
                     Canvas { context, size in
                         draw(&context, size: size,
@@ -92,7 +99,16 @@ struct OrangeLinesView: View {
         .task {
             // 延迟淡入：首帧先出静态界面，橙线随后浮现
             try? await Task.sleep(nanoseconds: 300_000_000)
-            withAnimation(.easeIn(duration: 0.6)) { visible = true }
+            if reduceMotion {
+                visible = true
+            } else {
+                withAnimation(.easeIn(duration: 0.6)) { visible = true }
+            }
+            // 60s 静止：冻结在当前帧，不再 TimelineView 重绘。
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled else { return }
+            frozenTime = Date().timeIntervalSinceReferenceDate
+            frozen = true
         }
     }
 }

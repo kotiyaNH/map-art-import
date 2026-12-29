@@ -22,8 +22,11 @@ struct DoneSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    // 忙碌行顶部可见：打包/注入中不用滚到底才知道。
+                    busyRow
                     header
                     copyButton
+                    copyUsageButton
                     warningCard
                     infoCard
                     exportCard
@@ -40,7 +43,7 @@ struct DoneSheet: View {
                         .font(.system(size: UiSize.small))
                         .foregroundStyle(ink.secondary)
                 }
-                .padding(20)
+                .padding(24)
             }
             .background(ink.panel)
             .navigationTitle("导入完成")
@@ -48,6 +51,7 @@ struct DoneSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("关闭") { sheet = nil }
+                        .frame(minWidth: 48, minHeight: 48)
                         .disabled(store.busyMessage != nil)
                 }
             }
@@ -82,6 +86,43 @@ struct DoneSheet: View {
             }
         }
         .screenSheetChrome(detents: [.large])
+        // 忙碌中禁下滑关完成页，免得打包/注入中途丢反馈。
+        .interactiveDismissDisabled(store.busyMessage != nil)
+    }
+
+    @ViewBuilder
+    private var busyRow: some View {
+        if let busy = store.busyMessage {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text(busy)
+                    .font(.system(size: UiSize.small).weight(.medium))
+                    .foregroundStyle(ink.secondary)
+                Spacer(minLength: 0)
+                if store.busyCancellable {
+                    Button("取消") { store.cancelBusy() }
+                        .font(.system(size: UiSize.small).weight(.semibold))
+                        .frame(minWidth: 48, minHeight: 48)
+                }
+            }
+            .padding(.horizontal, 12)
+            .background(ink.accentBg,
+                        in: RoundedRectangle(cornerRadius: 12,
+                                             style: .continuous))
+        }
+    }
+
+    private var copyUsageButton: some View {
+        Button { store.copyUsageInstructions() } label: {
+            Label(store.copiedUsage ? "已复制使用说明" : "复制使用说明",
+                  systemImage: store.copiedUsage ? "checkmark"
+                                                 : "doc.text")
+        }
+        .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                    foreground: .primary,
+                                    border: ink.border,
+                                    fillWidth: true))
+        .disabled(store.busyMessage != nil)
     }
 
     /// 状态行：格式 · 保存态 · 注入态，即时跟随标记刷新。
@@ -121,7 +162,7 @@ struct DoneSheet: View {
                 .lineLimit(3)
                 .minimumScaleFactor(0.6)
         }
-        .padding(20)
+        .padding(24)
         .frame(maxWidth: .infinity)
         .background(ink.accentBg,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -236,13 +277,11 @@ struct DoneSheet: View {
                     .foregroundStyle(ink.secondary)
                 Spacer(minLength: 0)
             }
+            // 去外层胶囊套娃，与分段行同口径。
             HStack(spacing: 8) {
                 modeButton("另外导出", mode: .exportCopy, enabled: true)
                 modeButton("直接注入", mode: .inject, enabled: store.canInject)
             }
-            .padding(4)
-            .background(ink.field, in: Capsule())
-            .overlay(Capsule().stroke(ink.border, lineWidth: 1))
             Text(store.canInject
                  ? "直接注入写回「\(store.injectTargetName ?? "原存档")」，"
                    + "注入前自动备份原文件为 .bak，临时校验后原子替换，"
@@ -356,19 +395,6 @@ struct DoneSheet: View {
                 .background(ink.amberBg,
                             in: RoundedRectangle(cornerRadius: 12,
                                                  style: .continuous))
-        }
-        if let busy = store.busyMessage {
-            HStack(spacing: 8) {
-                ProgressView()
-                Text(busy)
-                    .font(.system(size: UiSize.small))
-                    .foregroundStyle(ink.secondary)
-                if store.busyCancellable {
-                    Button("取消") { store.cancelBusy() }
-                        .font(.system(size: UiSize.small).weight(.semibold))
-                        .frame(minHeight: UiSize.button)
-                }
-            }
         }
     }
 

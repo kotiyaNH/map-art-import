@@ -3369,7 +3369,7 @@ def crypto_tests(work_root):
           "恢复备份写回原文件且 .bak 保留")
 
     # 静态核对 Swift 侧：GPL 头、魔数/密钥、注入入口、默认另外导出、
-    # 闪退回退项不加回、版本 2.0.1 (26)、新结构 Core/Screens/Design/Engine
+    # 闪退回退项不加回、版本 2.0.1 (30)、新结构 Core/Screens/Design/Engine
     here = Path(__file__).resolve().parent
     crypto_swift = (here.parent / "App" / "Engine" / "SaveCrypto.swift").read_text(
         encoding="utf-8")
@@ -3399,7 +3399,7 @@ def crypto_tests(work_root):
             ("writeMode: SaveWriteMode = .exportCopy", "默认另外导出"),
             ("exportFormat = format", "导出默认跟随导入格式"),
             ("canInject", "外部文件注入置灰判定"),
-            ("confirmExportAction", "注入二次确认"),
+            ("confirmAction", "注入二次确认"),
             ("prepareOutput", "改格式重新打包"),
             ("decryptInPlace", "导入自动解密"),
             ("网易加密存档", "导入格式文案")):
@@ -3408,8 +3408,9 @@ def crypto_tests(work_root):
     check("存档解密导出" not in zip_swift
           and "解密后的存档" not in zip_swift,
           "静态: 旧错误文案已更新（不再要求先解密）")
-    for banned in ("keyboardShortcut", "ViewThatFits",
-                   "Picker(selection", ".pickerStyle(.segmented)",
+    # keyboardShortcut（iPad 菜单快捷键）与原生 segmented
+    # （手机 ChoiceRows）已是现行设计，不再列闪退回退项。
+    for banned in ("ViewThatFits", "Picker(selection",
                    "presentationSizing", ".material", "onHover"):
         check(banned not in content_swift
               and banned not in crypto_swift,
@@ -3418,11 +3419,11 @@ def crypto_tests(work_root):
     # 完成页结果行都在 ContentView 里
     for needle, label in (
             ("presetEnabled = false", "背包预置默认关"),
-            ("mapart.presetEnabled", "预置开关持久化"),
+            ('"presetEnabled"', "预置开关持久化"),
             ("mapart.presetBlockId", "预置方块持久化"),
-            ("mapart.presetSlot", "预置格子持久化"),
-            ("mapart.presetCount", "预置数量持久化"),
-            ("mapart.presetStructureFollowsTemplate",
+            ('"presetSlot"', "预置格子持久化"),
+            ('"presetCount"', "预置数量持久化"),
+            ('"presetStructureFollowsTemplate"',
              "结构名跟随持久化"),
             ("背包预置方块", "预置卡片标题"),
             ("方块类型", "方块类型胶囊区"),
@@ -3435,8 +3436,42 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "29"' in project_yml,
-          "静态: 版本 v2.0.1 build 29")
+          and 'CURRENT_PROJECT_VERSION: "30"' in project_yml,
+          "静态: 版本 v2.0.1 build 30")
+    # build30 批次静态核对：专注/横屏悬浮、受保护前缀、sheet 口径、
+    # 忙碌禁用、预览过期、橙线节流、尺寸手动标记、注入格式比对、
+    # tab 上提、浏览器缓存、分享说明、预设收藏、导入历史。
+    for needle, label in (
+            ("退出专注画布", "专注画布悬浮退出"),
+            ("landscapeFloatingBar", "横屏画布悬浮栏"),
+            ("hasPrefix(prefix)", "删文件夹查受保护前缀"),
+            ("presentationBackgroundInteraction(.automatic)",
+             "sheet 背景交互 automatic"),
+            ("interactiveDismissDisabled(store.busyMessage != nil)",
+             "忙碌禁下滑关 sheet"),
+            ("预览已过期 · 重算中", "预览过期角标"),
+            ("scheduleRenameEstimateRefresh", "改名防抖重算预计"),
+            ("if !debugDisableLines", "debugDisableLines 真生效"),
+            ("1.0 / 20.0", "橙线 20fps"),
+            ("60_000_000_000", "橙线 60s 静止"),
+            ("sizeManuallySet", "尺寸手动标记"),
+            ("injectedFormat", "注入格式记录比对"),
+            ("@State private var phoneTab", "tab 上提 ContentView"),
+            ("cachedVisibleEntries", "浏览器 visibleEntries 缓存"),
+            ("confirmingClear = false", "外部打开清清空确认"),
+            ("colorWriteTask", "ColorPicker 节流落盘"),
+            ("accent.opacity(isDark ? 0.20 : 0.12)",
+             "selectedBg 0.12/0.20"),
+            ("bestCheckColor", "主题色块勾黑白取高"),
+            ("usageInstructionsText", "分享附带使用说明"),
+            ("复制使用说明", "完成页复制使用说明钮"),
+            ("mapart.puzzlePresets.v1", "拼图预设收藏持久化"),
+            ("PuzzlePresetSection", "预设收藏两处入口组件"),
+            ("mapart.importHistory.v1", "导入历史持久化"),
+            ("struct HistorySheet", "导入历史页"),
+            ("updateCurrentHistoryFormat", "改格式更新当前历史条目"),
+            ("opacity(0.45)", "border alpha 0.45")):
+        check(needle in content_swift, "静态: build30 " + label)
     # 新结构：sources 四层、旧 Theme/Model/Views 不再引用
     for layer in ("App/Core", "App/Screens", "App/Design", "App/Engine"):
         check("- path: " + layer in project_yml,

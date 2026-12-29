@@ -63,6 +63,75 @@ struct ImportSnapshot {
 //   success 触感（与旧界面契约一致）；注入/恢复/复制的成功
 //   触感由这里发。
 
+/// 拼图预设收藏：宽高/画质/适配/边色/背板一套，上限 8、去重、
+/// 钳制后落盘 UserDefaults `mapart.puzzlePresets.v1`；
+/// 重置拼图设置不删收藏。
+struct PuzzlePreset: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var gridW: Int
+    var gridH: Int
+    var quantBits: Int
+    var adaptRaw: Int
+    var borderChoice: Int
+    var backingIndex: Int
+
+    var clamped: PuzzlePreset {
+        var p = self
+        p.gridW = min(16, max(1, gridW))
+        p.gridH = min(16, max(1, gridH))
+        p.quantBits = [8, 5, 4].contains(quantBits) ? quantBits : 5
+        p.adaptRaw = AdaptMode(rawValue: adaptRaw) == nil ? 0 : adaptRaw
+        p.borderChoice = min(2, max(0, borderChoice))
+        p.backingIndex = min(2, max(0, backingIndex))
+        return p
+    }
+    /// 去重键（不含 id）。
+    var dedupeKey: String {
+        "\(gridW)|\(gridH)|\(quantBits)|\(adaptRaw)|\(borderChoice)|\(backingIndex)"
+    }
+}
+
+/// 导入历史一条：doImport 成功写入，上限 50，
+/// UserDefaults `mapart.importHistory.v1`（Codable JSON）。
+/// 套用恢复拼图+命名+预置；再分享查 outputPath 文件还在不在。
+struct ImportHistoryEntry: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var date: Date = Date()
+    var templateName: String
+    var artName: String
+    var gridW: Int
+    var gridH: Int
+    var quantBits: Int
+    var adaptRaw: Int
+    var borderChoice: Int
+    var backingIndex: Int
+    var exportFormatRaw: Int
+    var outputPath: String?
+    var outputName: String
+    var injectedFormatRaw: Int?
+    var presetEnabled: Bool
+    var presetBlockId: String
+    var presetSlot: Int
+    var presetCount: Int
+    var presetStructureName: String
+    var presetStructureFollowsTemplate: Bool
+
+    var clamped: ImportHistoryEntry {
+        var e = self
+        e.gridW = min(16, max(1, gridW))
+        e.gridH = min(16, max(1, gridH))
+        e.quantBits = [8, 5, 4].contains(quantBits) ? quantBits : 5
+        e.adaptRaw = AdaptMode(rawValue: adaptRaw) == nil ? 0 : adaptRaw
+        e.borderChoice = min(2, max(0, borderChoice))
+        e.backingIndex = min(2, max(0, backingIndex))
+        e.exportFormatRaw = SaveFormat(rawValue: exportFormatRaw) == nil
+            ? SaveFormat.decryptedZip.rawValue : exportFormatRaw
+        e.presetSlot = min(35, max(0, presetSlot))
+        e.presetCount = min(64, max(1, presetCount))
+        return e
+    }
+}
+
 /// 后台读存档的产物（顶层类型，避免嵌套在 MainActor 类里
 /// 带上隔离、后台构造不了）。
 private struct LoadedSave {
@@ -122,12 +191,15 @@ final class MapArtStore: ObservableObject {
     @Published var exportFormat: SaveFormat = .decryptedZip {
         didSet {
             guard oldValue != exportFormat else { return }
-            // 改格式后旧保存/分享/注入标记不再代表当前格式产物。
+            // 改格式后旧保存/分享标记不再代表当前格式产物；
+            // 已注入标记不清：injectedFormat 记录注入时的格式，
+            // injected 按当前格式比对，切回原格式标记自动回来。
             exportSaved = false
             shared = false
-            injected = false
             restoredBackup = false
             exportMessage = nil
+            // 改格式更新当前历史条目（完成态才算，导入途中不串）。
+            if step == 2 { updateCurrentHistoryFormat() }
         }
     }
     /// 写到哪里：默认另外导出；直接注入仅应用文件区内文件可选。
@@ -140,7 +212,20 @@ final class MapArtStore: ObservableObject {
     @Published var copied = false
     @Published var exportSaved = false
     @Published var shared = false
-    @Published private(set) var injected = false
+    /// 注入成功时的导出格式；injected = 与当前格式比对相等。
+    @Published private(set) var injectedFormat: SaveFormat?
+    var injected: Bool {
+        injectedFormat != nil && injectedFormat == exportFormat
+    }
+    @Published var copiedUsage = false
+    /// 拼图预设收藏（上限 8）与导入历史（上限 50）。
+    @Published private(set) var puzzlePresets: [PuzzlePreset] = []
+    @Published private(set) var importHistory: [ImportHistoryEntry] = []
+    private var currentHistoryId: UUID?
+    /// 尺寸是否手动定过（手动步进/滑杆/套预设收藏置位；
+    /// 自动推荐只在未手动时覆盖，显式推荐钮可覆盖并清位）。
+    @Published private(set) var sizeManuallySet = false
+    private var suppressSizeManualMark = false
     /// 已用 .bak 恢复原存档（完成页状态行据此显示「已恢复」）。
     @Published private(set) var restoredBackup = false
     /// 非阻断提示（归档失败等）：根界面以提示条显示，不冒充错误。
@@ -194,6 +279,10 @@ final class MapArtStore: ObservableObject {
     @Published var gridW = 4 {
         didSet {
             gridW = min(16, max(1, gridW))
+            if !suppressSizeManualMark && oldValue != gridW {
+                sizeManuallySet = true
+                persist(true, key: "sizeManuallySet")
+            }
             persist(gridW, key: "gridW")
             schedulePreviewRefresh()
         }
@@ -201,9 +290,25 @@ final class MapArtStore: ObservableObject {
     @Published var gridH = 4 {
         didSet {
             gridH = min(16, max(1, gridH))
+            if !suppressSizeManualMark && oldValue != gridH {
+                sizeManuallySet = true
+                persist(true, key: "sizeManuallySet")
+            }
             persist(gridH, key: "gridH")
             schedulePreviewRefresh()
         }
+    }
+
+    /// 程序化设尺寸（推荐/旋转/重置/读回）：不算手动。
+    private func setGridProgrammatic(w: Int, h: Int) {
+        suppressSizeManualMark = true
+        gridW = w
+        gridH = h
+        suppressSizeManualMark = false
+    }
+    private func setSizeManuallySet(_ value: Bool) {
+        sizeManuallySet = value
+        persist(value, key: "sizeManuallySet")
     }
     /// 画质：8 原图 / 5 均衡（默认）/ 4 省体积。
     @Published var quantBits = 5 {
@@ -240,6 +345,7 @@ final class MapArtStore: ObservableObject {
                     templateName.prefix(MapArtNaming.inputLimit))
             }
             persist(templateName, key: "templateName")
+            scheduleRenameEstimateRefresh()
         }
     }
     /// 地图画名，可空（空用模板名冒号后部分）。
@@ -249,6 +355,7 @@ final class MapArtStore: ObservableObject {
                 artName = String(artName.prefix(MapArtNaming.inputLimit))
             }
             persist(artName, key: "artName")
+            scheduleRenameEstimateRefresh()
         }
     }
 
@@ -383,6 +490,8 @@ final class MapArtStore: ObservableObject {
 
     init() {
         loadPersistedSettings()
+        loadPuzzlePresets()
+        loadImportHistory()
         // 启动路径不做同步文件 IO：建目录/迁移旧导出/清上次
         // 工作副本全部后台异步（清理只删早于启动时刻的副本，
         // 不会误删本次新建的，见 AppFiles）。
@@ -432,6 +541,9 @@ final class MapArtStore: ObservableObject {
             forKey: "mapart.presetStructureName")
         let savedPresetFollows = boolValue(
             "presetStructureFollowsTemplate")
+        let savedSizeManual = boolValue("sizeManuallySet")
+        suppressSizeManualMark = true
+        defer { suppressSizeManualMark = false }
 
         if let savedGridW { gridW = min(16, max(1, savedGridW)) }
         if let savedGridH { gridH = min(16, max(1, savedGridH)) }
@@ -477,6 +589,201 @@ final class MapArtStore: ObservableObject {
         if let savedPresetFollows {
             presetStructureFollowsTemplate = savedPresetFollows
         }
+        if let savedSizeManual { sizeManuallySet = savedSizeManual }
+    }
+
+    // MARK: 拼图预设收藏 / 导入历史（UserDefaults JSON）
+
+    private func loadPuzzlePresets() {
+        guard let data = UserDefaults.standard
+            .data(forKey: "mapart.puzzlePresets.v1"),
+              let decoded = try? JSONDecoder()
+                .decode([PuzzlePreset].self, from: data) else { return }
+        var seen: Set<String> = []
+        puzzlePresets = decoded.map(\.clamped).filter {
+            seen.insert($0.dedupeKey).inserted
+        }.prefix(8).map { $0 }
+    }
+
+    private func persistPuzzlePresets() {
+        if let data = try? JSONEncoder().encode(puzzlePresets) {
+            UserDefaults.standard.set(data,
+                                      forKey: "mapart.puzzlePresets.v1")
+        }
+    }
+
+    /// 收藏当前拼图设置：去重（已有则置顶不重复），上限 8 丢最旧。
+    func addCurrentPuzzlePreset() {
+        let preset = PuzzlePreset(
+            gridW: gridW, gridH: gridH, quantBits: quantBits,
+            adaptRaw: adapt.rawValue, borderChoice: borderChoice,
+            backingIndex: backingIndex).clamped
+        puzzlePresets.removeAll { $0.dedupeKey == preset.dedupeKey }
+        puzzlePresets.insert(preset, at: 0)
+        if puzzlePresets.count > 8 {
+            puzzlePresets = Array(puzzlePresets.prefix(8))
+        }
+        persistPuzzlePresets()
+        noticeMessage = "已收藏当前拼图设置"
+        Haptics.success()
+    }
+
+    /// 套用收藏：尺寸算手动定过，之后换图不被自动推荐覆盖。
+    func applyPuzzlePreset(_ preset: PuzzlePreset) {
+        guard busyMessage == nil else { return }
+        let p = preset.clamped
+        setGridProgrammatic(w: p.gridW, h: p.gridH)
+        setSizeManuallySet(true)
+        quantBits = p.quantBits
+        adapt = AdaptMode(rawValue: p.adaptRaw) ?? .crop
+        borderChoice = p.borderChoice
+        backing = p.backingIndex == 1 ? .quartz
+            : (p.backingIndex == 2 ? .none : .smoothStone)
+        refreshPreview()
+    }
+
+    func deletePuzzlePreset(_ preset: PuzzlePreset) {
+        puzzlePresets.removeAll { $0.id == preset.id }
+        persistPuzzlePresets()
+    }
+
+    private func loadImportHistory() {
+        guard let data = UserDefaults.standard
+            .data(forKey: "mapart.importHistory.v1"),
+              let decoded = try? JSONDecoder()
+                .decode([ImportHistoryEntry].self, from: data)
+        else { return }
+        importHistory = decoded.map(\.clamped).prefix(50).map { $0 }
+    }
+
+    private func persistImportHistory() {
+        if let data = try? JSONEncoder().encode(importHistory) {
+            UserDefaults.standard.set(data,
+                                      forKey: "mapart.importHistory.v1")
+        }
+    }
+
+    private func recordImportHistory(entry: ImportHistoryEntry) {
+        importHistory.insert(entry.clamped, at: 0)
+        if importHistory.count > 50 {
+            importHistory = Array(importHistory.prefix(50))
+        }
+        currentHistoryId = entry.id
+        persistImportHistory()
+    }
+
+    /// 改导出格式/重新打包/注入后，更新当前历史条目。
+    private func updateCurrentHistoryFormat() {
+        guard let currentHistoryId,
+              let index = importHistory.firstIndex(
+                where: { $0.id == currentHistoryId }) else { return }
+        importHistory[index].exportFormatRaw = exportFormat.rawValue
+        importHistory[index].outputName = plannedOutputName
+        if let outputURL, outputFormat == exportFormat {
+            importHistory[index].outputPath = outputURL.path
+        }
+        importHistory[index].injectedFormatRaw = injectedFormat?.rawValue
+        persistImportHistory()
+    }
+
+    func deleteHistoryEntry(_ entry: ImportHistoryEntry) {
+        importHistory.removeAll { $0.id == entry.id }
+        if currentHistoryId == entry.id { currentHistoryId = nil }
+        persistImportHistory()
+    }
+
+    func clearImportHistory() {
+        importHistory = []
+        currentHistoryId = nil
+        persistImportHistory()
+    }
+
+    /// 套用历史：拼图+命名+背包预置+导出格式一起恢复。
+    func applyHistoryEntry(_ entry: ImportHistoryEntry) {
+        guard busyMessage == nil else { return }
+        let e = entry.clamped
+        setGridProgrammatic(w: e.gridW, h: e.gridH)
+        setSizeManuallySet(true)
+        quantBits = e.quantBits
+        adapt = AdaptMode(rawValue: e.adaptRaw) ?? .crop
+        borderChoice = e.borderChoice
+        backing = e.backingIndex == 1 ? .quartz
+            : (e.backingIndex == 2 ? .none : .smoothStone)
+        templateName = e.templateName
+        artName = e.artName
+        presetEnabled = e.presetEnabled
+        if MapArtEngine.InventoryPreset.hiddenBlocks.contains(
+            where: { $0.id == e.presetBlockId }) {
+            presetBlockId = e.presetBlockId
+        }
+        presetSlot = e.presetSlot
+        presetCount = e.presetCount
+        presetStructureName = e.presetStructureName
+        presetStructureFollowsTemplate =
+            e.presetStructureFollowsTemplate
+        // 套用历史不是当前导入结果：先断开当前条目链接，
+        // 改格式不串写到上一条历史。
+        currentHistoryId = nil
+        if let format = SaveFormat(rawValue: e.exportFormatRaw) {
+            exportFormat = format
+        }
+        refreshPreview()
+        noticeMessage = "已套用历史设置：\(e.templateName)"
+    }
+
+    // MARK: 使用说明（分享附带 / 完成页复制，快照口径）
+
+    /// 当前结果的使用说明：未注入绝不写已注入。
+    var usageInstructionsText: String {
+        let tpl = result?.templateName ?? normalizedTemplateName
+        let art = resultSnapshot?.artName ?? effectiveArtName
+        let w = resultSnapshot?.gridW ?? gridW
+        let h = resultSnapshot?.gridH ?? gridH
+        let backingMode = resultSnapshot?.backing ?? backing
+        var lines = [
+            "地图画「\(art)」使用说明",
+            "模板名：\(tpl)（进游戏填这个）",
+            "尺寸：\(w) × \(h) 块（编号 1-1…\(h)-\(w)，行-列）· 背板：\(backingMode == .none ? "无" : (backingMode == .quartz ? "石英块" : "平滑石头"))",
+            "导出格式：\(exportFormat.exportLabel) · 文件：\(plannedOutputName)",
+        ]
+        if injected {
+            lines.append("状态：已直接注入原存档（有 .bak 备份可恢复）。")
+        } else if restoredBackup {
+            lines.append("状态：已用 .bak 恢复原存档，这份是另外导出的新存档。")
+        } else {
+            lines.append("状态：另外导出的新存档，未注入原存档；把文件导入游戏后再加载。")
+        }
+        if let result, result.inventoryPreset.enabled {
+            lines.append("背包预置：\(result.inventoryPreset.summary)")
+        }
+        lines.append("用法：进游戏拿结构方块（需创造 / OP），填模板名加载整面墙。先在空地试加载确认朝向，再正式放；生成位置错了会覆盖那里的方块，游戏里没有撤销。")
+        return lines.joined(separator: "\n")
+    }
+
+    func copyUsageInstructions() {
+        UIPasteboard.general.string = usageInstructionsText
+        copiedUsage = true
+        noticeMessage = "已复制使用说明"
+        Haptics.success()
+    }
+
+    /// 历史条目的使用说明（再分享附带，口径同完成页）。
+    func usageInstructionsText(for entry: ImportHistoryEntry) -> String {
+        let format = SaveFormat(rawValue: entry.exportFormatRaw)
+            ?? .decryptedZip
+        var lines = [
+            "地图画「\(entry.artName)」使用说明",
+            "模板名：\(entry.templateName)（进游戏填这个）",
+            "尺寸：\(entry.gridW) × \(entry.gridH) 块（编号 1-1…\(entry.gridH)-\(entry.gridW)，行-列）",
+            "导出格式：\(format.exportLabel) · 文件：\(entry.outputName)",
+        ]
+        if entry.injectedFormatRaw == entry.exportFormatRaw {
+            lines.append("状态：已直接注入原存档（有 .bak 备份可恢复）。")
+        } else {
+            lines.append("状态：另外导出的新存档，未注入原存档；把文件导入游戏后再加载。")
+        }
+        lines.append("用法：进游戏拿结构方块（需创造 / OP），填模板名加载整面墙。先在空地试加载确认朝向，再正式放。")
+        return lines.joined(separator: "\n")
     }
 
     // MARK: 命名校验 / 撞名（规则在 MapArtNaming）
@@ -595,12 +902,14 @@ final class MapArtStore: ObservableObject {
         outputURL = nil
         outputFormat = nil
         copied = false
+        copiedUsage = false
         exportSaved = false
         shared = false
-        injected = false
+        injectedFormat = nil
         restoredBackup = false
         exportMessage = nil
         exportError = nil
+        currentHistoryId = nil
         step = 0
     }
 
@@ -865,6 +1174,7 @@ final class MapArtStore: ObservableObject {
                                  fileSize: loaded.size,
                                  mapCount: loaded.info.mapCount)
         // 导出默认跟随导入格式，写回默认另外导出。
+        currentHistoryId = nil
         exportFormat = loaded.format
         writeMode = .exportCopy
         outputFormat = nil
@@ -1080,21 +1390,25 @@ final class MapArtStore: ObservableObject {
         processedCG = nil
         previewReady = false
         estimate = -1
-        // 按比例推荐尺寸（总块数约 16，极端比例钳 1-16 不溢出）。
-        let recommended = ImageProcessing.recommendedGrid(
-            imageWidth: image.width, imageHeight: image.height)
-        gridW = recommended.w
-        gridH = recommended.h
+        // 按比例推荐尺寸（总块数约 16）：手动定过/套过预设收藏
+        // 的尺寸不被换图自动推荐覆盖（对齐安卓 sizeManuallySet）。
+        if !sizeManuallySet {
+            let recommended = ImageProcessing.recommendedGrid(
+                imageWidth: image.width, imageHeight: image.height)
+            setGridProgrammatic(w: recommended.w, h: recommended.h)
+        }
         refreshPreview()
     }
 
     /// 工具菜单「按图片比例推荐尺寸」：与选图时同一公式。
     func applyRecommendedGrid() {
         guard let image = sourceImage, busyMessage == nil else { return }
+        // 显式点推荐可覆盖手动尺寸，并清手动标记，
+        // 之后换图重新自动推荐。
         let recommended = ImageProcessing.recommendedGrid(
             imageWidth: image.width, imageHeight: image.height)
-        gridW = recommended.w
-        gridH = recommended.h
+        setGridProgrammatic(w: recommended.w, h: recommended.h)
+        setSizeManuallySet(false)
         refreshPreview()
     }
 
@@ -1108,6 +1422,7 @@ final class MapArtStore: ObservableObject {
         // 旋转完成前旧预览不算数，禁止拿未旋转的图导入。
         previewReady = false
         let generation = sourceGeneration
+        let w0 = gridW, h0 = gridH
         Task {
             let rotated = await Task.detached(priority: .userInitiated) {
                 Self.rotate90(src)
@@ -1130,7 +1445,10 @@ final class MapArtStore: ObservableObject {
                     name: imageInfo.name,
                     width: rotated.width, height: rotated.height)
             }
-            swap(&gridW, &gridH)
+            // 旋转途中宽高没被改过才交换；改过保留用户值。
+            if gridW == w0 && gridH == h0 {
+                setGridProgrammatic(w: h0, h: w0)
+            }
             refreshPreview()
         }
     }
@@ -1161,6 +1479,19 @@ final class MapArtStore: ObservableObject {
     private func schedulePreviewRefresh() {
         guard sourceImage != nil else { return }
         refreshPreview()
+    }
+
+    private var renameRefreshTask: Task<Void, Never>?
+    /// 改名防抖重算预计增量：模板/画名进模板记录体积，
+    /// 停打 600ms 才重算，不每键重算发烫。
+    private func scheduleRenameEstimateRefresh() {
+        guard sourceImage != nil else { return }
+        renameRefreshTask?.cancel()
+        renameRefreshTask = Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            refreshPreview()
+        }
     }
 
     func refreshPreview() {
@@ -1304,6 +1635,7 @@ final class MapArtStore: ObservableObject {
         // 导入途中/之后改设置不串扰。
         let w = gridW, h = gridH, quant = quantBits
         let backingMode = backing, art = effectiveArtName
+        let adaptMode = adapt, border = borderChoice
         let preset = inventoryPresetOptions
         let estimateSnapshot = estimate
         // 打包整个解压目录：存档根之外的兄弟文件/空文件夹也
@@ -1318,7 +1650,7 @@ final class MapArtStore: ObservableObject {
         outputFormat = nil
         exportMessage = nil
         exportError = nil
-        injected = false
+        injectedFormat = nil
         result = nil
         resultSnapshot = nil
         copied = false
@@ -1397,6 +1729,23 @@ final class MapArtStore: ObservableObject {
                 // 副本里已经有这个模板了：再导入一张时撞名
                 // 检查要算上它。
                 templateNames.insert(normalizedTemplate)
+                // 导入历史：成功才写入（上限 50，见 recordImportHistory）
+                recordImportHistory(entry: ImportHistoryEntry(
+                    templateName: normalizedTemplate, artName: art,
+                    gridW: w, gridH: h, quantBits: quant,
+                    adaptRaw: adaptMode.rawValue, borderChoice: border,
+                    backingIndex: backingMode == .quartz ? 1
+                        : (backingMode == .none ? 2 : 0),
+                    exportFormatRaw: format.rawValue,
+                    outputPath: outURL.path,
+                    outputName: outURL.lastPathComponent,
+                    injectedFormatRaw: nil,
+                    presetEnabled: preset.enabled,
+                    presetBlockId: preset.blockId,
+                    presetSlot: preset.slot, presetCount: preset.count,
+                    presetStructureName: presetStructureName,
+                    presetStructureFollowsTemplate:
+                        presetStructureFollowsTemplate))
                 step = 2
             } catch let failure as PendingPackFailure {
                 templateNames.insert(normalizedTemplate)
@@ -1524,6 +1873,7 @@ final class MapArtStore: ObservableObject {
                 outputFormat = format
                 exportSaved = false
                 shared = false
+                updateCurrentHistoryFormat()
                 endBusy(owner)
                 endBgTask(owner: owner)
                 completion(true)
@@ -1617,8 +1967,9 @@ final class MapArtStore: ObservableObject {
                 }.value
                 outputURL = out
                 outputFormat = format
-                injected = true
+                injectedFormat = format
                 restoredBackup = false
+                updateCurrentHistoryFormat()
                 backupAvailable = true
                 exportMessage = "已直接注入「\(target.lastPathComponent)」"
                     + "（\(format.exportLabel)），原文件备份在"
@@ -1658,8 +2009,9 @@ final class MapArtStore: ObservableObject {
                 try await Task.detached(priority: .userInitiated) {
                     try SaveCrypto.restoreBackup(for: target)
                 }.value
-                injected = false
+                injectedFormat = nil
                 restoredBackup = true
+                updateCurrentHistoryFormat()
                 backupAvailable = true
                 exportMessage = "已用备份恢复「\(target.lastPathComponent)」，"
                     + "备份文件还保留着。"
@@ -1761,7 +2113,7 @@ final class MapArtStore: ObservableObject {
                 return
             }
             let presented = PickerPresenter.presentShare(
-                url: out,
+                url: out, text: self.usageInstructionsText,
                 onShared: { self.shared = true })
             if !presented {
                 self.exportError = "分享面板没打开，稍后再试一次"
@@ -1775,15 +2127,15 @@ final class MapArtStore: ObservableObject {
     /// 回默认，已选存档和图片不动并重算预览。
     func resetSettings() {
         guard busyMessage == nil else { return }
+        // 重置清手动标记；拼图预设收藏与导入历史不删。
+        setSizeManuallySet(false)
         // 有图按图片比例推荐尺寸，无图回 4×4。
         if let image = sourceImage {
             let recommended = ImageProcessing.recommendedGrid(
                 imageWidth: image.width, imageHeight: image.height)
-            gridW = recommended.w
-            gridH = recommended.h
+            setGridProgrammatic(w: recommended.w, h: recommended.h)
         } else {
-            gridW = 4
-            gridH = 4
+            setGridProgrammatic(w: 4, h: 4)
         }
         quantBits = 5
         adapt = .crop
@@ -1812,12 +2164,13 @@ final class MapArtStore: ObservableObject {
         packTotalBytes = 0
         templateNames = []
         saveInfo = nil
+        currentHistoryId = nil
         exportFormat = .decryptedZip
         writeMode = .exportCopy
         outputFormat = nil
         exportMessage = nil
         exportError = nil
-        injected = false
+        injectedFormat = nil
         restoredBackup = false
         backupAvailable = false
         cryptoKey = nil

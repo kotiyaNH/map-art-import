@@ -100,6 +100,7 @@ struct SegmentedRow<T: Hashable>: View {
     var caption: String? = nil
     var unselectedBg: Color? = nil
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -138,11 +139,11 @@ struct SegmentedRow<T: Hashable>: View {
                         selection == option.0 ? .isSelected : [])
                 }
             }
-            .padding(4)
-            .background(Palette.fieldBg(colorScheme), in: Capsule())
-            .overlay(Capsule().stroke(Palette.borderColor(colorScheme),
-                                      lineWidth: 1))
+            // 去外层胶囊套娃：每段自带底，外层不再套一圈。
         }
+        .animation(reduceMotion ? nil
+                   : .spring(response: 0.32, dampingFraction: 0.86),
+                   value: selection)
     }
 }
 
@@ -202,7 +203,7 @@ struct CompactStepper: View {
 /// v0.1.0 真机教训）：完成 / 帮助 / 关于 / 预计 / 去重 / 文件浏览器三开 /
 /// 开屏引导 / 设置。
 enum InfoSheet: String, Identifiable {
-    case done, help, about, estimate, dedup, browserOpenSave, browserOpenImage, browserSave, onboarding, settings
+    case done, help, about, estimate, dedup, browserOpenSave, browserOpenImage, browserSave, onboarding, settings, history
     var id: String { rawValue }
 }
 
@@ -245,14 +246,26 @@ struct ThemePickerView: View {
     @AppStorage(Palette.customHexKey)
     private var customHex = Palette.defaultCustomHex
     @Environment(\.colorScheme) private var colorScheme
+    /// ColorPicker 拖动节流落盘：本地先显，停 300ms 才写
+    /// AppStorage，避免拖色时全 App 每帧重派生主题发烫。
+    @State private var pendingCustomHex: String?
+    @State private var colorWriteTask: Task<Void, Never>?
 
     private var customColor: Binding<Color> {
         Binding(get: {
-            Palette.RGB(hexString: customHex)?.color
+            Palette.RGB(hexString: pendingCustomHex ?? customHex)?.color
                 ?? Color(rgb: 0x6E7FA8)
         }, set: { newValue in
-            customHex = newValue.hexString
-            themeId = Palette.customThemeId
+            let hex = newValue.hexString
+            pendingCustomHex = hex
+            colorWriteTask?.cancel()
+            colorWriteTask = Task {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
+                customHex = hex
+                themeId = Palette.customThemeId
+                pendingCustomHex = nil
+            }
         })
     }
 
@@ -302,9 +315,10 @@ struct ThemePickerView: View {
                             Image(systemName: "checkmark")
                                 .font(.system(size: UiSize.body)
                                     .weight(.bold))
-                                .foregroundStyle(.white)
-                                .shadow(color: .black.opacity(0.35),
-                                        radius: 2, y: 1)
+                                // 勾黑/白取与种子对比高者
+                                .foregroundStyle(
+                                    Palette.bestCheckColor(
+                                        seedHex: preset.seedHex))
                         }
                     }
                     .overlay(RoundedRectangle(cornerRadius: 12,

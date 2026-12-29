@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -77,6 +78,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import ci.kz.kotiya.mapart.engine.MapArtEngine
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
@@ -145,8 +148,8 @@ internal fun orangePalette(dark: Boolean): OrangePalette = if (dark) OrangePalet
     muted = Color(0xFFB8A99A), accent = Orange.Deep,
     accentText = Color(0xFFF0B48E), selBg = Color(0xFF4A2E20),
     tileBg = Color(0xFF3A2A20), inputBg = Color(0xFF332C27),
-    gridLine = Color(0x1FFFFFFF), warnBg = Color(0xFF4A3A12),
-    warnText = Color(0xFFF2D38A), closeRed = Color(0xFFFF8A80),
+    gridLine = Color(0x1FFFFFFF), warnBg = Color(0xFF3D3010),
+    warnText = Color(0xFFF5C860), closeRed = Color(0xFFFF8A80),
     navBg = Color(0xFF292524), dialogBg = Color(0xFF292524),
     dialogSelBg = Color(0xFF4A2E20),
     controlBorder = Color(0xFF8A7A6B), inputBorder = Color(0xFF8A7A6B),
@@ -160,7 +163,7 @@ internal fun orangePalette(dark: Boolean): OrangePalette = if (dark) OrangePalet
     accentText = Orange.DeepText, selBg = Color(0xFFF7E3D3),
     tileBg = Color(0xFFF3E7D8), inputBg = Color(0xFFF6F1E8),
     gridLine = Color(0x14000000), warnBg = Color(0xFFFDF3D6),
-    warnText = Color(0xFF7A4D00), closeRed = Color(0xFFB03A2E),
+    warnText = Color(0xFF7A5206), closeRed = Color(0xFFB03A2E),
     navBg = Color(0xFFFFFFFF), dialogBg = Color(0xFFFFFFFF),
     dialogSelBg = Color(0xFFF7E3D3),
     controlBorder = Color(0xFFC97B54), inputBorder = Orange.Deep,
@@ -275,15 +278,14 @@ private fun derivedPalette(
         h, min(s, 0.85f), min(seedL, 0.52f), listOf(Color.White),
         darken = true
     )
-    // 警告/关闭保留语义色相，饱和度随种子缩放（黑白灰下自动变灰）
-    val warnSat = min(0.75f, s * 1.6f)
-    val closeSat = min(0.65f, s * 1.4f)
+    // 警告/关闭是语义色：固定值不随种子派生，黑白灰下也保留
+    // 黄/红（浅 #7A5206/#FDF3D6/#B03A2E，深 #F5C860/#3D3010/#FF8A80）
     return if (!dark) {
         val appBg = tint(0.75f, 0.97f)
         val panelBg = tint(0.45f, 0.99f)
         val selBg = tint(1.15f, 0.90f, 0.52f)
         val bgs = listOf(appBg, panelBg, selBg)
-        val warnBg = hslColor(42f, warnSat, 0.92f)
+        val warnBg = Color(0xFFFDF3D6)
         OrangePalette(
             appBg = appBg, menuBg = appBg, panelBg = panelBg,
             canvasBg = tint(0.85f, 0.945f), btnBg = tint(0.90f, 0.925f),
@@ -302,12 +304,8 @@ private fun derivedPalette(
             inputBg = tint(0.75f, 0.955f),
             gridLine = Color.Black.copy(alpha = 0.08f),
             warnBg = warnBg,
-            warnText = ensureContrast(
-                42f, warnSat, 0.30f, listOf(warnBg), darken = true
-            ),
-            closeRed = ensureContrast(
-                4f, closeSat, 0.42f, bgs, darken = true
-            ),
+            warnText = Color(0xFF7A5206),
+            closeRed = Color(0xFFB03A2E),
             navBg = panelBg, dialogBg = panelBg, dialogSelBg = selBg,
             controlBorder = tint(1.0f, 0.62f, 0.55f),
             inputBorder = accent,
@@ -319,7 +317,7 @@ private fun derivedPalette(
         val panelBg = tint(0.70f, 0.15f)
         val selBg = tint(1.15f, 0.24f, 0.52f)
         val bgs = listOf(appBg, panelBg, selBg)
-        val warnBg = hslColor(42f, warnSat, 0.16f)
+        val warnBg = Color(0xFF3D3010)
         OrangePalette(
             appBg = appBg, menuBg = appBg, panelBg = panelBg,
             canvasBg = tint(0.75f, 0.12f), btnBg = tint(0.80f, 0.20f),
@@ -338,12 +336,8 @@ private fun derivedPalette(
             inputBg = tint(0.75f, 0.17f),
             gridLine = Color.White.copy(alpha = 0.12f),
             warnBg = warnBg,
-            warnText = ensureContrast(
-                42f, warnSat, 0.78f, listOf(warnBg), darken = false
-            ),
-            closeRed = ensureContrast(
-                4f, closeSat, 0.74f, bgs, darken = false
-            ),
+            warnText = Color(0xFFF5C860),
+            closeRed = Color(0xFFFF8A80),
             navBg = panelBg, dialogBg = panelBg, dialogSelBg = selBg,
             controlBorder = tint(0.9f, 0.48f, 0.50f),
             inputBorder = tint(0.9f, 0.50f, 0.50f),
@@ -388,14 +382,17 @@ internal fun ThemePicker(
     customHue: Float,
     customSat: Float,
     onSelect: (String) -> Unit,
-    onCustom: (Float, Float) -> Unit
+    onCustom: (Float, Float) -> Unit,
+    // 滑杆松手才落盘（拖动中只改内存态即时预览，不每 tick 写 prefs）
+    onCustomFinished: () -> Unit = {},
+    enabled: Boolean = true
 ) {
     val customSeed = remember(customHue, customSat) {
         hslColor(customHue, customSat, 0.55f)
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            "主题色", color = pal.muted, fontSize = 13.sp,
+            "主题色", color = pal.muted, fontSize = UiSize.Small,
             fontWeight = FontWeight.Bold
         )
         FlowRow(
@@ -405,12 +402,12 @@ internal fun ThemePicker(
             ThemePresets.forEach { preset ->
                 ThemeSwatch(
                     pal, preset.name, preset.seed,
-                    selected = themeId == preset.id
+                    selected = themeId == preset.id, enabled = enabled
                 ) { onSelect(preset.id) }
             }
             ThemeSwatch(
                 pal, "自定义", customSeed,
-                selected = themeId == CustomThemeId
+                selected = themeId == CustomThemeId, enabled = enabled
             ) { onSelect(CustomThemeId) }
         }
         // 自定义滑杆：预览色块在左，色相/饱和度两行
@@ -428,11 +425,13 @@ internal fun ThemePicker(
             Column(Modifier.weight(1f)) {
                 ThemeSliderRow(
                     pal, "色相", "${customHue.roundToInt()}°",
-                    customHue, 0f..360f, customSeed
+                    customHue, 0f..360f, customSeed,
+                    enabled = enabled, onFinished = onCustomFinished
                 ) { onCustom(it, customSat) }
                 ThemeSliderRow(
                     pal, "饱和度", "${(customSat * 100).roundToInt()}%",
-                    customSat * 100f, 0f..100f, customSeed
+                    customSat * 100f, 0f..100f, customSeed,
+                    enabled = enabled, onFinished = onCustomFinished
                 ) { onCustom(customHue, it / 100f) }
             }
         }
@@ -442,7 +441,7 @@ internal fun ThemePicker(
 @Composable
 private fun ThemeSwatch(
     pal: OrangePalette, name: String, swatch: Color,
-    selected: Boolean, onClick: () -> Unit
+    selected: Boolean, enabled: Boolean = true, onClick: () -> Unit
 ) {
     Column(
         Modifier.width(56.dp),
@@ -461,12 +460,12 @@ private fun ThemeSwatch(
                     contentDescription = "主题色 $name"
                     stateDescription = if (selected) "已选中" else "未选中"
                 }
-                .clickable(role = Role.RadioButton) { onClick() },
+                .clickable(role = Role.RadioButton, enabled = enabled) { onClick() },
             contentAlignment = Alignment.Center
         ) {
             if (selected) {
                 Text(
-                    "✓", fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    "✓", fontSize = UiSize.Title, fontWeight = FontWeight.Bold,
                     color = if (
                         contrastRatio(Color.White, swatch) >=
                         contrastRatio(Color.Black, swatch)
@@ -476,7 +475,7 @@ private fun ThemeSwatch(
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            name, fontSize = 13.sp, maxLines = 1,
+            name, fontSize = UiSize.Small, maxLines = 1,
             color = if (selected) pal.text else pal.muted,
             fontWeight = if (selected) FontWeight.Bold
             else FontWeight.Normal
@@ -488,17 +487,20 @@ private fun ThemeSwatch(
 private fun ThemeSliderRow(
     pal: OrangePalette, label: String, valueText: String,
     value: Float, range: ClosedFloatingPointRange<Float>,
-    tint: Color, onChange: (Float) -> Unit
+    tint: Color, enabled: Boolean = true,
+    onFinished: () -> Unit = {}, onChange: (Float) -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        Modifier.fillMaxWidth().heightIn(min = UiSize.ButtonH),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = pal.muted, fontSize = 15.sp,
+        Text(label, color = pal.muted, fontSize = UiSize.Body,
             modifier = Modifier.width(56.dp))
         GlasmioSlider(
             value = value,
             onValueChange = onChange,
+            onValueChangeFinished = onFinished,
+            enabled = enabled,
             modifier = Modifier.weight(1f).semantics {
                 contentDescription = "自定义主题$label"
                 stateDescription = valueText
@@ -508,7 +510,7 @@ private fun ThemeSliderRow(
         )
         Spacer(Modifier.width(4.dp))
         Text(
-            valueText, color = pal.text, fontSize = 15.sp,
+            valueText, color = pal.text, fontSize = UiSize.Body,
             fontWeight = FontWeight.Bold, textAlign = TextAlign.End,
             modifier = Modifier.width(52.dp)
         )
@@ -631,7 +633,7 @@ private data class LineSpec(
     val speed: Float
 )
 
-/** Glasmio 玻璃主按钮（Prominent 深橙白字），热区高 56dp。 */
+/** Glasmio 玻璃主按钮（Prominent 深橙白字），热区高 48dp。 */
 @Composable
 internal fun GlassPrimaryButton(
     label: String,
@@ -644,13 +646,13 @@ internal fun GlassPrimaryButton(
         // 禁用态不用玻璃：选中底+次级字（派生时已保证对比 ≥4.6），
         // 避免 Glasmio 禁用底上白字看不见（vc25 旧伤）。
         Box(
-            modifier.heightIn(min = 48.dp)
+            modifier.heightIn(min = UiSize.ButtonH)
                 .clip(MochiRoundedRectangle(24.dp))
                 .background(pal.selBg)
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(label, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+            Text(label, fontSize = UiSize.Body, fontWeight = FontWeight.Bold,
                 color = pal.muted,
                 maxLines = 1)
         }
@@ -660,13 +662,13 @@ internal fun GlassPrimaryButton(
         onClick = onClick,
         // 实色主题 accent 垫底（派生时白字对比 ≥4.6）：
         // 玻璃透亮底时白字对比不跌破 4.5
-        modifier = modifier.heightIn(min = 48.dp)
+        modifier = modifier.heightIn(min = UiSize.ButtonH)
             .background(pal.accent, MochiRoundedRectangle(24.dp)),
         emphasis = GlassEmphasis.Prominent,
         size = GlasmioButtonSize.Large,
         enabled = true
     ) {
-        Text(label, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+        Text(label, fontSize = UiSize.Body, fontWeight = FontWeight.Bold,
             color = Color.White, maxLines = 1)
     }
 }
@@ -680,14 +682,30 @@ internal fun GlassGhostButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    if (!enabled) {
+        // 禁用态不用玻璃：实色底+次级字，和主按钮禁用态同口径，
+        // 玻璃禁用底在浅色下几乎看不见边界
+        Box(
+            modifier.heightIn(min = UiSize.ButtonH)
+                .clip(MochiRoundedRectangle(24.dp))
+                .background(pal.btnBg)
+                .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, fontSize = UiSize.Body, color = pal.muted,
+                maxLines = 1)
+        }
+        return
+    }
     GlasmioButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = UiSize.ButtonH),
         emphasis = GlassEmphasis.Regular,
         size = GlasmioButtonSize.Large,
         enabled = enabled
     ) {
-        Text(label, fontSize = 15.sp,
+        Text(label, fontSize = UiSize.Body,
             color = if (enabled) pal.text else pal.muted, maxLines = 1)
     }
 }
@@ -712,9 +730,15 @@ internal fun OrangeDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         val maxDialogH = (LocalConfiguration.current.screenHeightDp * 0.92f).dp
+        // 对话框是独立窗口：内容里的玻璃控件若读主窗口 backdrop
+        // 就是跨窗口采样（自采样递归同类风险），断开走空 backdrop
+        // 只画 tint/描边，与 MainScreen sampled 层同做法
+        GlasmioBackdropProvider(emptyBackdrop()) {
         MochiSurface(
             modifier = Modifier
-                .padding(horizontal = 24.dp)
+                .windowInsetsPadding(WindowInsets.safeContent)
+                .imePadding()
+                .padding(horizontal = UiSize.PageMargin)
                 .widthIn(max = 560.dp)
                 .heightIn(max = maxDialogH)
                 .fillMaxWidth(),
@@ -727,7 +751,7 @@ internal fun OrangeDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    title, fontFamily = Orange.Serif, fontSize = 20.sp,
+                    title, fontFamily = Orange.Serif, fontSize = UiSize.Title,
                     fontWeight = FontWeight.Bold, color = pal.text
                 )
                 Box(
@@ -756,6 +780,7 @@ internal fun OrangeDialog(
                 }
             }
         }
+        }
     }
 }
 
@@ -775,25 +800,22 @@ internal fun PixelWall(pal: OrangePalette, modifier: Modifier = Modifier, frame:
         for (r in 0 until 3) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (c in 0 until 4) {
+                    val tile = tileColors[(r * 4 + c + frame * 3) %
+                        tileColors.size]
                     Box(
                         Modifier.size(52.dp)
                             .clip(MochiRoundedRectangle(12.dp))
-                            .background(
-                                tileColors[(r * 4 + c + frame * 3) %
-                                    tileColors.size]
-                            )
+                            .background(tile)
                             .padding(4.dp),
                         contentAlignment = Alignment.BottomStart
                     ) {
-                        val tile = tileColors[(r * 4 + c + frame * 3) %
-                            tileColors.size]
-                        // 按格底色明暗选字色，浅格深字、深格白字
-                        val lum = 0.299f * tile.red + 0.587f * tile.green +
-                            0.114f * tile.blue
+                        // 编号字按 WCAG 对比度在黑/白里取高者，不用亮度阈值猜
                         Text(
-                            "${r + 1}-${c + 1}", fontSize = 13.sp,
-                            color = if (lum > 0.62f) Color(0xFF292524)
-                                else Color.White,
+                            "${r + 1}-${c + 1}", fontSize = UiSize.Small,
+                            color = if (
+                                contrastRatio(Color.Black, tile) >=
+                                contrastRatio(Color.White, tile)
+                            ) Color.Black else Color.White,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -817,7 +839,7 @@ private fun FeatureChips(pal: OrangePalette, labels: List<String>) {
                     .background(pal.selBg)
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                Text(label, fontSize = 13.sp, color = pal.text)
+                Text(label, fontSize = UiSize.Small, color = pal.text)
             }
         }
     }
@@ -864,7 +886,7 @@ internal fun OnboardingOverlay(
                     Spacer(Modifier.height(24.dp))
                     Text(
                         "三格式自动识别", fontFamily = Orange.Serif,
-                        fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        fontSize = UiSize.Title, fontWeight = FontWeight.Bold,
                         color = pal.text, modifier = Modifier.orangeRise(3)
                     )
                     Spacer(Modifier.height(12.dp))
@@ -904,7 +926,7 @@ internal fun OnboardingOverlay(
                     Spacer(Modifier.height(16.dp))
                     Text(
                         "模板名进游戏填，结构方块一次加载整面墙",
-                        fontSize = 13.sp, color = pal.muted,
+                        fontSize = UiSize.Small, color = pal.muted,
                         lineHeight = 20.sp, modifier = Modifier.orangeRise(3)
                     )
                 }
@@ -932,7 +954,7 @@ internal fun OnboardingOverlay(
                     Spacer(Modifier.height(16.dp))
                     Text(
                         "直接注入二次确认，失败自动恢复 .bak",
-                        fontSize = 13.sp, color = pal.muted,
+                        fontSize = UiSize.Small, color = pal.muted,
                         lineHeight = 20.sp, modifier = Modifier.orangeRise(3)
                     )
                 }
@@ -950,7 +972,7 @@ internal fun OnboardingOverlay(
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                Text("${frame + 1}/3", color = pal.muted, fontSize = 13.sp)
+                Text("${frame + 1}/3", color = pal.muted, fontSize = UiSize.Small)
             }
             Spacer(Modifier.height(16.dp))
             GlassPrimaryButton(
@@ -962,12 +984,12 @@ internal fun OnboardingOverlay(
             if (frame < 2) {
                 Spacer(Modifier.height(8.dp))
                 Box(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    Modifier.fillMaxWidth().heightIn(min = UiSize.ButtonH)
                         .clip(MochiCapsule)
                         .clickable(role = Role.Button) { onDone() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("跳过", fontSize = 15.sp, color = pal.muted)
+                    Text("跳过", fontSize = UiSize.Body, color = pal.muted)
                 }
             }
         }
@@ -992,7 +1014,7 @@ internal fun OrangeMenu(label: String, pal: OrangePalette, items: List<MenuEntry
     var expanded by remember { mutableStateOf(false) }
     Box {
         Box(
-            Modifier.heightIn(min = 48.dp).clip(MochiCapsule)
+            Modifier.heightIn(min = UiSize.ButtonH).clip(MochiCapsule)
                 .hoverHighlight(
                     if (expanded) pal.selBg else pal.btnBg, pal.selBg
                 )
@@ -1000,7 +1022,7 @@ internal fun OrangeMenu(label: String, pal: OrangePalette, items: List<MenuEntry
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(label, color = pal.text, fontSize = 15.sp, maxLines = 1)
+            Text(label, color = pal.text, fontSize = UiSize.Body, maxLines = 1)
         }
         DropdownMenu(
             expanded = expanded,
@@ -1019,7 +1041,7 @@ internal fun OrangeMenu(label: String, pal: OrangePalette, items: List<MenuEntry
                     DropdownMenuItem(
                         text = {
                             Text(
-                                item.label, fontSize = 15.sp, maxLines = 1,
+                                item.label, fontSize = UiSize.Body, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
@@ -1028,7 +1050,7 @@ internal fun OrangeMenu(label: String, pal: OrangePalette, items: List<MenuEntry
                             item.action()
                         },
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = UiSize.ButtonH)
                             .hoverHighlight(Color.Transparent, pal.selBg),
                         enabled = item.enabled,
                         leadingIcon = {
@@ -1038,7 +1060,7 @@ internal fun OrangeMenu(label: String, pal: OrangePalette, items: List<MenuEntry
                             ) {
                                 if (item.checked) {
                                     Text(
-                                        "✓", fontSize = 15.sp,
+                                        "✓", fontSize = UiSize.Body,
                                         fontWeight = FontWeight.Bold,
                                         color = pal.accentText
                                     )
@@ -1103,7 +1125,7 @@ internal fun WindowKey(
                 .hoverHighlight(hoverColor, hoverColor),
             contentAlignment = Alignment.Center
         ) {
-            Text(symbol, color = color, fontSize = 20.sp)
+            Text(symbol, color = color, fontSize = UiSize.Title)
         }
     }
 }
@@ -1117,16 +1139,40 @@ internal fun ToolBtn(
     primary: Boolean = false, enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    if (!enabled) {
+        Box(
+            Modifier.heightIn(min = UiSize.ButtonH)
+                .clip(MochiRoundedRectangle(24.dp))
+                .background(pal.btnBg)
+                .border(1.dp, pal.border, MochiRoundedRectangle(24.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, fontSize = UiSize.Body, maxLines = 1,
+                color = pal.muted,
+                fontWeight = if (primary) FontWeight.Bold
+                    else FontWeight.Normal)
+        }
+        return
+    }
     GlasmioButton(
         onClick = onClick,
-        modifier = Modifier.heightIn(min = if (primary) 56.dp else 48.dp),
+        // 主操作 accent 实色垫底：玻璃透亮时白字对比不跌破 4.5，
+        // 与 GlassPrimaryButton 同做法；高统一 48
+        modifier = Modifier.heightIn(min = UiSize.ButtonH).then(
+            if (primary) {
+                Modifier.background(pal.accent, MochiRoundedRectangle(24.dp))
+            } else {
+                Modifier
+            }
+        ),
         emphasis = if (primary) GlassEmphasis.Prominent
             else GlassEmphasis.Regular,
         size = GlasmioButtonSize.Large,
-        enabled = enabled
+        enabled = true
     ) {
         Text(
-            label, fontSize = 15.sp, maxLines = 1,
+            label, fontSize = UiSize.Body, maxLines = 1,
             color = when {
                 !enabled -> pal.muted
                 primary -> Color.White
@@ -1147,7 +1193,7 @@ internal fun HLine(pal: OrangePalette) {
 internal fun SectionTitle(
     text: String, pal: OrangePalette, modifier: Modifier = Modifier
 ) {
-    Text(text, modifier, color = pal.muted, fontSize = 13.sp,
+    Text(text, modifier, color = pal.muted, fontSize = UiSize.Small,
         fontWeight = FontWeight.Bold)
 }
 
@@ -1158,27 +1204,29 @@ internal fun TreeRow(
     muted: Boolean, onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        Modifier.fillMaxWidth().heightIn(min = UiSize.ButtonH)
             .clip(MochiRoundedRectangle(16.dp))
             .hoverHighlight(
                 if (selected) pal.selBg else Color.Transparent, pal.selBg)
             .clickable(role = Role.Button) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 图标定宽 20，子行缩进 = 8 内边距+20 图标+8 间距=36 对齐正文
         Text(icon, color = if (muted) pal.muted else pal.accentText,
-            fontSize = 15.sp)
+            fontSize = UiSize.Body, textAlign = TextAlign.Center,
+            modifier = Modifier.width(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(text, color = if (muted) pal.muted else pal.text,
-            fontSize = 15.sp, maxLines = 2,
+            fontSize = UiSize.Body, maxLines = 2,
             overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 internal fun TreeChild(pal: OrangePalette, text: String) {
-    Text(text, Modifier.padding(start = 28.dp, top = 2.dp, bottom = 2.dp),
-        color = pal.text, fontSize = 15.sp, maxLines = 1,
+    Text(text, Modifier.padding(start = 36.dp, top = 2.dp, bottom = 2.dp),
+        color = pal.text, fontSize = UiSize.Body, maxLines = 1,
         overflow = TextOverflow.Ellipsis)
 }
 
@@ -1186,10 +1234,10 @@ internal fun TreeChild(pal: OrangePalette, text: String) {
 @Composable
 internal fun PropValueRow(pal: OrangePalette, label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = pal.muted, fontSize = 15.sp,
-            modifier = Modifier.widthIn(min = 76.dp, max = 120.dp))
+        Text(label, color = pal.muted, fontSize = UiSize.Body,
+            modifier = Modifier.width(88.dp))
         MochiSurface(
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            modifier = Modifier.weight(1f).heightIn(min = UiSize.ButtonH),
             shape = MochiRoundedRectangle(16.dp),
             color = pal.inputBg,
             contentColor = pal.text
@@ -1198,7 +1246,7 @@ internal fun PropValueRow(pal: OrangePalette, label: String, value: String) {
                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                Text(value, color = pal.text, fontSize = 15.sp, maxLines = 1,
+                Text(value, color = pal.text, fontSize = UiSize.Body, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
         }
@@ -1210,7 +1258,8 @@ internal fun PropValueRow(pal: OrangePalette, label: String, value: String) {
 @Composable
 internal fun StepperRow(
     pal: OrangePalette, label: String, value: Int,
-    minValue: Int = 1, maxValue: Int = 16, onChange: (Int) -> Unit
+    minValue: Int = 1, maxValue: Int = 16, enabled: Boolean = true,
+    onChange: (Int) -> Unit
 ) {
     val slider: @Composable (Modifier) -> Unit = { modifier ->
         GlasmioSlider(
@@ -1221,6 +1270,7 @@ internal fun StepperRow(
                 stateDescription = "$value"
             },
             valueRange = minValue.toFloat()..maxValue.toFloat(),
+            enabled = enabled,
             trackConfiguration = GlasmioSliderTrackConfiguration(
                 numberOfTicks = maxValue - minValue + 1,
                 allowsTickValuesOnly = true
@@ -1229,16 +1279,16 @@ internal fun StepperRow(
         )
     }
     val minus: @Composable () -> Unit = {
-        WindowKey("−", if (value > minValue) pal.text else pal.muted,
+        WindowKey("−", if (enabled && value > minValue) pal.text else pal.muted,
             width = 48.dp, hoverColor = pal.selBg,
-            label = "$label 减小", enabled = value > minValue) {
+            label = "$label 减小", enabled = enabled && value > minValue) {
             onChange((value - 1).coerceIn(minValue, maxValue))
         }
     }
     val plus: @Composable () -> Unit = {
-        WindowKey("＋", if (value < maxValue) pal.text else pal.muted,
+        WindowKey("＋", if (enabled && value < maxValue) pal.text else pal.muted,
             width = 48.dp, hoverColor = pal.selBg,
-            label = "$label 增大", enabled = value < maxValue) {
+            label = "$label 增大", enabled = enabled && value < maxValue) {
             onChange((value + 1).coerceIn(minValue, maxValue))
         }
     }
@@ -1246,18 +1296,18 @@ internal fun StepperRow(
         if (maxWidth < 340.dp) {
             Column(Modifier.fillMaxWidth()) {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    Modifier.fillMaxWidth().heightIn(min = UiSize.ButtonH),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(label, color = pal.muted, fontSize = 15.sp,
+                    Text(label, color = pal.muted, fontSize = UiSize.Body,
                         modifier = Modifier.weight(1f))
                     Text(
-                        "$value", color = pal.text, fontSize = 15.sp,
+                        "$value", color = pal.text, fontSize = UiSize.Body,
                         fontWeight = FontWeight.Bold, textAlign = TextAlign.End
                     )
                 }
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    Modifier.fillMaxWidth().heightIn(min = UiSize.ButtonH),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     minus()
@@ -1267,17 +1317,17 @@ internal fun StepperRow(
             }
         } else {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                Modifier.fillMaxWidth().heightIn(min = UiSize.ButtonH),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(label, color = pal.muted, fontSize = 15.sp,
+                Text(label, color = pal.muted, fontSize = UiSize.Body,
                     modifier = Modifier.width(64.dp))
                 minus()
                 slider(Modifier.weight(1f))
                 plus()
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    "$value", color = pal.text, fontSize = 15.sp,
+                    "$value", color = pal.text, fontSize = UiSize.Body,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.width(36.dp),
                     textAlign = TextAlign.End
@@ -1291,34 +1341,34 @@ internal fun StepperRow(
 @Composable
 internal fun SegmentedRow(
     pal: OrangePalette, label: String, options: List<String>, selected: Int,
-    onSelect: (Int) -> Unit
+    enabled: Boolean = true, onSelect: (Int) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth < 340.dp) {
             Column(Modifier.fillMaxWidth()) {
-                Text(label, color = pal.muted, fontSize = 15.sp,
+                Text(label, color = pal.muted, fontSize = UiSize.Body,
                     modifier = Modifier.heightIn(min = 32.dp))
                 GlasmioSegmentedControl(
                     items = options.mapIndexed { i, text -> i to text },
                     selected = selected,
                     onSelected = onSelect,
                     modifier = Modifier.fillMaxWidth(),
-                    height = 48.dp
+                    height = UiSize.ButtonH, enabled = enabled
                 )
             }
         } else {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                Modifier.fillMaxWidth().heightIn(min = UiSize.ButtonH),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(label, color = pal.muted, fontSize = 15.sp,
+                Text(label, color = pal.muted, fontSize = UiSize.Body,
                     modifier = Modifier.width(64.dp))
                 GlasmioSegmentedControl(
                     items = options.mapIndexed { i, text -> i to text },
                     selected = selected,
                     onSelected = onSelect,
                     modifier = Modifier.weight(1f),
-                    height = 48.dp
+                    height = UiSize.ButtonH, enabled = enabled
                 )
             }
         }
@@ -1328,10 +1378,10 @@ internal fun SegmentedRow(
 /** 画布顶部标尺：每块一刻度，标块号 1…N（与编号行-列一致）。 */
 @Composable
 internal fun RulerH(pal: OrangePalette, blocks: Int, width: Dp) {
-    Canvas(Modifier.width(width).height(22.dp)) {
+    Canvas(Modifier.width(width).height(26.dp)) {
         val labelStep = when { blocks > 8 -> 4; blocks > 4 -> 2; else -> 1 }
         val paint = Paint()
-        paint.textSize = 11.sp.toPx()
+        paint.textSize = UiSize.Small.toPx()
         paint.color = pal.muted.toArgb()
         paint.isAntiAlias = true
         paint.textAlign = Paint.Align.CENTER
@@ -1350,7 +1400,7 @@ internal fun RulerH(pal: OrangePalette, blocks: Int, width: Dp) {
                     size.width / 2f
                 }
                 drawContext.canvas.nativeCanvas.drawText(
-                    label, labelX, size.height - 11.dp.toPx(), paint)
+                    label, labelX, size.height - 12.dp.toPx(), paint)
             }
         }
     }
@@ -1362,7 +1412,7 @@ internal fun RulerV(pal: OrangePalette, blocks: Int, height: Dp) {
     Canvas(Modifier.width(30.dp).height(height)) {
         val labelStep = when { blocks > 8 -> 4; blocks > 4 -> 2; else -> 1 }
         val paint = Paint()
-        paint.textSize = 11.sp.toPx()
+        paint.textSize = UiSize.Small.toPx()
         paint.color = pal.muted.toArgb()
         paint.isAntiAlias = true
         paint.textAlign = Paint.Align.RIGHT
@@ -1374,7 +1424,7 @@ internal fun RulerV(pal: OrangePalette, blocks: Int, height: Dp) {
                 Offset(size.width - tickW, y), Offset(size.width, y), 1f)
             if (major) {
                 val fm = paint.fontMetrics
-                val baseline = (y + 4.dp.toPx()).coerceIn(
+                val baseline = (y + 5.dp.toPx()).coerceIn(
                     -fm.ascent,
                     maxOf(-fm.ascent, size.height - fm.descent))
                 drawContext.canvas.nativeCanvas.drawText(
@@ -1389,9 +1439,10 @@ internal fun RulerV(pal: OrangePalette, blocks: Int, height: Dp) {
 internal fun InfoRow(pal: OrangePalette, k: String, v: String) {
     Row(Modifier.fillMaxWidth().heightIn(min = 32.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(k, color = pal.muted, modifier = Modifier.widthIn(min = 76.dp, max = 140.dp))
-        Spacer(Modifier.width(16.dp))
+        Text(k, color = pal.muted, fontSize = UiSize.Body,
+            modifier = Modifier.width(88.dp))
         Text(v, fontWeight = FontWeight.Medium, color = pal.text,
+            fontSize = UiSize.Body,
             modifier = Modifier.weight(1f), textAlign = TextAlign.End)
     }
 }

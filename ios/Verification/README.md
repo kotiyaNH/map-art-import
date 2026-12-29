@@ -15,7 +15,7 @@ python3 Verification/verify_port.py
   下不可达；安卓预置解析器内部异常「玩家 NBT 解析失败 @ 」在
   Swift 版照工坊用无文案 PresetParseFailure、原因写报告）、
   无 UI 依赖、括号配平、SHA-256 回退常量表、背包预置
-  常量/API/UI 文案与持久化键、闪退回退项未加回、版本 2.0.1 (26)、
+  常量/API/UI 文案与持久化键、闪退回退项未加回、版本 2.0.1 (30)、
   新结构（project.yml sources 为 Core/Screens/Design/Engine、旧 Theme
   已删、Design 配色十六进制、glassEffect 在 Design 内仅主钮 + 底栏
   两处、橙线 TimelineView+Canvas 零尺寸守卫与不吞触摸、入口
@@ -56,7 +56,7 @@ python3 Verification/verify_port.py
   全空正文往返、三格式（网易加密 zip/解密 zip/.mcworld）按 db
   魔数识别、直接注入镜像（临时校验→.bak 备份→原子替换、校验失败
   不碰原文件不覆盖旧备份、恢复备份）、静态核对 GPL-3.0 头/命名/
-  默认另外导出/导出跟随导入格式/闪退回退项未加回/版本 2.0.1 (26)。
+  默认另外导出/导出跟随导入格式/闪退回退项未加回/版本 2.0.1 (30)。
 - 存档块压缩类型实测：type 4 共 5,736 块、type 0 共 2 块，
   无 snappy/zlib 封装块。type 4 = 原始 DEFLATE
   （Java `Deflater(9, nowrap=true)`），Apple Compression 的

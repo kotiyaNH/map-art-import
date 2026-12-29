@@ -46,6 +46,7 @@ struct FileBrowserView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var currentDir: URL
     @State private var entries: [BrowserEntry] = []
     @State private var loading = true
@@ -62,6 +63,9 @@ struct FileBrowserView: View {
     @State private var pendingAlert: BrowserPendingAlert?
     /// 保存/删除后台进行中：界面显示忙碌并禁用按钮，不冻主线程。
     @State private var browserBusy = false
+    /// visibleEntries 缓存：过滤+排序只在数据/搜索/过滤/排序变时算，
+    /// 不每帧重排大目录。
+    @State private var cachedVisibleEntries: [BrowserEntry] = []
     @FocusState private var nameFocused: Bool
 
     private var ink: Ink { Ink(scheme: colorScheme) }
@@ -170,9 +174,9 @@ struct FileBrowserView: View {
         .presentationDetents(horizontalSizeClass == .compact
                              ? [.large] : [.medium, .large],
                              selection: $detent)
-        .presentationBackgroundInteraction(
-            horizontalSizeClass == .compact
-                ? .automatic : .enabled(upThrough: .medium))
+        // 半屏也 automatic：背景不放行，免得误触。
+        .presentationBackgroundInteraction(.automatic)
+        .interactiveDismissDisabled(browserBusy)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
         .background(ink.sidebar.ignoresSafeArea())
@@ -202,8 +206,16 @@ struct FileBrowserView: View {
             lastDir = currentDir.path
             load()
         }
-        .onChange(of: searchText) { _, _ in clearInvisibleSelection() }
-        .onChange(of: typeFilter) { _, _ in clearInvisibleSelection() }
+        .onChange(of: searchText) { _, _ in
+            refreshVisibleCache()
+            clearInvisibleSelection()
+        }
+        .onChange(of: typeFilter) { _, _ in
+            refreshVisibleCache()
+            clearInvisibleSelection()
+        }
+        .onChange(of: sortKey) { _, _ in refreshVisibleCache() }
+        .onChange(of: sortAscending) { _, _ in refreshVisibleCache() }
         .onChange(of: currentDir) { _, newDir in
             // 换目录清搜索/选中/错误；保存模式保留文件名
             lastDir = newDir.path
@@ -217,9 +229,14 @@ struct FileBrowserView: View {
 
     private func clearInvisibleSelection() {
         if let selectedPath,
-           !visibleEntries.contains(where: { $0.url.path == selectedPath }) {
+           !cachedVisibleEntries.contains(
+               where: { $0.url.path == selectedPath }) {
             self.selectedPath = nil
         }
+    }
+
+    private func refreshVisibleCache() {
+        cachedVisibleEntries = computeVisibleEntries()
     }
 
     // MARK: 标题栏（标题左对齐 + 文字按钮，无窗口三键）
@@ -231,24 +248,38 @@ struct FileBrowserView: View {
                     .weight(.semibold))
                 .lineLimit(1)
             Spacer(minLength: 0)
+            Button {
+                load()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(browserBusy || loading)
+            .accessibilityLabel("刷新当前文件夹")
             Button("收起") { onClose() }
                 .font(.system(size: UiSize.body))
-                .frame(minHeight: UiSize.button)
+                .frame(minWidth: 48, minHeight: UiSize.button)
                 .accessibilityLabel("收起（保留当前位置，下次打开回到这里）")
-            Button(detent == .large ? "半屏" : "全屏") {
-                withAnimation(.spring(response: 0.38,
-                                      dampingFraction: 0.88)) {
-                    detent = detent == .large ? .medium : .large
+            // compact 只有整屏档，半屏钮藏掉不给假选项。
+            if horizontalSizeClass != .compact {
+                Button(detent == .large ? "半屏" : "全屏") {
+                    withAnimation(reduceMotion ? nil
+                                  : .spring(response: 0.38,
+                                            dampingFraction: 0.88)) {
+                        detent = detent == .large ? .medium : .large
+                    }
                 }
+                .font(.system(size: UiSize.body))
+                .frame(minWidth: 48, minHeight: UiSize.button)
             }
-            .font(.system(size: UiSize.body))
-            .frame(minHeight: UiSize.button)
             Button("关闭") {
                 lastDir = nil
                 onClose()
             }
             .font(.system(size: UiSize.body).weight(.semibold))
-            .frame(minHeight: UiSize.button)
+            .frame(minWidth: 48, minHeight: UiSize.button)
             .accessibilityLabel("关闭（下次打开回到默认文件夹）")
         }
         .padding(.horizontal, UiSize.page)
@@ -272,7 +303,7 @@ struct FileBrowserView: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, UiSize.page)
         .padding(.vertical, 10)
     }
 
@@ -359,7 +390,7 @@ struct FileBrowserView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(ink.secondary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 48, height: 48)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -479,7 +510,7 @@ struct FileBrowserView: View {
                     .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, UiSize.page)
             .padding(.vertical, 8)
         }
         .background(ink.sidebar)
@@ -487,7 +518,7 @@ struct FileBrowserView: View {
 
     // MARK: 详细信息列表（列头排序）
 
-    private var visibleEntries: [BrowserEntry] {
+    private func computeVisibleEntries() -> [BrowserEntry] {
         let filtered = entries.filter { entry in
             if entry.isDirectory {
                 // 文件夹始终显示（要能进去），搜索时按名字过滤。
@@ -555,7 +586,7 @@ struct FileBrowserView: View {
                 .frame(width: 72, alignment: .trailing)
             Color.clear.frame(width: 12, height: 1)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, UiSize.page)
         .frame(minHeight: UiSize.button)
         .background(ink.sidebar)
         .overlay(alignment: .bottom) { Divider().overlay(ink.separator) }
@@ -617,12 +648,12 @@ struct FileBrowserView: View {
                                             border: ink.separator))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if visibleEntries.isEmpty {
+        } else if cachedVisibleEntries.isEmpty {
             ScrollView {
                 VStack(spacing: 12) {
                     Image(systemName: "folder")
                         .font(.system(size: 36))
-                        .foregroundStyle(ink.secondary)
+                        .foregroundStyle(ink.accent)
                     Text(!searchText.isEmpty ? "搜索没有结果"
                          : (entries.isEmpty ? "这个文件夹是空的"
                             : "没有符合当前类型的文件，试试切到「所有文件」"))
@@ -648,11 +679,12 @@ struct FileBrowserView: View {
         } else {
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    ForEach(visibleEntries) { entry in
+                    ForEach(cachedVisibleEntries) { entry in
                         fileRow(entry, narrow: narrow)
                     }
                 }
-                .padding(.horizontal, 8)
+                // 行内边距 8 + 外边距 16 = 文字与列头 24 对齐。
+                .padding(.horizontal, 16)
                 .padding(.vertical, 6)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -768,8 +800,16 @@ struct FileBrowserView: View {
             return false
         }
         if let saveSource, saveSource.path == entry.url.path { return false }
-        // 当前原存档/注入目标/当前导出禁删。
+        // 当前原存档/注入目标/当前导出禁删；删文件夹时还要查
+        // 受保护路径前缀：里面含受保护文件的文件夹整棵禁删。
+        let prefix = entry.url.path + "/"
         if protectedPaths.contains(entry.url.path) { return false }
+        if protectedPaths.contains(where: { $0.hasPrefix(prefix) }) {
+            return false
+        }
+        if let saveSource, saveSource.path.hasPrefix(prefix) {
+            return false
+        }
         return true
     }
 
@@ -825,7 +865,7 @@ struct FileBrowserView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, UiSize.page)
         .padding(.vertical, 12)
         .barSurface(border: ink.separator, edge: .top)
         .safeAreaPadding(.bottom, 8)
@@ -1115,7 +1155,7 @@ struct FileBrowserView: View {
     }
 
     private func performDelete(_ entry: BrowserEntry) {
-        guard !browserBusy else { return }
+        guard !browserBusy, canDelete(entry) else { return }
         browserBusy = true
         Task {
             let ok = await Task.detached(priority: .userInitiated) { () -> Bool in
@@ -1123,7 +1163,14 @@ struct FileBrowserView: View {
             }.value
             browserBusy = false
             if ok {
-                if selectedPath == entry.url.path { selectedPath = nil }
+                // 删的是选中项（或含选中项的文件夹）：选中与
+                // 文件名一起清，不留指向已删文件的名字。
+                if let selectedPath,
+                   selectedPath == entry.url.path
+                       || selectedPath.hasPrefix(entry.url.path + "/") {
+                    self.selectedPath = nil
+                    fileName = ""
+                }
                 load()
             } else {
                 errorText = "删除失败：「\(entry.name)」没删掉。"
@@ -1145,6 +1192,7 @@ struct FileBrowserView: View {
             guard generation == loadGeneration else { return }
             scanFailed = scanned == nil
             entries = scanned ?? []
+            refreshVisibleCache()
             loading = false
             if let selectedPath,
                !(scanned?.contains(where: { $0.url.path == selectedPath }) ?? false) {

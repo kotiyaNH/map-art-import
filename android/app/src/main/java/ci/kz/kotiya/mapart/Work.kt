@@ -1,5 +1,6 @@
 package ci.kz.kotiya.mapart
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -9,7 +10,10 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.media.ExifInterface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.setValue
 import ci.kz.kotiya.mapart.engine.MapArtEngine
 import ci.kz.kotiya.mapart.engine.SaveCryptoEngine
 import java.io.BufferedInputStream
@@ -29,6 +33,8 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.max
 import kotlin.math.min
+import org.json.JSONArray
+import org.json.JSONObject
 
 // 业务逻辑层：状态/存档解压打包/注入恢复/图片处理。公开 API 与行为
 // 与旧 WorkLogic.kt 逐项一致（重写只整理实现，不改规格）。
@@ -79,7 +85,8 @@ internal class WorkState {
     var saveName: String = ""
     var saveSize: Long = 0
     var mapCount: Int = -1
-    var outputFile: File? = null
+    // 导出/备份/注入状态进快照状态：改完界面立刻重组刷新按钮与状态行
+    var outputFile: File? by mutableStateOf(null)
     var result: MapArtEngine.Result? = null
     // 完成页快照：显示导入那一刻的设置，不跟之后改的设置走
     var resultTemplate: String = ""
@@ -102,8 +109,8 @@ internal class WorkState {
     var saveUri: String? = null
     var saveUriWritable: Boolean = false
     // 直接注入的 .bak 备份路径（完成页恢复入口）；injected=已注入原存档
-    var backupPath: String? = null
-    var injected: Boolean = false
+    var backupPath: String? by mutableStateOf(null)
+    var injected: Boolean by mutableStateOf(false)
 }
 
 /** WorkState 的进程被杀恢复：只存路径/字符串/数字，共 25 项，顺序与
@@ -752,4 +759,212 @@ internal fun quantizedPreview(processed: Bitmap, quantBits: Int): Bitmap {
         out.setPixels(px, 0, w, 0, y, w, 1)
     }
     return out
+}
+
+// ---- 拼图预设收藏 / 导入历史（prefs JSON，坏数据钳制后丢弃不崩） ----
+
+/**
+ * 拼图预设：只存宽高/画质/适配/边色/背板，不含模板名/画名/
+ * 背包预置/导出格式。name 是自动命名（设置摘要），不让用户起名。
+ */
+internal data class PuzzlePreset(
+    val name: String,
+    val gridW: Int,
+    val gridH: Int,
+    val quantBits: Int,
+    val adapt: Adapt,
+    val borderChoice: Int,
+    val backing: MapArtEngine.Backing
+) {
+    fun sameSettingsAs(other: PuzzlePreset): Boolean =
+        gridW == other.gridW && gridH == other.gridH &&
+            quantBits == other.quantBits && adapt == other.adapt &&
+            borderChoice == other.borderChoice && backing == other.backing
+}
+
+internal const val PUZZLE_PRESET_MAX = 8
+internal const val IMPORT_HISTORY_MAX = 50
+
+/** 预设自动命名：宽×高 · 画质 · 适配（留边带边色、背板非默认带背板）。 */
+internal fun autoPresetName(
+    gridW: Int, gridH: Int, quantBits: Int, adapt: Adapt,
+    borderChoice: Int, backing: MapArtEngine.Backing
+): String {
+    val quant = when (quantBits) {
+        8 -> "原图"
+        4 -> "省体积"
+        else -> "均衡"
+    }
+    val adaptText = when (adapt) {
+        Adapt.CROP -> "裁剪"
+        Adapt.STRETCH -> "拉伸"
+        Adapt.FIT -> "留边·" + when (borderChoice) {
+            1 -> "黑边"
+            2 -> "白边"
+            else -> "平均边"
+        }
+    }
+    val backingText = when (backing) {
+        MapArtEngine.Backing.QUARTZ -> " · 石英背板"
+        MapArtEngine.Backing.NONE -> " · 无背板"
+        else -> ""
+    }
+    return "$gridW×$gridH · $quant · $adaptText$backingText"
+}
+
+private fun clampQuantBits(v: Int): Int =
+    if (v == 8 || v == 4) v else 5
+
+private fun clampAdapt(v: Int): Adapt =
+    Adapt.entries.getOrElse(v) { Adapt.CROP }
+
+private fun clampBacking(v: Int): MapArtEngine.Backing =
+    MapArtEngine.Backing.values().getOrElse(v) {
+        MapArtEngine.Backing.SMOOTH_STONE
+    }
+
+/** 读预设：JSON 坏/字段越界一律钳制或丢弃，上限 8、按设置去重。 */
+internal fun loadPuzzlePresets(ctx: Context): List<PuzzlePreset> = try {
+    val raw = mapArtPrefs(ctx).getString("puzzle_presets_v1", null)
+    if (raw.isNullOrBlank()) {
+        emptyList()
+    } else {
+        val arr = JSONArray(raw)
+        val out = mutableListOf<PuzzlePreset>()
+        for (i in 0 until minOf(arr.length(), PUZZLE_PRESET_MAX * 2)) {
+            val o = arr.optJSONObject(i) ?: continue
+            val w = o.optInt("w", 0).coerceIn(1, 16)
+            val h = o.optInt("h", 0).coerceIn(1, 16)
+            val q = clampQuantBits(o.optInt("q", 5))
+            val adapt = clampAdapt(o.optInt("adapt", 0))
+            val border = o.optInt("border", 0).coerceIn(0, 2)
+            val backing = clampBacking(o.optInt("backing", 0))
+            val name = o.optString("name", "").trim().take(40).ifBlank {
+                autoPresetName(w, h, q, adapt, border, backing)
+            }
+            val preset = PuzzlePreset(name, w, h, q, adapt, border, backing)
+            if (out.none { it.sameSettingsAs(preset) }) out.add(preset)
+            if (out.size >= PUZZLE_PRESET_MAX) break
+        }
+        out
+    }
+} catch (e: Exception) {
+    emptyList()
+}
+
+internal fun savePuzzlePresets(ctx: Context, presets: List<PuzzlePreset>) {
+    val arr = JSONArray()
+    presets.take(PUZZLE_PRESET_MAX).forEach { preset ->
+        arr.put(
+            JSONObject()
+                .put("name", preset.name.take(40))
+                .put("w", preset.gridW.coerceIn(1, 16))
+                .put("h", preset.gridH.coerceIn(1, 16))
+                .put("q", clampQuantBits(preset.quantBits))
+                .put("adapt", preset.adapt.ordinal)
+                .put("border", preset.borderChoice.coerceIn(0, 2))
+                .put("backing", preset.backing.ordinal)
+        )
+    }
+    mapArtPrefs(ctx).edit()
+        .putString("puzzle_presets_v1", arr.toString()).apply()
+}
+
+/**
+ * 导入历史一条：只存展示/套用/再分享需要的信息，不存路径、
+ * Uri、密钥。exportFileName 只存文件名，再分享时在应用导出
+ * 目录里按名找，找不到就明说文件不在了。
+ */
+internal data class ImportHistoryEntry(
+    val id: Long,
+    val time: Long,
+    val templateName: String,
+    val artName: String,
+    val gridW: Int,
+    val gridH: Int,
+    val quantBits: Int,
+    val adapt: Adapt,
+    val borderChoice: Int,
+    val backing: MapArtEngine.Backing,
+    val saveName: String,
+    val format: SaveFormat,
+    val exportFileName: String,
+    val deltaBytes: Long,
+    val newCount: Int,
+    val reusedCount: Int
+)
+
+internal fun loadImportHistory(ctx: Context): List<ImportHistoryEntry> = try {
+    val raw = mapArtPrefs(ctx).getString("import_history_v1", null)
+    if (raw.isNullOrBlank()) {
+        emptyList()
+    } else {
+        val arr = JSONArray(raw)
+        val out = mutableListOf<ImportHistoryEntry>()
+        for (i in 0 until minOf(arr.length(), IMPORT_HISTORY_MAX * 2)) {
+            val o = arr.optJSONObject(i) ?: continue
+            val time = o.optLong("time", 0L)
+            val template = o.optString("template", "").trim().take(256)
+            if (time <= 0L || template.isBlank()) continue
+            out.add(
+                ImportHistoryEntry(
+                    id = o.optLong("id", time),
+                    time = time,
+                    templateName = template,
+                    artName = o.optString("art", "").trim().take(256),
+                    gridW = o.optInt("w", 0).coerceIn(1, 16),
+                    gridH = o.optInt("h", 0).coerceIn(1, 16),
+                    quantBits = clampQuantBits(o.optInt("q", 5)),
+                    adapt = clampAdapt(o.optInt("adapt", 0)),
+                    borderChoice = o.optInt("border", 0).coerceIn(0, 2),
+                    backing = clampBacking(o.optInt("backing", 0)),
+                    saveName = o.optString("save", "").trim().take(256),
+                    format = SaveFormat.entries
+                        .getOrElse(o.optInt("format", 1)) {
+                            SaveFormat.PLAIN_ZIP
+                        },
+                    // 只留文件名：坏数据里带路径也剥掉，防指到别处
+                    exportFileName = o.optString("file", "")
+                        .substringAfterLast('/').substringAfterLast('\\')
+                        .trim().take(256),
+                    deltaBytes = o.optLong("delta", 0L),
+                    newCount = o.optInt("new", 0).coerceAtLeast(0),
+                    reusedCount = o.optInt("reused", 0).coerceAtLeast(0)
+                )
+            )
+            if (out.size >= IMPORT_HISTORY_MAX) break
+        }
+        out
+    }
+} catch (e: Exception) {
+    emptyList()
+}
+
+internal fun saveImportHistory(
+    ctx: Context, entries: List<ImportHistoryEntry>
+) {
+    val arr = JSONArray()
+    entries.take(IMPORT_HISTORY_MAX).forEach { e ->
+        arr.put(
+            JSONObject()
+                .put("id", e.id)
+                .put("time", e.time)
+                .put("template", e.templateName.take(256))
+                .put("art", e.artName.take(256))
+                .put("w", e.gridW.coerceIn(1, 16))
+                .put("h", e.gridH.coerceIn(1, 16))
+                .put("q", clampQuantBits(e.quantBits))
+                .put("adapt", e.adapt.ordinal)
+                .put("border", e.borderChoice.coerceIn(0, 2))
+                .put("backing", e.backing.ordinal)
+                .put("save", e.saveName.take(256))
+                .put("format", e.format.ordinal)
+                .put("file", e.exportFileName.take(256))
+                .put("delta", e.deltaBytes)
+                .put("new", e.newCount.coerceAtLeast(0))
+                .put("reused", e.reusedCount.coerceAtLeast(0))
+        )
+    }
+    mapArtPrefs(ctx).edit()
+        .putString("import_history_v1", arr.toString()).apply()
 }

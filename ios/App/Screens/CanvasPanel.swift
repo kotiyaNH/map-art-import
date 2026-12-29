@@ -15,12 +15,32 @@ struct CanvasPanel: View {
     @Binding var selectedRow: Int
     @Binding var zoom: CGFloat
     @Binding var baseZoom: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 content(size: geo.size)
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .overlay(alignment: .topLeading) {
+                        // 预览过期角标：旧图还在、设置已变重算中，
+                        // 明说不拿旧图冒充当前设置。
+                        if store.processedImage != nil
+                            && !store.previewReady {
+                            Label("预览已过期 · 重算中",
+                                  systemImage: "arrow.clockwise")
+                                .font(.system(size: UiSize.small)
+                                    .weight(.semibold))
+                                .foregroundStyle(ink.amberText)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 36)
+                                .background(ink.amberBg, in: Capsule())
+                                .overlay(Capsule()
+                                    .stroke(ink.border, lineWidth: 1))
+                                .padding(12)
+                                .accessibilityLabel("预览已过期，正在重算")
+                        }
+                    }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Text(caption)
@@ -29,7 +49,7 @@ struct CanvasPanel: View {
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 7)
+                .padding(.vertical, 12)
                 .barSurface(border: ink.border, edge: .top)
         }
         .background(ink.canvas)
@@ -181,7 +201,9 @@ struct CanvasPanel: View {
             // 预览还是旧块数时也不能选出当前网格之外的块
             let maxCol = min(blocksW, max(1, store.gridW))
             let maxRow = min(blocksH, max(1, store.gridH))
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            withAnimation(reduceMotion ? nil
+                          : .spring(response: 0.3,
+                                    dampingFraction: 0.85)) {
                 selectedCol = min(maxCol,
                                   max(1, Int(location.x / max(cellW, 1)) + 1))
                 selectedRow = min(maxRow,
@@ -210,14 +232,14 @@ struct CanvasPanel: View {
             ForEach(0...blocks, id: \.self) { i in
                 let x = width * CGFloat(i) / CGFloat(blocks)
                 Rectangle()
-                    .fill(ink.text.opacity(0.6))
+                    .fill(ink.secondary)
                     .frame(width: 1, height: i % labelStep == 0 ? 9 : 5)
                     .offset(x: x - 0.5, y: 13)
                 if i > 0 && ((i - 1) % labelStep == 0 || i == blocks) {
                     Text("\(i)")
                         .font(.system(size: UiSize.small))
                         .lineLimit(1)
-                        .foregroundStyle(ink.text.opacity(0.6))
+                        .foregroundStyle(ink.secondary)
                         .frame(width: 24, alignment: .center)
                         .offset(x: x - width / CGFloat(blocks) / 2 - 12, y: 0)
                 }
@@ -235,14 +257,14 @@ struct CanvasPanel: View {
             ForEach(0...blocks, id: \.self) { i in
                 let y = height * CGFloat(i) / CGFloat(blocks)
                 Rectangle()
-                    .fill(ink.text.opacity(0.6))
+                    .fill(ink.secondary)
                     .frame(width: i % labelStep == 0 ? 9 : 5, height: 1)
                     .offset(x: 19, y: y - 0.5)
                 if i > 0 && ((i - 1) % labelStep == 0 || i == blocks) {
                     Text("\(i)")
                         .font(.system(size: UiSize.small))
                         .lineLimit(1)
-                        .foregroundStyle(ink.text.opacity(0.6))
+                        .foregroundStyle(ink.secondary)
                         .frame(width: 18, alignment: .trailing)
                         .offset(x: 0, y: y - height / CGFloat(blocks) / 2 - 6)
                 }
@@ -289,7 +311,7 @@ struct CanvasPanel: View {
         VStack(spacing: 16) {
             Image(systemName: "map")
                 .font(.system(size: 44))
-                .foregroundStyle(ink.accent.opacity(0.75))
+                .foregroundStyle(ink.accent)
                 .accessibilityHidden(true)
             Text("还没有图片")
                 .font(.system(size: UiSize.body).weight(.semibold))
