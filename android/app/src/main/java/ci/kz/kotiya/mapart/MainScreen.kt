@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -191,6 +192,10 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
                 .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0.55f }
         )
     }
+    // 主题修订号：预设切换/自定义松手时递增，强制玻璃采样 host
+    // 重建重捕获——采样层停在旧主题、非切深浅不刷新的根治（vc33）。
+    // 拖滑杆不递增（每 tick 重建会打断拖动），松手才递增一次。
+    var themeRevision by remember { mutableIntStateOf(0) }
     // 派生计算 remember 缓存：只在主题/深浅变化时重算，不进每帧路径
     val pal = remember(themeId, customHue, customSat, dark) {
         themePalette(themeId, customHue, customSat, dark)
@@ -233,6 +238,7 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
         MochiTheme(controller = mochiController, systemBarAppearance = false) {
             MainScreen(
                 dark, themeMode, pal, themeId, customHue, customSat,
+                themeRevision,
                 externalUri, onExternalConsumed,
                 onThemeMode = { mode ->
                     themeMode = mode
@@ -241,6 +247,7 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
                 },
                 onThemeSelect = { id ->
                     themeId = id
+                    themeRevision++
                     mapArtPrefs(appCtx).edit()
                         .putString("theme_id", id).apply()
                 },
@@ -252,6 +259,7 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
                     customSat = sat.coerceIn(0f, 1f)
                 },
                 onThemeCustomFinished = {
+                    themeRevision++
                     mapArtPrefs(appCtx).edit()
                         .putString("theme_id", CustomThemeId)
                         .putFloat("custom_hue", customHue)
@@ -269,6 +277,7 @@ internal fun App(externalUri: Uri? = null, onExternalConsumed: () -> Unit = {}) 
 private fun MainScreen(
     dark: Boolean, themeMode: Int, pal: OrangePalette,
     themeId: String, customHue: Float, customSat: Float,
+    themeRevision: Int,
     externalUri: Uri?, onExternalConsumed: () -> Unit,
     onThemeMode: (Int) -> Unit,
     onThemeSelect: (String) -> Unit,
@@ -3689,6 +3698,9 @@ private fun MainScreen(
         // 常驻动画，host 只在内容变化时捕获，不常驻烧 GPU。
         // 主列组装：wide 三栏 / medium 右栏+左抽屉 / 手机单栏，
         // 桌面主列限宽 1600 居中；安全区在此让位（判档用窗口原始尺寸） ----------
+        // key 强制采样 host 随主题修订重建：sampled 层是捕获的
+        // GraphicsLayer，主题切换后不重捕获就停在旧色（vc33）。
+        key(themeRevision, dark) {
         GlasmioBackdropHost(
             modifier = Modifier.fillMaxSize(),
             sampledContent = {
@@ -4714,6 +4726,7 @@ private fun MainScreen(
     }
             }
         )
+        } // key(themeRevision, dark)
     }
 }
 

@@ -22,8 +22,13 @@ struct ScreenActions {
 }
 
 /// 当前深浅色下的一套颜色（Design Palette 的薄封装，调用处短一点）。
+/// themeId/customHex 必须进存储字段：只带 scheme 时主题切换后
+/// Ink 值不变，SwiftUI 跳过子视图 body 重求值，全 App 停在旧色，
+/// 手动切深浅才刷新（build31 根治）。
 struct Ink {
     let scheme: ColorScheme
+    let themeId: String
+    let customHex: String
     var isDark: Bool { scheme == .dark }
     var window: Color { Palette.windowBg(scheme) }
     var panel: Color { Palette.panelBg(scheme) }

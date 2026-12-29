@@ -68,7 +68,12 @@ struct FileBrowserView: View {
     @State private var cachedVisibleEntries: [BrowserEntry] = []
     @FocusState private var nameFocused: Bool
 
-    private var ink: Ink { Ink(scheme: colorScheme) }
+    @AppStorage(Palette.themeIdKey) private var themeId = "orange"
+    @AppStorage(Palette.customHexKey)
+    private var customHex = Palette.defaultCustomHex
+    private var ink: Ink {
+        Ink(scheme: colorScheme, themeId: themeId, customHex: customHex)
+    }
 
     init(mode: Mode,
          lastDir: Binding<String?>,

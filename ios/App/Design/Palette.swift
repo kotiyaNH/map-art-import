@@ -55,6 +55,22 @@ struct ThemePreset: Identifiable {
     let seedHex: String
 }
 
+/// 主题修订号环境键：根部把 themeId+customHex 注入，凡直接读
+/// Palette 静态取色的叶子组件（按钮样式/分段/步进）都读它，
+/// 主题一变强制重求值。只靠根部 @AppStorage 重绘不够——子视图
+/// 输入值没变时 SwiftUI 会跳过其 body，颜色停在旧主题，
+/// 非得再切深浅（环境变化）才刷新（build31 根治）。
+struct ThemeRevisionKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var themeRevision: String {
+        get { self[ThemeRevisionKey.self] }
+        set { self[ThemeRevisionKey.self] = newValue }
+    }
+}
+
 enum Palette {
     static let themeIdKey = "themeId"
     static let customHexKey = "customThemeHex"

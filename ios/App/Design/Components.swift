@@ -17,6 +17,7 @@ extension Notification.Name {
 /// primaryBg，底衬同色实色保白字对比度），正文按钮实色——
 /// 主按钮玻璃面 / 正文按钮实色面，二选一不叠层。
 struct OrangeButtonSurface: ViewModifier {
+    @Environment(\.themeRevision) private var themeRevision
     let background: Color
     let border: Color
     let glass: Bool
@@ -42,6 +43,7 @@ struct OrangeButtonSurface: ViewModifier {
 /// （玻璃），其余实色。禁用态换实色浅底+次级字、不降整钮透明度，
 /// 白字主钮禁用也不会变白字浅底。
 struct ProButtonStyle: ButtonStyle {
+    @Environment(\.themeRevision) private var themeRevision
     let background: Color
     let foreground: Color
     let border: Color
@@ -100,6 +102,7 @@ struct SegmentedRow<T: Hashable>: View {
     var caption: String? = nil
     var unselectedBg: Color? = nil
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.themeRevision) private var themeRevision
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -155,6 +158,7 @@ struct CompactStepper: View {
     var unit: String = "块"
     var minValue: Int = 1
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.themeRevision) private var themeRevision
 
     var body: some View {
         HStack(spacing: 8) {

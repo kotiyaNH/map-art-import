@@ -3436,7 +3436,7 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "30"' in project_yml,
+          and 'CURRENT_PROJECT_VERSION: "31"' in project_yml,
           "静态: 版本 v2.0.1 build 30")
     # build30 批次静态核对：专注/横屏悬浮、受保护前缀、sheet 口径、
     # 忙碌禁用、预览过期、橙线节流、尺寸手动标记、注入格式比对、

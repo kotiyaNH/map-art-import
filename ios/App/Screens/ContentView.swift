@@ -66,7 +66,9 @@ struct ContentView: View {
     @State private var lastTier: PanelLayout?
     @State private var dropHighlighted = false
 
-    private var ink: Ink { Ink(scheme: colorScheme) }
+    private var ink: Ink {
+        Ink(scheme: colorScheme, themeId: themeId, customHex: customHex)
+    }
 
     private var actions: ScreenActions {
         ScreenActions(openSave: openSave,
@@ -208,6 +210,7 @@ struct ContentView: View {
                        : .spring(response: 0.38, dampingFraction: 0.88),
                        value: showRight)
         }
+        .environment(\.themeRevision, themeId + "|" + customHex)
         .tint(ink.accent)
         .preferredColorScheme(Palette.preferredScheme(choice: schemeChoice))
         // 状态栏永远显示，不隐藏。

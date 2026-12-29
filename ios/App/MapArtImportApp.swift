@@ -30,6 +30,7 @@ struct MapArtImportApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .environment(\.themeRevision, themeId + "|" + customHex)
                 .tint(Palette.seedColor)
                 .preferredColorScheme(
                     Palette.preferredScheme(choice: schemeChoice))

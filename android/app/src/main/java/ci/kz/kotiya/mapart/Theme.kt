@@ -51,7 +51,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -190,7 +190,9 @@ internal val ThemePresets = listOf(
 internal const val CustomThemeId = "custom"
 
 /** 当前调色板（App 顶层注入）：无 pal 参数的组件（主按钮）从这里取。 */
-internal val LocalPalette = staticCompositionLocalOf { orangePalette(false) }
+// 动态 CompositionLocal：主题切换只重组读它的组件（主按钮），
+// static 版靠整树失效、与玻璃采样层叠加时易停在旧色（vc33）。
+internal val LocalPalette = compositionLocalOf { orangePalette(false) }
 
 /** HSL→Color：h 0–360，s/l 0–1。s=0 时三通道严格相等（真灰）。 */
 internal fun hslColor(h: Float, s: Float, l: Float): Color {

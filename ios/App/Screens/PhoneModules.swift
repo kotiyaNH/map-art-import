@@ -512,6 +512,7 @@ struct PropertyModulePage: View {
 
 /// 原生单选行组（系统设置同款勾选行，不自研分段控件）。
 struct ChoiceRows<T: Hashable>: View {
+    @Environment(\.themeRevision) private var themeRevision
     let options: [(T, String)]
     @Binding var selection: T
     @Environment(\.colorScheme) private var colorScheme

@@ -2,6 +2,11 @@
 
 倒序时间线，最新在最上面。
 
+## 2026-12-29 · 主题即时重绘 vc33/build31（本地，未推送）
+- bug：切主题要再切深浅才生效。iOS 根因 Ink 只带 scheme、主题变值不变 SwiftUI 跳过子视图 body；修 Ink 带 themeId/customHex + themeRevision 环境键叶子组件全读 + FileBrowser 自监听。
+- 安卓：LocalPalette 改动态 compositionLocalOf；themeRevision（预设切换/自定义松手递增）key 强制玻璃采样 host 重建重捕获，拖滑杆不重建。
+- 升 vc33/build31，verify_port 断言同步。实时预览 HTML 同批（切页/主题/深浅/手机平板即时变）。
+
 ## 2026-12-29 · 全面升级批 vc32/build30（本地，未推送）
 - 三路审计后双端落码：逻辑困死/删文件夹保护/sheet竞态/忙碌禁用/主题配套缺项全修；对比度（iOS选中底、安卓语义色黑白灰保留）、字号令牌、页边24、命中48、去套娃、动画一次+减动效、橙线20fps/60s静止。
 - 新功能双端：分享附带使用说明+复制说明、拼图预设收藏（上限8）、导入历史（上限50）。批量多图队列单独下一批。
