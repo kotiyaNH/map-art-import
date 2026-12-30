@@ -273,6 +273,119 @@ internal fun sanitizeFileBase(name: String): String =
 internal fun sanitizeArtBase(name: String): String =
     sanitizeBase(name, "海报1")
 
+// ---- 批量多图队列（上限 20，与 iOS 同口径） ----
+
+internal const val BATCH_QUEUE_MAX = 20
+
+internal enum class BatchItemStatus {
+    PENDING, PROCESSING, SUCCESS, FAILED, CANCELLED
+}
+
+internal fun batchStatusLabel(status: BatchItemStatus): String = when (status) {
+    BatchItemStatus.PENDING -> "待处理"
+    BatchItemStatus.PROCESSING -> "处理中"
+    BatchItemStatus.SUCCESS -> "成功"
+    BatchItemStatus.FAILED -> "失败"
+    BatchItemStatus.CANCELLED -> "已取消"
+}
+
+/**
+ * 队列一项：图片已拷贝到应用缓存（filePath），删项/清空/成功移出
+ * 时删缓存文件。artName/templateName 在批量运行开始时按文件名
+ * 清洗+撞名后缀定格，失败留队列重试时重新定格。
+ */
+internal data class BatchQueueItem(
+    val id: Long,
+    val filePath: String,
+    val displayName: String,
+    val status: BatchItemStatus = BatchItemStatus.PENDING,
+    val artName: String = "",
+    val templateName: String = "",
+    val failure: String = ""
+)
+
+/** 批量一轮里一张图的结果（完成页清单/分享说明/历史共用）。 */
+internal data class BatchOutcome(
+    val itemId: Long = 0L,
+    val artName: String,
+    val templateName: String,
+    val success: Boolean,
+    val reason: String = "",
+    val deltaBytes: Long = 0L,
+    val newCount: Int = 0,
+    val reusedCount: Int = 0,
+    val presetReport: String? = null,
+    val presetApplied: Boolean = false
+)
+
+/**
+ * 批量已写入副本、但还没打包成功（打包失败/打包中取消/处理中
+ * 取消且已有成功）时留着：重试只重新打包，不重复写引擎。
+ * 与单图 pendingResult/pendingKey 完全分离，互不破坏。
+ * outcomes 含本轮全部结果（成功+失败+已取消），打包成功后
+ * 完成页清单与历史都按它呈现。
+ */
+internal data class BatchPendingState(
+    val outcomes: List<BatchOutcome>,
+    val gridW: Int,
+    val gridH: Int,
+    val quantBits: Int,
+    val adapt: Adapt,
+    val borderChoice: Int,
+    val backing: MapArtEngine.Backing,
+    val format: SaveFormat,
+    val exportBase: String
+) {
+    val successCount: Int get() = outcomes.count { it.success }
+}
+
+/**
+ * 批量画名：取文件名去扩展名，空白/控制/非法字符换 _ 并折叠，
+ * 首尾去 _ . 空格，截 60 字（与 sanitizeBase 同口径防超长），
+ * 空了兜底「地图画」。模板名 mapart:<画名> 由此拼，画名里
+ * 不留空格/冒号/斜杠，模板名校验天然通过。
+ */
+internal fun batchArtName(displayName: String): String {
+    val raw = displayName.substringAfterLast('/').substringAfterLast('\\')
+    val noExt = if (raw.lastIndexOf('.') > 0) {
+        raw.substring(0, raw.lastIndexOf('.'))
+    } else {
+        raw
+    }
+    var base = noExt.map { c ->
+        if (c.isWhitespace() || c.isISOControl() || c in "/\\:*?\"<>|" ||
+            Character.getType(c) == Character.FORMAT.toInt()
+        ) '_' else c
+    }.joinToString("")
+    base = base.replace(Regex("_{2,}"), "_")
+        .trim('_', '.', ' ')
+        .take(60).trim('_', '.', ' ')
+    if (base.isNotEmpty() && base.last().isHighSurrogate()) {
+        base = base.dropLast(1).trim('_', '.', ' ')
+    }
+    return base.ifBlank { "地图画" }
+}
+
+/**
+ * 撞名加 -2/-3：base 不在 taken 里原样返回，否则从 -2 起找
+ * 第一个空位；截断保证结果 ≤ maxLen（后缀不被截掉）。
+ * taken 须已规范化（模板名比对口径与 templateNames 一致）。
+ */
+internal fun dedupeWithSuffix(
+    base: String, taken: Set<String>, maxLen: Int = 60
+): String {
+    val clean = base.take(maxLen)
+    if (clean !in taken) return clean
+    var n = 2
+    while (true) {
+        val suffix = "-$n"
+        val candidate = clean.take((maxLen - suffix.length).coerceAtLeast(1)) +
+            suffix
+        if (candidate !in taken) return candidate
+        n++
+    }
+}
+
 internal fun fmtBytes(n: Long): String {
     val sign = if (n < 0) "-" else ""
     val a = kotlin.math.abs(n)

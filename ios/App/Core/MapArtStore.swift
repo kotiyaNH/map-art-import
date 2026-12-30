@@ -39,6 +39,62 @@ struct ImportSnapshot {
     let estimate: Int64
 }
 
+// MARK: - 批量队列类型（上限 20，共用当前拼图设置快照）
+
+/// 批量队列每项状态：待处理 / 处理中 / 成功 / 失败（带原因）/
+/// 已取消。成功项在整批写完后移出队列，失败/已取消留队列可重试。
+enum BatchItemStatus: Equatable {
+    case pending
+    case processing
+    case succeeded
+    case failed(String)
+    case cancelled
+
+    var label: String {
+        switch self {
+        case .pending: return "待处理"
+        case .processing: return "处理中"
+        case .succeeded: return "成功"
+        case .failed(let reason): return "失败：\(reason)"
+        case .cancelled: return "已取消"
+        }
+    }
+}
+
+/// 批量队列一项：源图已复制进应用暂存区（fileURL），fileName
+/// 是原文件名（画名取它去扩展名清洗）。
+struct BatchQueueItem: Identifiable, Equatable {
+    let id: UUID
+    let fileName: String
+    let fileURL: URL
+    var status: BatchItemStatus = .pending
+}
+
+/// 批量结果逐项清单一条（完成页 / 全失败提示共用）。
+struct BatchResultEntry: Identifiable, Equatable {
+    let id: UUID
+    let fileName: String
+    let artName: String
+    /// 成功才有模板名；失败/已取消为 nil，原因在 failureReason。
+    let templateName: String?
+    let failureReason: String?
+    var succeeded: Bool { failureReason == nil }
+}
+
+/// 一批的结果汇总：成功 X · 失败 Y（已取消计入失败侧呈现，
+/// 原因写「已取消」）。
+struct BatchResultSummary: Equatable {
+    let entries: [BatchResultEntry]
+    var successEntries: [BatchResultEntry] {
+        entries.filter(\.succeeded)
+    }
+    var failureEntries: [BatchResultEntry] {
+        entries.filter { !$0.succeeded }
+    }
+    var successCount: Int { successEntries.count }
+    var failureCount: Int { failureEntries.count }
+}
+
 // MARK: - 业务编排层
 //
 // MapArtStore 是全部业务状态与流程的唯一入口，Views 只读状态、
@@ -148,6 +204,68 @@ private struct LoadedSave {
     let archiveFailed: Bool
 }
 
+/// 批量共用设置快照：点「批量导入生成」那一刻定格，
+/// 全队列共用，途中改设置不串扰。
+private struct BatchSettings {
+    let gridW: Int
+    let gridH: Int
+    let quantBits: Int
+    let adapt: AdaptMode
+    let borderChoice: Int
+    let backing: MapArtEngine.Backing
+    let presetEnabled: Bool
+    let presetBlockId: String
+    let presetSlot: Int
+    let presetCount: Int
+    /// 手填结构名原文（跟随时不用，引擎用各图模板名）。
+    let presetStructureName: String
+    let presetFollowsTemplate: Bool
+}
+
+/// 批量逐项规划：画名/模板名/结构名在开跑前一次定好
+/// （撞名后缀据此分配，失败项的名字也不被后面复用）。
+private struct PlannedBatchItem {
+    let item: BatchQueueItem
+    let artName: String
+    let templateName: String
+    /// 传引擎的结构名：跟随/手填为空时传空（引擎用模板名），
+    /// 手填时是防撞后的名字。
+    let structureName: String
+}
+
+/// 批量已写入一项（打包/历史/汇总的原料）。
+private struct BatchWrittenItem {
+    let itemId: UUID
+    let artName: String
+    let templateName: String
+    let structureName: String
+    let result: MapArtEngine.Result
+}
+
+/// 批量已写入、只差打包（批量 pending，与单图 pending 分开：
+/// 单图 pending 靠设置标识判断只重打包，批量 pending 有独立
+/// 「重新打包（批量）」入口，点它只打包、不重复写引擎）。
+private struct BatchPendingPack {
+    let summary: BatchResultSummary
+    let aggregate: MapArtEngine.Result
+    let snapshot: ImportSnapshot
+    /// 导出名基底：成功多张用「批量N张」，只成功一张用该画名。
+    let exportBaseName: String
+    /// 每张成功一条历史草稿（输出路径/名打包成功后填）。
+    let historyDrafts: [ImportHistoryEntry]
+}
+
+/// 批量进度前缀（第 i/N 张「画名」/ 打包阶段）：引擎在后台
+/// 线程回调进度，前缀靠这个带锁盒子跨线程读。
+private final class BatchProgressLabel: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text = ""
+    var value: String {
+        get { lock.lock(); defer { lock.unlock() }; return text }
+        set { lock.lock(); text = newValue; lock.unlock() }
+    }
+}
+
 @MainActor
 final class MapArtStore: ObservableObject {
 
@@ -239,6 +357,56 @@ final class MapArtStore: ObservableObject {
     /// 设置改没改由 pendingMatches 判断）。
     @Published private(set) var hasPendingPack = false
 
+    // MARK: 批量队列状态（上限 20）
+
+    static let batchQueueLimit = 20
+    @Published private(set) var batchQueue: [BatchQueueItem] = []
+    /// 最近一批结果汇总（完成页批量清单 / 使用说明据此呈现；
+    /// 单图导入、换图、换存档时清掉）。
+    @Published private(set) var batchSummary: BatchResultSummary?
+    /// 批量已写入副本、只差重新打包（「重新打包（批量）」入口
+    /// 据此显示；与单图 hasPendingPack 互斥推进，见 doImport /
+    /// doBatchImport 的互相拦截）。
+    @Published private(set) var hasBatchPendingPack = false
+    private var batchPending: BatchPendingPack?
+    /// 当前结果的导出名基底覆盖（批量结果用「批量N张」/首张
+    /// 成功画名，单图结果为 nil 走画名）。
+    private var resultExportBaseName: String?
+    /// 当前批量结果对应的全部历史条目 id（改导出格式时一起更新）。
+    private var currentBatchHistoryIds: [UUID] = []
+
+    var batchQueueRemainingCapacity: Int {
+        max(0, Self.batchQueueLimit - batchQueue.count)
+    }
+
+    /// 「批量导入生成（N 张）」能不能点：非忙碌、非旋转、已打开
+    /// 存档、队列非空、无任一 pending 待重打包、预置结构名无错。
+    /// 单图模板名/画名不参与批量，不拦。
+    var canBatchImport: Bool {
+        busyMessage == nil && !rotating && worldRoot != nil
+            && !batchQueue.isEmpty && !hasBatchPendingPack
+            && !hasPendingPack && presetStructureNameError == nil
+    }
+
+    /// 批量区提示文案（忙碌时不显示）。
+    var batchImportHint: String? {
+        if busyMessage != nil { return nil }
+        if hasBatchPendingPack {
+            return "上一批已写入存档副本、只差打包，先点「重新打包（批量）」，不会重复写入。"
+        }
+        if hasPendingPack {
+            return "上一张已写入存档副本、只差打包，先点「导入生成」只重新打包，再批量导入。"
+        }
+        if batchQueue.isEmpty {
+            return "添加多张图片后共用当前拼图设置逐张导入、只打包一次（最多 20 张，每张画名取文件名）。"
+        }
+        if saveInfo == nil {
+            return "还差：打开存档，齐了就能批量导入生成。"
+        }
+        if let error = presetStructureNameError { return error }
+        return nil
+    }
+
     /// 只有应用文件区内的文件能直接注入；外部文件为 false 置灰。
     var canInject: Bool { sourceFileURL != nil }
     var injectTargetName: String? { sourceFileURL?.lastPathComponent }
@@ -251,9 +419,12 @@ final class MapArtStore: ObservableObject {
     }
     /// 按当前导出格式将要生成的文件名（完成页预览用）。
     var plannedOutputName: String {
-        // 导出名以画名为基底（无画名才退存档名），与安卓同口径。
-        let base = effectiveArtName.isEmpty
-            ? (saveInfo?.name ?? "") : effectiveArtName
+        // 导出名以画名为基底（无画名才退存档名），与安卓同口径；
+        // 批量结果用批量基底（成功多张「批量N张」、只成功一张
+        // 用该画名），完成页改格式重打包也走同一基底。
+        let base = resultExportBaseName
+            ?? (effectiveArtName.isEmpty
+                ? (saveInfo?.name ?? "") : effectiveArtName)
         return exportFormat.outputFileName(
             base: MapArtNaming.sanitizeFileBase(base))
     }
@@ -663,38 +834,48 @@ final class MapArtStore: ObservableObject {
         }
     }
 
-    private func recordImportHistory(entry: ImportHistoryEntry) {
+    private func recordImportHistory(entry: ImportHistoryEntry,
+                                     makeCurrent: Bool = true) {
         importHistory.insert(entry.clamped, at: 0)
         if importHistory.count > 50 {
             importHistory = Array(importHistory.prefix(50))
         }
-        currentHistoryId = entry.id
+        if makeCurrent { currentHistoryId = entry.id }
         persistImportHistory()
     }
 
-    /// 改导出格式/重新打包/注入后，更新当前历史条目。
+    /// 改导出格式/重新打包/注入后，更新当前历史条目
+    /// （批量结果的全部条目一起更新，不留旧格式/旧文件名）。
     private func updateCurrentHistoryFormat() {
-        guard let currentHistoryId,
-              let index = importHistory.firstIndex(
-                where: { $0.id == currentHistoryId }) else { return }
-        importHistory[index].exportFormatRaw = exportFormat.rawValue
-        importHistory[index].outputName = plannedOutputName
-        if let outputURL, outputFormat == exportFormat {
-            importHistory[index].outputPath = outputURL.path
+        var ids = Set(currentBatchHistoryIds)
+        if let currentHistoryId { ids.insert(currentHistoryId) }
+        guard !ids.isEmpty else { return }
+        var changed = false
+        for index in importHistory.indices
+        where ids.contains(importHistory[index].id) {
+            importHistory[index].exportFormatRaw = exportFormat.rawValue
+            importHistory[index].outputName = plannedOutputName
+            if let outputURL, outputFormat == exportFormat {
+                importHistory[index].outputPath = outputURL.path
+            }
+            importHistory[index].injectedFormatRaw =
+                injectedFormat?.rawValue
+            changed = true
         }
-        importHistory[index].injectedFormatRaw = injectedFormat?.rawValue
-        persistImportHistory()
+        if changed { persistImportHistory() }
     }
 
     func deleteHistoryEntry(_ entry: ImportHistoryEntry) {
         importHistory.removeAll { $0.id == entry.id }
         if currentHistoryId == entry.id { currentHistoryId = nil }
+        currentBatchHistoryIds.removeAll { $0 == entry.id }
         persistImportHistory()
     }
 
     func clearImportHistory() {
         importHistory = []
         currentHistoryId = nil
+        currentBatchHistoryIds = []
         persistImportHistory()
     }
 
@@ -724,6 +905,7 @@ final class MapArtStore: ObservableObject {
         // 套用历史不是当前导入结果：先断开当前条目链接，
         // 改格式不串写到上一条历史。
         currentHistoryId = nil
+        currentBatchHistoryIds = []
         if let format = SaveFormat(rawValue: e.exportFormatRaw) {
             exportFormat = format
         }
@@ -734,7 +916,11 @@ final class MapArtStore: ObservableObject {
     // MARK: 使用说明（分享附带 / 完成页复制，快照口径）
 
     /// 当前结果的使用说明：未注入绝不写已注入。
+    /// 批量结果列全部成功模板名，失败项明说没写入。
     var usageInstructionsText: String {
+        if let summary = batchSummary, summary.successCount > 0 {
+            return batchUsageInstructionsText(summary)
+        }
         let tpl = result?.templateName ?? normalizedTemplateName
         let art = resultSnapshot?.artName ?? effectiveArtName
         let w = resultSnapshot?.gridW ?? gridW
@@ -757,6 +943,43 @@ final class MapArtStore: ObservableObject {
             lines.append("背包预置：\(result.inventoryPreset.summary)")
         }
         lines.append("用法：进游戏拿结构方块（需创造 / OP），填模板名加载整面墙。先在空地试加载确认朝向，再正式放；生成位置错了会覆盖那里的方块，游戏里没有撤销。")
+        return lines.joined(separator: "\n")
+    }
+
+    private func batchUsageInstructionsText(
+        _ summary: BatchResultSummary) -> String {
+        let w = resultSnapshot?.gridW ?? gridW
+        let h = resultSnapshot?.gridH ?? gridH
+        let backingMode = resultSnapshot?.backing ?? backing
+        var lines = [
+            "地图画批量导入使用说明（成功 \(summary.successCount) · 失败 \(summary.failureCount)）",
+            "模板名（进游戏填这些）：",
+        ]
+        for entry in summary.successEntries {
+            lines.append("「\(entry.artName)」：\(entry.templateName ?? "")")
+        }
+        lines.append(
+            "每张尺寸：\(w) × \(h) 块（编号 1-1…\(h)-\(w)，行-列）· 背板：\(backingMode == .none ? "无" : (backingMode == .quartz ? "石英块" : "平滑石头"))")
+        lines.append(
+            "导出格式：\(exportFormat.exportLabel) · 文件：\(plannedOutputName)")
+        if injected {
+            lines.append("状态：已直接注入原存档（有 .bak 备份可恢复）。")
+        } else if restoredBackup {
+            lines.append("状态：已用 .bak 恢复原存档，这份是另外导出的新存档。")
+        } else {
+            lines.append("状态：另外导出的新存档，未注入原存档；把文件导入游戏后再加载。")
+        }
+        if let result, result.inventoryPreset.enabled {
+            lines.append("背包预置：\(result.inventoryPreset.summary)")
+        }
+        if summary.failureCount > 0 {
+            lines.append("没写入的 \(summary.failureCount) 张（还在应用批量队列里可重试）：")
+            for entry in summary.failureEntries {
+                lines.append(
+                    "「\(entry.artName)」：\(entry.failureReason ?? "失败")")
+            }
+        }
+        lines.append("用法：进游戏拿结构方块（需创造 / OP），逐个填模板名加载整面墙。先在空地试加载确认朝向，再正式放；生成位置错了会覆盖那里的方块，游戏里没有撤销。")
         return lines.joined(separator: "\n")
     }
 
@@ -910,6 +1133,9 @@ final class MapArtStore: ObservableObject {
         exportMessage = nil
         exportError = nil
         currentHistoryId = nil
+        currentBatchHistoryIds = []
+        batchSummary = nil
+        resultExportBaseName = nil
         step = 0
     }
 
@@ -956,6 +1182,10 @@ final class MapArtStore: ObservableObject {
         }
         templateName = next
         copied = false
+        // 批量结果汇总随完成页关闭作废，下一张按单图口径走。
+        batchSummary = nil
+        resultExportBaseName = nil
+        currentBatchHistoryIds = []
         step = 0
     }
 
@@ -1190,8 +1420,11 @@ final class MapArtStore: ObservableObject {
         } ?? false
         // 换了存档：旧完成页/导出/pending 都作废，
         // 不能再拿旧导出保存（导出文件本身保留）。
+        // 批量队列保留（图片与存档无关），批量 pending 是写进
+        // 旧副本的，随旧副本一起作废。
         invalidateResult()
         clearPending()
+        clearBatchPending()
         if loaded.archiveFailed {
             noticeMessage = "存档已打开，但没能归档到应用文件区；"
                 + "下次还要从原位置打开它。"
@@ -1587,6 +1820,12 @@ final class MapArtStore: ObservableObject {
 
     func doImport() {
         guard busyMessage == nil else { return }
+        // 批量已写入只差打包时先重打包批量：单图导入打包会把
+        // 批量成果一并带上、批量历史却没记，口径会乱。
+        if hasBatchPendingPack {
+            errorMessage = "上一批已经写入存档副本、只差打包，先点批量队列里的「重新打包（批量）」，再导入这一张。"
+            return
+        }
         // 连导第二次也要重新弹完成页；导出格式/写法重置为
         // 跟随本次导入格式 + 另外导出，清跨次残留。
         step = 0
@@ -1653,6 +1892,10 @@ final class MapArtStore: ObservableObject {
         injectedFormat = nil
         result = nil
         resultSnapshot = nil
+        // 单图结果取代批量汇总（校验都过了才清，失败不误伤）。
+        batchSummary = nil
+        resultExportBaseName = nil
+        currentBatchHistoryIds = []
         copied = false
         exportSaved = false
         shared = false
@@ -1750,19 +1993,7 @@ final class MapArtStore: ObservableObject {
             } catch let failure as PendingPackFailure {
                 templateNames.insert(normalizedTemplate)
                 setPending(result: failure.result, key: key)
-                let reason: String
-                if let zipError = failure.underlying
-                    as? ZipArchive.ZipError {
-                    reason = zipError.message == "已取消"
-                        ? "打包被取消了" : zipError.message
-                } else if (failure.underlying as NSError).domain
-                    == NSCocoaErrorDomain
-                    && (failure.underlying as NSError).code
-                        == NSFileWriteOutOfSpaceError {
-                    reason = "存储空间不足"
-                } else {
-                    reason = "打包失败"
-                }
+                let reason = Self.packFailureReason(failure.underlying)
                 errorMessage = "地图画已经写入存档副本，但新存档没打包出来（\(reason)）。"
                     + "不要改设置，再点一次「导入生成」只会重新打包；"
                     + "改了设置或换了图，就换个模板名再导入（这次的也会一起带上），"
@@ -2034,6 +2265,16 @@ final class MapArtStore: ObservableObject {
     /// 复制实际写入的模板名（不是输入框里可能改过的原文）；
     /// 无结果不复制、更不冒充已复制。
     func copyTemplateName() {
+        // 批量结果复制全部成功模板名（一行一个）。
+        if let summary = batchSummary, summary.successCount > 0,
+           result != nil {
+            UIPasteboard.general.string = summary.successEntries
+                .compactMap(\.templateName).joined(separator: "\n")
+            copied = true
+            noticeMessage = "已复制全部 \(summary.successCount) 个模板名"
+            Haptics.success()
+            return
+        }
         // 未导入时复制输入框里的模板名（界面注明），
         // 已导入复制实际写入的名字。
         UIPasteboard.general.string = result?.templateName
@@ -2121,6 +2362,634 @@ final class MapArtStore: ObservableObject {
         }
     }
 
+    // MARK: 批量队列（添加多张图片 / 逐张导入 / 只打包一次）
+    //
+    // 口径（与安卓同）：上限 20；共用点「批量导入生成」那一刻的
+    // 拼图设置快照（宽高/画质/适配/边色/背板/背包预置）；每图
+    // 画名取文件名去扩展名清洗、模板名 mapart:<画名>，与存档
+    // 已有及队列内撞名自动 -2/-3；背包预置结构名跟随时随各
+    // 模板，手填时同样加后缀防撞；逐张顺序处理（解码→拼图→
+    // 切块→引擎写同一副本），单张失败记原因继续，取消停剩余
+    // 标已取消；成功 ≥1 只打包一次（导出基底：成功多张
+    // 「批量N张」、只成功一张用该画名）；全失败不打包、错误
+    // 清单呈现、失败项留队列可重试；成功项移出队列；打包失败
+    // 进批量 pending，只重打包不重复写引擎（单图 pending 不动，
+    // 两者互相拦截推进，免得打包把对方成果带上却没记历史）。
+
+    private func clearBatchPending() {
+        batchPending = nil
+        hasBatchPendingPack = false
+    }
+
+    /// 打包失败原因人话（单图/批量 pending 共用）。
+    private nonisolated static func packFailureReason(
+        _ error: Error) -> String {
+        if let zipError = error as? ZipArchive.ZipError {
+            return zipError.message == "已取消"
+                ? "打包被取消了" : zipError.message
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain
+            && nsError.code == NSFileWriteOutOfSpaceError {
+            return "存储空间不足"
+        }
+        return "打包失败"
+    }
+
+    private nonisolated static func batchStagingDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("mapart-batch-queue",
+                                    isDirectory: true)
+    }
+
+    /// 把一批候选图暂存进队列：超上限截断、暂存/读图失败都
+    /// 计数明说，不静默丢。stage(index, dest) 把第 index 张写到
+    /// 暂存位置（文件复制 / 相册数据落盘）；extraFailed 是选择
+    /// 器阶段已读不出来的张数，一并明说。
+    private func stageBatchItems(
+        names: [String], extraFailed: Int,
+        stage: (Int, URL) throws -> Void) {
+        guard !names.isEmpty || extraFailed > 0 else { return }
+        let accepted = min(batchQueueRemainingCapacity, names.count)
+        let dropped = names.count - accepted
+        var added = 0
+        var failed = extraFailed
+        let dir = Self.batchStagingDirectory()
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        for index in 0..<accepted {
+            let name = names[index]
+            let ext = (name as NSString).pathExtension
+            let dest = dir.appendingPathComponent(
+                ext.isEmpty ? UUID().uuidString
+                    : "\(UUID().uuidString).\(ext)")
+            do {
+                try stage(index, dest)
+                batchQueue.append(BatchQueueItem(
+                    id: UUID(), fileName: name, fileURL: dest))
+                added += 1
+            } catch {
+                try? FileManager.default.removeItem(at: dest)
+                failed += 1
+            }
+        }
+        var parts: [String] = []
+        if added > 0 {
+            parts.append("已加入批量队列 \(added) 张"
+                + "（队列 \(batchQueue.count)/\(Self.batchQueueLimit)）")
+        }
+        if dropped > 0 {
+            parts.append("超出上限 \(Self.batchQueueLimit) 张的 "
+                + "\(dropped) 张没加入")
+        }
+        if failed > 0 {
+            parts.append("\(failed) 张读不出来没加入")
+        }
+        if dropped > 0 || failed > 0 || added == 0 {
+            errorMessage = parts.joined(separator: "；") + "。"
+        } else {
+            noticeMessage = parts.joined(separator: "；")
+        }
+    }
+
+    /// 文件多选入队（消费式：urls 无论成败都会被删）。
+    func enqueueBatchFiles(_ urls: [URL]) {
+        defer {
+            for url in urls {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        guard busyMessage == nil else {
+            errorMessage = "正在处理中，这些图片没加入队列，等它完成再添加"
+            return
+        }
+        stageBatchItems(names: urls.map(\.lastPathComponent),
+                        extraFailed: 0) { index, dest in
+            try FileManager.default.copyItem(at: urls[index], to: dest)
+        }
+    }
+
+    /// 相册多选入队（读图忙碌由 photoLoadStarted 占，这里还）。
+    func enqueueBatchPhotos(
+        _ photos: [(data: Data, name: String)], failedCount: Int) {
+        let owner = photoOp
+        photoOp = nil
+        defer { if let owner { endBusy(owner) } }
+        guard owner != nil || busyMessage == nil else {
+            errorMessage = "正在处理中，这些图片没加入队列，等它完成再添加"
+            return
+        }
+        stageBatchItems(names: photos.map { $0.name },
+                        extraFailed: failedCount) { index, dest in
+            try photos[index].data.write(to: dest, options: .atomic)
+        }
+    }
+
+    func batchPhotoLoadFailed() {
+        if let op = photoOp {
+            endBusy(op)
+            photoOp = nil
+        }
+        errorMessage = "这些图片读不出来，换几张试试"
+    }
+
+    /// 队列单删 / 清空（忙碌时禁用，界面同步置灰）。
+    func removeBatchItem(_ item: BatchQueueItem) {
+        guard busyMessage == nil else { return }
+        batchQueue.removeAll { $0.id == item.id }
+        try? FileManager.default.removeItem(at: item.fileURL)
+    }
+
+    func clearBatchQueue() {
+        guard busyMessage == nil else { return }
+        for item in batchQueue {
+            try? FileManager.default.removeItem(at: item.fileURL)
+        }
+        batchQueue = []
+    }
+
+    private func setBatchStatus(_ id: UUID,
+                                _ status: BatchItemStatus) {
+        if let index = batchQueue.firstIndex(where: { $0.id == id }) {
+            batchQueue[index].status = status
+        }
+    }
+
+    /// 从相册多选添加（selectionLimit = 上限 - 当前队列数）。
+    @discardableResult
+    func presentBatchPhotoPicker() -> Bool {
+        guard busyMessage == nil else {
+            errorMessage = "正在处理中，等它完成再添加图片"
+            return false
+        }
+        guard batchQueueRemainingCapacity > 0 else {
+            errorMessage = "批量队列已满（\(Self.batchQueueLimit) 张），"
+                + "先导入或删掉几张再添加。"
+            return false
+        }
+        let presented = PickerPresenter.presentBatchPhotoPicker(
+            limit: batchQueueRemainingCapacity,
+            onItems: { [weak self] items, failed in
+                self?.enqueueBatchPhotos(items, failedCount: failed)
+            },
+            onError: { [weak self] in self?.batchPhotoLoadFailed() },
+            onStarted: { [weak self] in self?.photoLoadStarted() })
+        if !presented { errorMessage = "选择器没打开，稍后再试一次" }
+        return presented
+    }
+
+    /// 从文件多选添加（allowsMultipleSelection，超限截断明说）。
+    @discardableResult
+    func presentBatchImageFilePicker() -> Bool {
+        guard busyMessage == nil else {
+            errorMessage = "正在处理中，等它完成再添加图片"
+            return false
+        }
+        guard batchQueueRemainingCapacity > 0 else {
+            errorMessage = "批量队列已满（\(Self.batchQueueLimit) 张），"
+                + "先导入或删掉几张再添加。"
+            return false
+        }
+        let presented = PickerPresenter.presentBatchImageFilePicker(
+            onPick: { [weak self] urls in
+                self?.enqueueBatchFiles(urls)
+            })
+        if !presented { errorMessage = "选择器没打开，稍后再试一次" }
+        return presented
+    }
+
+    /// 进度前缀包装：第 i/N 张「画名」· 引擎阶段文案。
+    private func installBatchProgress(_ adapter: ProgressAdapter,
+                                      label: BatchProgressLabel) {
+        adapter.onUpdate = { [weak self, weak adapter] text in
+            let prefix = label.value
+            Task { @MainActor in
+                guard let self, self.currentProgress === adapter,
+                      self.busyMessage != nil else { return }
+                self.busyMessage = prefix.isEmpty
+                    ? text : "\(prefix) · \(text)"
+            }
+        }
+    }
+
+    /// 批量导入生成（N 张）：需已打开存档，逐张顺序处理，
+    /// 成功 ≥1 只打包一次。
+    func doBatchImport() {
+        guard busyMessage == nil else { return }
+        if hasBatchPendingPack {
+            errorMessage = "上一批已经写入存档副本、只差打包，先点「重新打包（批量）」，不会重复写入。"
+            return
+        }
+        if hasPendingPack {
+            errorMessage = "上一张已经写入存档副本、只差打包，先点「导入生成」只重新打包，再批量导入。"
+            return
+        }
+        guard !rotating else {
+            errorMessage = "正在旋转图片，等一下再批量导入"
+            return
+        }
+        guard let root = worldRoot else {
+            errorMessage = "还差一步：先打开存档"
+            return
+        }
+        guard !batchQueue.isEmpty else {
+            errorMessage = "批量队列是空的，先添加多张图片"
+            return
+        }
+        if let nameError = presetStructureNameError {
+            errorMessage = nameError
+            return
+        }
+        if packEntryCount > 65_535
+            || packTotalBytes >= 4_294_967_295 {
+            errorMessage = "这个存档太大了（文件数或体积超限），暂时打包不了，换个小一点的存档试试"
+            return
+        }
+        step = 0
+        if let importFormat { exportFormat = importFormat }
+        writeMode = .exportCopy
+        restoredBackup = false
+        // 共用设置快照定格。
+        let settings = BatchSettings(
+            gridW: gridW, gridH: gridH, quantBits: quantBits,
+            adapt: adapt, borderChoice: borderChoice,
+            backing: backing, presetEnabled: presetEnabled,
+            presetBlockId: presetBlockId, presetSlot: presetSlot,
+            presetCount: presetCount,
+            presetStructureName: presetStructureName,
+            presetFollowsTemplate: presetStructureFollowsTemplate)
+        // 逐项规划画名/模板名/结构名：与存档已有及队列内撞名
+        // 自动 -2/-3；结构名跟随时传空（引擎用各模板名），
+        // 手填时同样加后缀防撞。
+        var taken = templateNames
+        var usedStructureNames: Set<String> = []
+        var planned: [PlannedBatchItem] = []
+        for item in batchQueue {
+            let base = MapArtNaming.batchArtName(
+                fileName: item.fileName)
+            let art = MapArtNaming.uniquifiedBatchArtName(
+                base: base, takenTemplates: taken)
+            let template = "mapart:\(art)"
+            taken.insert(template)
+            let handName = settings.presetStructureName
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let structureName: String
+            if settings.presetFollowsTemplate || handName.isEmpty {
+                structureName = ""
+            } else {
+                structureName = MapArtNaming.uniquifiedStructureName(
+                    base: handName,
+                    taken: taken.union(usedStructureNames))
+                usedStructureNames.insert(structureName)
+            }
+            planned.append(PlannedBatchItem(
+                item: item, artName: art, templateName: template,
+                structureName: structureName))
+        }
+        for plan in planned { setBatchStatus(plan.item.id, .pending) }
+        // 旧结果作废（与单图导入同口径）。
+        outputURL = nil
+        outputFormat = nil
+        exportMessage = nil
+        exportError = nil
+        injectedFormat = nil
+        result = nil
+        resultSnapshot = nil
+        batchSummary = nil
+        resultExportBaseName = nil
+        currentBatchHistoryIds = []
+        copied = false
+        exportSaved = false
+        shared = false
+        let zipRoot = workDir ?? root
+        let prefix = workDir == nil ? zipPrefix : ""
+        let format = exportFormat
+        let keySnapshot = cryptoKey
+        let owner = beginBusy(
+            "批量导入生成（\(planned.count) 张）…", cancellable: true)
+        beginBgTask(owner: owner)
+        let adapter = makeProgress()
+        let label = BatchProgressLabel()
+        installBatchProgress(adapter, label: label)
+        Task {
+            await runBatchImport(
+                planned: planned, settings: settings, root: root,
+                zipRoot: zipRoot, prefix: prefix, format: format,
+                keySnapshot: keySnapshot, adapter: adapter,
+                label: label)
+            endBusy(owner)
+            endBgTask(owner: owner)
+        }
+    }
+
+    private func runBatchImport(
+        planned: [PlannedBatchItem], settings: BatchSettings,
+        root: URL, zipRoot: URL, prefix: String,
+        format: SaveFormat, keySnapshot: [UInt8]?,
+        adapter: ProgressAdapter, label: BatchProgressLabel) async {
+        // 写入前预检（与单图同）：加密导出先验明文、打包上限
+        // 先核实际目录；不过整批不写、队列保持待处理。
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                if format.isEncrypted {
+                    try SaveCrypto.validatePlainForEncryption(
+                        dbDir: root.appendingPathComponent(
+                            "db", isDirectory: true),
+                        worldRoot: root)
+                }
+                try ZipArchive.checkPackable(root: zipRoot,
+                                             prefix: prefix)
+            }.value
+        } catch {
+            reportError(error,
+                        fallback: "批量导入失败，原存档没有被修改")
+            return
+        }
+        let w = settings.gridW, h = settings.gridH
+        let quant = settings.quantBits
+        let adaptMode = settings.adapt
+        let borderChoice = settings.borderChoice
+        let backingMode = settings.backing
+        let presetEnabled = settings.presetEnabled
+        let presetBlockId = settings.presetBlockId
+        let presetSlot = settings.presetSlot
+        let presetCount = settings.presetCount
+        let cap = max(2048, max(w, h) * 256)
+        var entries: [BatchResultEntry] = []
+        var written: [BatchWrittenItem] = []
+        var cancelled = false
+        for (index, plan) in planned.enumerated() {
+            if adapter.isCancelled() { cancelled = true }
+            if cancelled {
+                setBatchStatus(plan.item.id, .cancelled)
+                entries.append(BatchResultEntry(
+                    id: plan.item.id, fileName: plan.item.fileName,
+                    artName: plan.artName, templateName: nil,
+                    failureReason: "已取消"))
+                continue
+            }
+            setBatchStatus(plan.item.id, .processing)
+            label.value = "第 \(index + 1)/\(planned.count) 张"
+                + "「\(plan.artName)」"
+            busyMessage = label.value + " 正在处理…"
+            let fileURL = plan.item.fileURL
+            let artName = plan.artName
+            let templateName = plan.templateName
+            let structureName = plan.structureName
+            do {
+                let itemResult = try await Task.detached(
+                    priority: .userInitiated
+                ) { () throws -> MapArtEngine.Result in
+                    // 同单图链：解码（降采样+EXIF 校正）→拼图
+                    // （裁剪/留边边色/拉伸）→切块→引擎写副本。
+                    let decoded = try ImageProcessing.decode(
+                        url: fileURL, maxPixelSize: cap)
+                    let borderColor: (r: UInt8, g: UInt8, b: UInt8)
+                    switch borderChoice {
+                    case 1: borderColor = (0, 0, 0)
+                    case 2: borderColor = (255, 255, 255)
+                    default:
+                        borderColor = ImageProcessing
+                            .averageEdgeColor(src: decoded)
+                    }
+                    guard let processed = ImageProcessing.process(
+                        src: decoded, width: w, height: h,
+                        adapt: adaptMode, borderColor: borderColor)
+                    else {
+                        throw ImageProcessing.ImageError(
+                            message: "拼图生成失败，换一张图片试试")
+                    }
+                    let tiles = ImageProcessing.tiles(
+                        of: processed, width: w, height: h)
+                    guard tiles.count == w * h else {
+                        throw ImageProcessing.ImageError(
+                            message: "拼图生成失败，换一张图片试试")
+                    }
+                    let preset = MapArtEngine.InventoryPreset(
+                        enabled: presetEnabled, blockId: presetBlockId,
+                        slot: presetSlot, count: presetCount,
+                        structureName: structureName)
+                    let options = MapArtEngine.Options(
+                        width: w, height: h, quantBits: quant,
+                        templateName: templateName, artName: artName,
+                        backing: backingMode,
+                        inventoryPreset: preset)
+                    return try MapArtEngine.importTiles(
+                        dbDir: root.appendingPathComponent("db"),
+                        tiles: tiles, options: options,
+                        progress: adapter)
+                }.value
+                templateNames.insert(templateName)
+                setBatchStatus(plan.item.id, .succeeded)
+                written.append(BatchWrittenItem(
+                    itemId: plan.item.id, artName: artName,
+                    templateName: templateName,
+                    structureName: structureName, result: itemResult))
+                entries.append(BatchResultEntry(
+                    id: plan.item.id, fileName: plan.item.fileName,
+                    artName: artName, templateName: templateName,
+                    failureReason: nil))
+            } catch {
+                // friendlyMessage 为 nil 是用户取消：本张标已取消，
+                // 剩余一并停；其余失败记原因继续下一张。
+                if let message = friendlyMessage(
+                    for: error, fallback: "导入失败") {
+                    setBatchStatus(plan.item.id, .failed(message))
+                    entries.append(BatchResultEntry(
+                        id: plan.item.id,
+                        fileName: plan.item.fileName,
+                        artName: artName, templateName: nil,
+                        failureReason: message))
+                } else {
+                    cancelled = true
+                    setBatchStatus(plan.item.id, .cancelled)
+                    entries.append(BatchResultEntry(
+                        id: plan.item.id,
+                        fileName: plan.item.fileName,
+                        artName: artName, templateName: nil,
+                        failureReason: "已取消"))
+                }
+            }
+        }
+        let summary = BatchResultSummary(entries: entries)
+        batchSummary = summary
+        // 成功项移出队列（暂存文件删掉），失败/已取消留队列重试。
+        let successIds = Set(written.map(\.itemId))
+        for item in batchQueue where successIds.contains(item.id) {
+            try? FileManager.default.removeItem(at: item.fileURL)
+        }
+        batchQueue.removeAll { successIds.contains($0.id) }
+        guard !written.isEmpty else {
+            // 全失败/全取消：不打包，错误清单呈现。
+            errorMessage = Self.batchAllFailedMessage(summary)
+            return
+        }
+        // 导出基底：成功多张「批量N张」，只成功一张用该画名。
+        let exportBase = written.count > 1
+            ? "批量\(written.count)张" : written[0].artName
+        let aggregate = MapArtEngine.Result(
+            dbDeltaBytes: written.reduce(0) {
+                $0 + $1.result.dbDeltaBytes
+            },
+            newMapCount: written.reduce(0) {
+                $0 + $1.result.newMapCount
+            },
+            reusedMapCount: written.reduce(0) {
+                $0 + $1.result.reusedMapCount
+            },
+            templateName: written[0].templateName,
+            inventoryPreset: written[written.count - 1]
+                .result.inventoryPreset)
+        let snapshot = ImportSnapshot(
+            artName: written[0].artName, gridW: w, gridH: h,
+            backing: backingMode, estimate: -1)
+        let drafts = written.map { item in
+            ImportHistoryEntry(
+                templateName: item.templateName, artName: item.artName,
+                gridW: w, gridH: h, quantBits: quant,
+                adaptRaw: adaptMode.rawValue,
+                borderChoice: borderChoice,
+                backingIndex: backingMode == .quartz ? 1
+                    : (backingMode == .none ? 2 : 0),
+                exportFormatRaw: format.rawValue, outputPath: nil,
+                outputName: "", injectedFormatRaw: nil,
+                presetEnabled: presetEnabled,
+                presetBlockId: presetBlockId, presetSlot: presetSlot,
+                presetCount: presetCount,
+                presetStructureName: settings.presetFollowsTemplate
+                    ? settings.presetStructureName : item.structureName,
+                presetStructureFollowsTemplate:
+                    settings.presetFollowsTemplate)
+        }
+        let pending = BatchPendingPack(
+            summary: summary, aggregate: aggregate,
+            snapshot: snapshot, exportBaseName: exportBase,
+            historyDrafts: drafts)
+        resultExportBaseName = exportBase
+        // 只打包一次。打包用新进度适配器：逐张阶段的取消不能
+        // 连带把成功成果的打包也取消掉；打包本身仍可取消，
+        // 取消/失败进批量 pending 只重打包。
+        label.value = "批量打包（成功 \(written.count) 张）"
+        busyMessage = "正在打包新存档（成功 \(written.count) 张）…"
+        let packAdapter = makeProgress()
+        installBatchProgress(packAdapter, label: label)
+        let outName = format.outputFileName(
+            base: MapArtNaming.sanitizeFileBase(exportBase))
+        do {
+            let out = try await Task.detached(
+                priority: .userInitiated) {
+                try Self.packOutput(
+                    zipRoot: zipRoot, prefix: prefix,
+                    worldRoot: root, format: format,
+                    key: keySnapshot, outName: outName,
+                    adapter: packAdapter)
+            }.value
+            finalizeBatchPack(pending, outURL: out, format: format)
+        } catch {
+            batchPending = pending
+            hasBatchPendingPack = true
+            let failedNote = summary.failureCount > 0
+                ? "失败的 \(summary.failureCount) 张还在队列里可重试；"
+                : ""
+            errorMessage = "批量已写入 \(written.count) 张，但新存档没打包出来"
+                + "（\(Self.packFailureReason(error))）。"
+                + failedNote
+                + "点批量队列里的「重新打包（批量）」只重新打包，不会重复写入。"
+        }
+    }
+
+    /// 全失败错误清单（前 5 项 + 总数，详情在队列每项状态）。
+    private nonisolated static func batchAllFailedMessage(
+        _ summary: BatchResultSummary) -> String {
+        var lines = ["批量导入没有成功的（共 \(summary.entries.count) 张），"
+            + "没有打包。失败项还在队列里，改好后可重试："]
+        for entry in summary.failureEntries.prefix(5) {
+            lines.append("「\(entry.artName)」："
+                + (entry.failureReason ?? "失败"))
+        }
+        if summary.failureCount > 5 {
+            lines.append("等共 \(summary.failureCount) 张失败，"
+                + "详情看批量队列每项状态。")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 批量 pending 只重打包：不重复写引擎。
+    func repackBatch() {
+        guard busyMessage == nil else { return }
+        guard let pending = batchPending, let root = worldRoot else {
+            errorMessage = "没有待重新打包的批量结果"
+            return
+        }
+        step = 0
+        writeMode = .exportCopy
+        restoredBackup = false
+        let zipRoot = workDir ?? root
+        let prefix = workDir == nil ? zipPrefix : ""
+        let format = exportFormat
+        let keySnapshot = cryptoKey
+        // 导出名用 pending 的批量基底（期间换图会清当前结果
+        // 基底，不能拿 plannedOutputName 冒充）。
+        let outName = format.outputFileName(
+            base: MapArtNaming.sanitizeFileBase(pending.exportBaseName))
+        let owner = beginBusy(
+            "正在打包新存档（批量成功 \(pending.summary.successCount) 张）…",
+            cancellable: true)
+        beginBgTask(owner: owner)
+        let adapter = makeProgress()
+        let label = BatchProgressLabel()
+        label.value = "批量打包（成功 \(pending.summary.successCount) 张）"
+        installBatchProgress(adapter, label: label)
+        Task {
+            do {
+                let out = try await Task.detached(
+                    priority: .userInitiated) {
+                    try Self.packOutput(
+                        zipRoot: zipRoot, prefix: prefix,
+                        worldRoot: root, format: format,
+                        key: keySnapshot, outName: outName,
+                        adapter: adapter)
+                }.value
+                finalizeBatchPack(pending, outURL: out, format: format)
+            } catch {
+                errorMessage = "批量成果还在存档副本里，但新存档没打包出来"
+                    + "（\(Self.packFailureReason(error))）。"
+                    + "再点「重新打包（批量）」只重新打包，不会重复写入。"
+            }
+            endBusy(owner)
+            endBgTask(owner: owner)
+        }
+    }
+
+    /// 批量打包成功收尾：聚合结果进完成页、每张成功各记一条
+    /// 历史（上限 50）、成功 X·失败 Y 清单在 batchSummary。
+    private func finalizeBatchPack(_ pending: BatchPendingPack,
+                                   outURL: URL, format: SaveFormat) {
+        result = pending.aggregate
+        outputURL = outURL
+        outputFormat = format
+        resultSnapshot = pending.snapshot
+        batchSummary = pending.summary
+        resultExportBaseName = pending.exportBaseName
+        clearBatchPending()
+        copied = false
+        exportSaved = false
+        shared = false
+        var drafts = pending.historyDrafts
+        for index in drafts.indices {
+            drafts[index].exportFormatRaw = format.rawValue
+            drafts[index].outputPath = outURL.path
+            drafts[index].outputName = outURL.lastPathComponent
+        }
+        // 倒序插入：历史列表里本批顺序与队列一致。
+        for draft in drafts.reversed() {
+            recordImportHistory(entry: draft, makeCurrent: false)
+        }
+        currentBatchHistoryIds = drafts.map(\.id)
+        currentHistoryId = drafts.last?.id
+        step = 2
+    }
+
     // MARK: 重置 / 清空
 
     /// 重置拼图设置：尺寸/画质/适配/边色/背板/双命名/背包预置
@@ -2189,6 +3058,15 @@ final class MapArtStore: ObservableObject {
         exportSaved = false
         shared = false
         clearPending()
+        // 批量队列/pending/汇总一并清（暂存文件删掉）。
+        clearBatchPending()
+        batchSummary = nil
+        resultExportBaseName = nil
+        currentBatchHistoryIds = []
+        for item in batchQueue {
+            try? FileManager.default.removeItem(at: item.fileURL)
+        }
+        batchQueue = []
         step = 0
         refreshPreview()
         if let oldWorkDir {

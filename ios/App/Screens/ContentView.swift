@@ -75,6 +75,12 @@ struct ContentView: View {
                       chooseImageFromLibrary: chooseImageFromLibrary,
                       choosePhoto: choosePhoto,
                       chooseImageFile: chooseImageFile,
+                      addBatchPhotos: {
+                          _ = store.presentBatchPhotoPicker()
+                      },
+                      addBatchFiles: {
+                          _ = store.presentBatchImageFilePicker()
+                      },
                       saveCopy: saveCopy,
                       saveCopyToFilesApp: saveCopyToFilesApp,
                       shareOutput: shareOutput,
@@ -516,6 +522,17 @@ struct ContentView: View {
             }
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(!store.canImport)
+            Button { store.doBatchImport() } label: {
+                Label("批量导入生成（\(store.batchQueue.count) 张）",
+                      systemImage: "photo.on.rectangle.angled")
+            }
+            .disabled(!store.canBatchImport)
+            if store.hasBatchPendingPack {
+                Button { store.repackBatch() } label: {
+                    Label("重新打包（批量）", systemImage: "shippingbox")
+                }
+                .disabled(store.busyMessage != nil)
+            }
             Button { sheet = .done } label: {
                 Label("查看导入结果", systemImage: "checkmark.circle")
             }

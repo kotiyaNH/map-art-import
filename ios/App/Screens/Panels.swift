@@ -54,6 +54,9 @@ struct ProjectPanel: View {
                     treeChild("画名  \(store.effectiveArtName) \(ScreenLabels.numberingRange(w: store.gridW, h: store.gridH))")
                 }
                 Divider().overlay(ink.border)
+                BatchQueuePanel(store: store, ink: ink,
+                                actions: actions)
+                Divider().overlay(ink.border)
                 Text("图层 / 地图块")
                     .font(.system(size: UiSize.small).weight(.semibold))
                     .foregroundStyle(ink.secondary)
@@ -320,6 +323,27 @@ struct PropertyPanel: View {
                                             border: .clear,
                                             fillWidth: true))
                 .disabled(!store.canImport)
+                if !store.batchQueue.isEmpty
+                    || store.hasBatchPendingPack {
+                    if store.hasBatchPendingPack {
+                        Button { store.repackBatch() } label: {
+                            Label("重新打包（批量）",
+                                  systemImage: "shippingbox")
+                        }
+                        .buttonStyle(ProButtonStyle(
+                            background: ink.primary, foreground: .white,
+                            border: .clear, fillWidth: true))
+                        .disabled(store.busyMessage != nil)
+                    }
+                    Button { store.doBatchImport() } label: {
+                        Label("批量导入生成（\(store.batchQueue.count) 张）",
+                              systemImage: "photo.on.rectangle.angled")
+                    }
+                    .buttonStyle(ProButtonStyle(
+                        background: ink.toolbarBg, foreground: .primary,
+                        border: ink.border, fillWidth: true))
+                    .disabled(!store.canBatchImport)
+                }
                 Button { actions.saveCopy() } label: {
                     Label(store.exportSaved ? "已保存副本（可再保存）" : "保存副本",
                           systemImage: "square.and.arrow.down")

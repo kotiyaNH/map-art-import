@@ -178,6 +178,18 @@ struct PhoneMoreMenu: View {
                     Label("导入生成", systemImage: "square.grid.3x3.fill")
                 }
                 .disabled(!store.canImport)
+                Button { store.doBatchImport() } label: {
+                    Label("批量导入生成（\(store.batchQueue.count) 张）",
+                          systemImage: "photo.on.rectangle.angled")
+                }
+                .disabled(!store.canBatchImport)
+                if store.hasBatchPendingPack {
+                    Button { store.repackBatch() } label: {
+                        Label("重新打包（批量）",
+                              systemImage: "shippingbox")
+                    }
+                    .disabled(store.busyMessage != nil)
+                }
                 Button { sheet = .done } label: {
                     Label("查看导入结果", systemImage: "checkmark.circle")
                 }
@@ -261,6 +273,8 @@ struct ProjectModulePage: View {
             List {
                 SaveModule(store: store, ink: ink, actions: actions)
                 ImageModule(store: store, ink: ink, actions: actions)
+                BatchQueueModule(store: store, ink: ink,
+                                 actions: actions)
                 OverviewModule(store: store, ink: ink)
                 Section("图层 / 地图块") {
                     TileGridView(store: store, ink: ink,
@@ -461,6 +475,29 @@ struct ImportModule: View {
                                             border: .clear,
                                             fillWidth: true))
                 .disabled(!store.canImport)
+            }
+            if !store.batchQueue.isEmpty || store.hasBatchPendingPack {
+                if store.hasBatchPendingPack {
+                    Button { store.repackBatch() } label: {
+                        Label("重新打包（批量）",
+                              systemImage: "shippingbox")
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                    .buttonStyle(ProButtonStyle(
+                        background: ink.primary, foreground: .white,
+                        border: .clear, fillWidth: true))
+                    .disabled(store.busyMessage != nil)
+                }
+                Button { store.doBatchImport() } label: {
+                    Label("批量导入生成（\(store.batchQueue.count) 张）",
+                          systemImage: "photo.on.rectangle.angled")
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
+                                            foreground: .primary,
+                                            border: ink.border,
+                                            fillWidth: true))
+                .disabled(!store.canBatchImport)
             }
         }
     }

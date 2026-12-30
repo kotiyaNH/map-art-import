@@ -13,6 +13,9 @@ struct ScreenActions {
     var chooseImageFromLibrary: () -> Void
     var choosePhoto: () -> Void
     var chooseImageFile: () -> Void
+    /// 批量队列添加：相册多选 / 文件多选（上限与明说在 store）。
+    var addBatchPhotos: () -> Void
+    var addBatchFiles: () -> Void
     var saveCopy: () -> Void
     var saveCopyToFilesApp: () -> Void
     var shareOutput: () -> Void
@@ -235,7 +238,8 @@ struct NameField: View {
     }
 }
 
-/// 选择图片三来源菜单项（菜单栏/工具栏/左面板/空画布共用）。
+/// 选择图片三来源菜单项（菜单栏/工具栏/左面板/空画布共用），
+/// 旁加批量入口「添加多张图片」（相册多选 / 文件多选进队列）。
 struct ImageSourceMenuItems: View {
     let actions: ScreenActions
 
@@ -249,6 +253,18 @@ struct ImageSourceMenuItems: View {
             }
             Button { actions.chooseImageFile() } label: {
                 Label("从文件选择", systemImage: "doc")
+            }
+            Divider()
+            Menu {
+                Button { actions.addBatchPhotos() } label: {
+                    Label("从相册多选", systemImage: "photo.on.rectangle")
+                }
+                Button { actions.addBatchFiles() } label: {
+                    Label("从文件多选", systemImage: "doc.on.doc")
+                }
+            } label: {
+                Label("添加多张图片",
+                      systemImage: "photo.on.rectangle.angled")
             }
         }
     }

@@ -29,6 +29,9 @@ struct DoneSheet: View {
                     copyUsageButton
                     warningCard
                     infoCard
+                    if let summary = store.batchSummary {
+                        batchCard(summary)
+                    }
                     exportCard
                     if isInjectMode { injectButton }
                     saveButton
@@ -152,15 +155,30 @@ struct DoneSheet: View {
                 .font(.system(size: UiSize.small).weight(.medium))
                 .foregroundStyle(ink.accent)
                 .multilineTextAlignment(.center)
-            Text("模板名（进游戏填这个）")
-                .font(.system(size: UiSize.small))
-                .foregroundStyle(ink.secondary)
-            Text(store.result?.templateName ?? store.normalizedTemplateName)
-                .font(.system(size: UiSize.title).weight(.bold))
-                .foregroundStyle(ink.accent)
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
-                .minimumScaleFactor(0.6)
+            if let summary = store.batchSummary {
+                Text("批量结果：成功 \(summary.successCount) · 失败 \(summary.failureCount)")
+                    .font(.system(size: UiSize.body).weight(.semibold))
+                    .multilineTextAlignment(.center)
+                Text("模板名（进游戏填这些）")
+                    .font(.system(size: UiSize.small))
+                    .foregroundStyle(ink.secondary)
+                Text(summary.successEntries
+                    .compactMap(\.templateName)
+                    .joined(separator: "\n"))
+                    .font(.system(size: UiSize.body).weight(.bold))
+                    .foregroundStyle(ink.accent)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("模板名（进游戏填这个）")
+                    .font(.system(size: UiSize.small))
+                    .foregroundStyle(ink.secondary)
+                Text(store.result?.templateName ?? store.normalizedTemplateName)
+                    .font(.system(size: UiSize.title).weight(.bold))
+                    .foregroundStyle(ink.accent)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.6)
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity)
@@ -170,7 +188,11 @@ struct DoneSheet: View {
 
     private var copyButton: some View {
         Button { store.copyTemplateName() } label: {
-            Label(store.copied ? "已复制模板名" : "复制模板名",
+            Label(store.copied
+                  ? (store.batchSummary != nil
+                     ? "已复制全部模板名" : "已复制模板名")
+                  : (store.batchSummary != nil
+                     ? "复制全部模板名" : "复制模板名"),
                   systemImage: store.copied ? "checkmark" : "doc.on.doc")
         }
         .buttonStyle(ProButtonStyle(background: ink.toolbarBg,
@@ -197,9 +219,16 @@ struct DoneSheet: View {
 
     private var infoCard: some View {
         VStack(spacing: 12) {
-            infoRow("地图画",
-                    "\(store.resultArtName) · \(store.resultGridW * store.resultGridH) 张"
-                    + "（\(ScreenLabels.numberingRange(w: store.resultGridW, h: store.resultGridH))）")
+            if let summary = store.batchSummary {
+                infoRow("地图画",
+                        "批量成功 \(summary.successCount) 张 · 每张 "
+                        + "\(store.resultGridW)×\(store.resultGridH) 块"
+                        + "（\(ScreenLabels.numberingRange(w: store.resultGridW, h: store.resultGridH))）")
+            } else {
+                infoRow("地图画",
+                        "\(store.resultArtName) · \(store.resultGridW * store.resultGridH) 张"
+                        + "（\(ScreenLabels.numberingRange(w: store.resultGridW, h: store.resultGridH))）")
+            }
             infoRow("背板", ScreenLabels.backing(store.resultBacking))
             if let result = store.result {
                 infoRow("上次实际增量",
@@ -220,6 +249,36 @@ struct DoneSheet: View {
         .padding(16)
         .background(ink.field,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    /// 批量逐项清单：成功给画名/模板名，失败给画名/原因
+    /// （失败项还在批量队列里可重试）。
+    private func batchCard(_ summary: BatchResultSummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("批量清单（成功 \(summary.successCount) · 失败 \(summary.failureCount)）")
+                .font(.system(size: UiSize.body).weight(.semibold))
+            ForEach(summary.entries) { entry in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("「\(entry.artName)」")
+                        .font(.system(size: UiSize.body).weight(.medium))
+                    if let templateName = entry.templateName {
+                        Text("模板名：\(templateName)")
+                            .font(.system(size: UiSize.small))
+                            .foregroundStyle(ink.accent)
+                    } else {
+                        Text("失败：\(entry.failureReason ?? "失败")（还在批量队列里可重试）")
+                            .font(.system(size: UiSize.small))
+                            .foregroundStyle(ink.danger)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ink.field,
+                    in: RoundedRectangle(cornerRadius: 16,
+                                         style: .continuous))
     }
 
     private func infoRow(_ key: String, _ value: String) -> some View {

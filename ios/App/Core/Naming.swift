@@ -117,6 +117,80 @@ enum MapArtNaming {
         normalizedTemplateName(lhs) == normalizedTemplateName(rhs)
     }
 
+    /// 批量队列每图画名：文件名去扩展名后清洗——空白与模板名
+    /// 名部非法字符（\ / : * ? " < > |）及控制符换 _，去首尾
+    /// 点/下划线，截到 118 码点（给 mapart: 前缀与 -2 后缀留
+    /// 位置，模板名总长 ≤128）；清洗后为空兜底「地图画」。
+    static func batchArtName(fileName: String) -> String {
+        let base = (fileName as NSString).deletingPathExtension
+        var cleaned = ""
+        for character in base {
+            if character.isWhitespace
+                || "\\/:*?\"<>|".contains(character)
+                || hasControlScalar(String(character)) {
+                cleaned.append("_")
+            } else {
+                cleaned.append(character)
+            }
+        }
+        var name = cleaned
+        while name.hasPrefix(".") || name.hasPrefix("_") {
+            name.removeFirst()
+        }
+        while name.hasSuffix(".") || name.hasSuffix("_") {
+            name.removeLast()
+        }
+        while name.unicodeScalars.count > 118 { name.removeLast() }
+        return name.isEmpty ? "地图画" : name
+    }
+
+    /// 批量画名防撞：模板名 mapart:<画名> 与存档已有模板及队列
+    /// 内已规划模板撞名时自动加 -2/-3… 后缀（画名与模板名同
+    /// 步带后缀），总长超 128 码点先截词干再加后缀。
+    static func uniquifiedBatchArtName(
+        base: String, takenTemplates: Set<String>) -> String {
+        func taken(_ art: String) -> Bool {
+            takenTemplates.contains {
+                templateNamesCollide($0, "mapart:\(art)")
+            }
+        }
+        if !taken(base) { return base }
+        var number = 2
+        while true {
+            let suffix = "-\(number)"
+            var stem = base
+            while stem.unicodeScalars.count + suffix.count > 121 {
+                stem.removeLast()
+            }
+            let candidate = stem + suffix
+            if !taken(candidate) { return candidate }
+            number += 1
+        }
+    }
+
+    /// 批量背包预置手填结构名防撞：与存档已有/队列内模板名及
+    /// 本批已用结构名撞名时同样加 -2/-3… 后缀（跟随模板名时
+    /// 不走这里，各图结构名就是各自模板名）。
+    static func uniquifiedStructureName(
+        base: String, taken: Set<String>) -> String {
+        func collides(_ name: String) -> Bool {
+            taken.contains { templateNamesCollide($0, name) }
+        }
+        if !collides(base) { return base }
+        var number = 2
+        while true {
+            let suffix = "-\(number)"
+            var stem = base
+            while stem.unicodeScalars.count + suffix.count
+                    > lengthLimit {
+                stem.removeLast()
+            }
+            let candidate = stem + suffix
+            if !collides(candidate) { return candidate }
+            number += 1
+        }
+    }
+
     /// 导出文件名清理：画名（无画名时存档名）去扩展、非法字符/控制符换 _、
     /// 去首尾点空白、截 60 字、空兜底「存档」。显示名可能带路径
     /// 分隔符和控制字符，不能直接拼进文件路径。

@@ -19,11 +19,15 @@ import UniformTypeIdentifiers
 private final class DocumentPickerDelegate: NSObject,
     UIDocumentPickerDelegate {
     var onPick: ((URL) -> Void)?
+    /// 批量多选回调（设了它就走多选，urls 原样全交调用方消费）。
+    var onPickMultiple: (([URL]) -> Void)?
     var onCancel: (() -> Void)?
 
     func documentPicker(_ controller: UIDocumentPickerViewController,
                         didPickDocumentsAt urls: [URL]) {
-        if let url = urls.first {
+        if let onPickMultiple {
+            if urls.isEmpty { onCancel?() } else { onPickMultiple(urls) }
+        } else if let url = urls.first {
             onPick?(url)
         } else {
             onCancel?()
@@ -41,6 +45,9 @@ private final class DocumentPickerDelegate: NSObject,
 private final class PhotoPickerDelegate: NSObject,
     PHPickerViewControllerDelegate {
     var onData: ((Data) -> Void)?
+    /// 批量多选回调：读出的图（数据 + 文件名，按选择顺序）与
+    /// 读不出来的张数；一张都读不出来走 onError。
+    var onBatchItems: (([(data: Data, name: String)], Int) -> Void)?
     var onError: (() -> Void)?
     var onStarted: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -61,6 +68,11 @@ private final class PhotoPickerDelegate: NSObject,
         // 不能提前 release，否则回调跟着 delegate 一起没了。
         let onData = self.onData
         let onError = self.onError
+        if let onBatchItems = self.onBatchItems {
+            loadBatch(results: results, onBatchItems: onBatchItems,
+                      onError: onError)
+            return
+        }
         provider.loadDataRepresentation(
             forTypeIdentifier: UTType.image.identifier) { data, _ in
             DispatchQueue.main.async {
@@ -70,6 +82,43 @@ private final class PhotoPickerDelegate: NSObject,
                 } else {
                     onError?()
                 }
+            }
+        }
+    }
+
+    /// 批量读图：并行读、按选择顺序回填，单张读不出来只计失败
+    /// 张数不拖垮整批；文件名取 suggestedName（无则「相册图片N」），
+    /// 批量画名就取它。
+    private func loadBatch(
+        results: [PHPickerResult],
+        onBatchItems: @escaping ([(data: Data, name: String)], Int) -> Void,
+        onError: (() -> Void)?) {
+        let lock = NSLock()
+        var slots: [(data: Data, name: String)?] =
+            Array(repeating: nil, count: results.count)
+        let group = DispatchGroup()
+        for (index, result) in results.enumerated() {
+            let provider = result.itemProvider
+            let name = provider.suggestedName
+                ?? "相册图片\(index + 1)"
+            group.enter()
+            provider.loadDataRepresentation(
+                forTypeIdentifier: UTType.image.identifier) { data, _ in
+                if let data {
+                    lock.lock()
+                    slots[index] = (data: data, name: name)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            PickerPresenter.release(self)
+            let items = slots.compactMap { $0 }
+            if items.isEmpty {
+                onError?()
+            } else {
+                onBatchItems(items, results.count - items.count)
             }
         }
     }
@@ -138,6 +187,20 @@ enum PickerPresenter {
         return true
     }
 
+    private static func presentDocumentPickerMultiple(
+        _ picker: UIDocumentPickerViewController,
+        onPickMultiple: @escaping ([URL]) -> Void,
+        onCancel: (() -> Void)?) -> Bool {
+        guard canPresent() else { return false }
+        let delegate = DocumentPickerDelegate()
+        delegate.onPickMultiple = onPickMultiple
+        delegate.onCancel = onCancel
+        picker.delegate = delegate
+        retained.append(delegate)
+        present(picker)
+        return true
+    }
+
     /// 选存档：类型放宽（zip + mcworld 动态类型 + .data 兜底，
     /// 保证 zip/.mcworld 不灰），asCopy 拿到副本，原存档不被修改，
     /// 也无需 security scope。返回 false 表示没弹出来，
@@ -167,6 +230,45 @@ enum PickerPresenter {
         picker.allowsMultipleSelection = false
         return presentDocumentPicker(picker, onPick: onPick,
                                      onCancel: onCancel)
+    }
+
+    /// 批量队列从文件多选图片（asCopy 副本，调用方用完负责删；
+    /// 超出队列上限的截断与明说在调用方）。
+    @discardableResult
+    static func presentBatchImageFilePicker(
+        onPick: @escaping ([URL]) -> Void,
+        onCancel: (() -> Void)? = nil) -> Bool {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.image], asCopy: true)
+        picker.allowsMultipleSelection = true
+        return presentDocumentPickerMultiple(picker,
+                                             onPickMultiple: onPick,
+                                             onCancel: onCancel)
+    }
+
+    /// 批量队列从相册多选图片：selectionLimit 由调用方按
+    /// 「队列上限 - 当前队列数」传入，不让用户选超了再静默丢。
+    @discardableResult
+    static func presentBatchPhotoPicker(
+        limit: Int,
+        onItems: @escaping ([(data: Data, name: String)], Int) -> Void,
+        onError: @escaping () -> Void,
+        onStarted: @escaping () -> Void,
+        onCancel: (() -> Void)? = nil) -> Bool {
+        guard canPresent() else { return false }
+        var configuration = PHPickerConfiguration(photoLibrary: .shared())
+        configuration.filter = .images
+        configuration.selectionLimit = max(1, limit)
+        let picker = PHPickerViewController(configuration: configuration)
+        let delegate = PhotoPickerDelegate()
+        delegate.onBatchItems = onItems
+        delegate.onError = onError
+        delegate.onStarted = onStarted
+        delegate.onCancel = onCancel
+        picker.delegate = delegate
+        retained.append(delegate)
+        present(picker)
+        return true
     }
 
     /// 从相册选图片（PHPicker 进程外选择，不需要相册权限弹窗）。

@@ -3436,8 +3436,30 @@ def crypto_tests(work_root):
             ("result.inventoryPreset.summary", "完成页预置结果")):
         check(needle in content_swift, "静态: " + label)
     check('MARKETING_VERSION: "2.0.1"' in project_yml
-          and 'CURRENT_PROJECT_VERSION: "31"' in project_yml,
-          "静态: 版本 v2.0.1 build 30")
+          and 'CURRENT_PROJECT_VERSION: "32"' in project_yml,
+          "静态: 版本 v2.0.1 build 32")
+    # build32 批次静态核对：批量多图队列（上限 20、多选入口、
+    # 逐张导入只打包一次、批量 pending 只重打包、完成页清单）。
+    for needle, label in (
+            ("batchQueueLimit = 20", "批量队列上限 20"),
+            ("添加多张图片", "批量添加入口"),
+            ("批量队列", "批量队列 UI"),
+            ("批量导入生成（", "批量导入生成钮带张数"),
+            ("func doBatchImport()", "批量执行入口"),
+            ("func repackBatch()", "批量 pending 只重打包入口"),
+            ("hasBatchPendingPack", "批量 pending 状态"),
+            ("allowsMultipleSelection = true", "文件多选"),
+            ("selectionLimit = max(1, limit)", "相册多选限额传参"),
+            ("batchQueueRemainingCapacity", "相册限额=上限-队列数"),
+            ("uniquifiedBatchArtName", "批量画名撞名后缀"),
+            ("uniquifiedStructureName", "批量结构名防撞后缀"),
+            ("struct BatchQueueModule", "手机批量队列模块"),
+            ("struct BatchQueuePanel", "平板批量队列面板"),
+            ("批量结果：成功", "完成页批量成功失败数"),
+            ("批量清单（成功", "完成页批量逐项清单"),
+            ("已复制全部", "复制全部模板名"),
+            ("批量\\(written.count)张", "导出基底批量N张")):
+        check(needle in content_swift, "静态: build32 " + label)
     # build30 批次静态核对：专注/横屏悬浮、受保护前缀、sheet 口径、
     # 忙碌禁用、预览过期、橙线节流、尺寸手动标记、注入格式比对、
     # tab 上提、浏览器缓存、分享说明、预设收藏、导入历史。

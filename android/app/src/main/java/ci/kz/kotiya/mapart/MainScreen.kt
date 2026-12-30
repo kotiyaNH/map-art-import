@@ -428,6 +428,7 @@ private fun MainScreen(
     var lastShareAt by remember { mutableLongStateOf(0L) }
     var showSaveSource by remember { mutableStateOf(false) }
     var showImageSource by remember { mutableStateOf(false) }
+    var showBatchSource by remember { mutableStateOf(false) }
     var showInjectConfirm by remember { mutableStateOf(false) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     // 来源偏好 0 未选 / 1 本应用对话框 / 2 系统选择器，prefs 保留
@@ -458,6 +459,14 @@ private fun MainScreen(
     var showHistory by remember { mutableStateOf(false) }
     // 当前完成页对应的历史条目 id：改格式重打包更新它，不新增
     var currentHistoryId by rememberSaveable { mutableLongStateOf(0L) }
+    // 批量队列（上限 20）：图片拷贝进缓存后入队，进程被杀不恢复
+    // 队列（缓存孤儿冷启动清掉）；batchOutcomes 是当前完成页的
+    // 批量清单（空=单图完成页）；batchPending 是已写副本待打包；
+    // batchHistoryIds 供改格式重打包同步更新本轮全部历史条目。
+    var batchQueue by remember { mutableStateOf<List<BatchQueueItem>>(emptyList()) }
+    var batchOutcomes by remember { mutableStateOf<List<BatchOutcome>>(emptyList()) }
+    var batchPending by remember { mutableStateOf<BatchPendingState?>(null) }
+    var batchHistoryIds by remember { mutableStateOf<List<Long>>(emptyList()) }
     // 面板滚动状态提升 saveable：切页/跨档/进程恢复不丢位置
     val leftScroll = rememberSaveable(saver = ScrollState.Saver) {
         ScrollState(0)
@@ -561,6 +570,14 @@ private fun MainScreen(
         // step 只认 0 主界面 / 2 完成页，其余恢复值一律归零
         if (step != 0 && step != 2) step = 0
         phoneTab = phoneTab.coerceIn(0, 3)
+        // 批量队列不做进程恢复：冷启动队列必空，缓存里上轮队列
+        // 图片是孤儿，清掉不堆积（本轮新加的图在此之后才入队）。
+        if (batchQueue.isEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                File(ctx.cacheDir, "batch-images").listFiles()
+                    ?.forEach { it.delete() }
+            }
+        }
         gridW = gridW.coerceIn(1, 16)
         gridH = gridH.coerceIn(1, 16)
         if (quantBits != 8 && quantBits != 5 && quantBits != 4) quantBits = 5
@@ -730,6 +747,11 @@ private fun MainScreen(
                 work.resultEstimate = -1L
                 work.pendingResult = null
                 work.pendingKey = null
+                // 换了存档副本：批量待打包/完成清单属于旧副本作废；
+                // 队列图片与存档无关保留，失败项可对新存档重试。
+                batchPending = null
+                batchOutcomes = emptyList()
+                batchHistoryIds = emptyList()
                 adopted = true
                 templateNames = info.templateNames.toList()
                 saveLabel = if (size > 0) {
@@ -791,6 +813,8 @@ private fun MainScreen(
                     // 换新图旧结果作废（旧导出文件保留可保存/分享）
                     work.result = null
                     work.resultEstimate = -1L
+                    batchOutcomes = emptyList()
+                    batchHistoryIds = emptyList()
                     exportSaved = false
                     sharedOpened = false
                     // 透明通道检测（采样）：透明处写入会变黑，画布说明提示
@@ -1112,6 +1136,13 @@ private fun MainScreen(
     // ---- 导入生成：定格设置→引擎写副本（pending 只重打包）→打包导出 ----
     fun doImport() {
         if (busy != null || rotating || pickerOpen) return
+        // 批量已写副本待打包时先重打包批量：单图导入会把批量
+        // 模板一起打包却丢了批量清单/历史，明说拦下不静默吞。
+        if (batchPending != null) {
+            error = "批量导入的地图画已写入存档副本、还没打包成功。" +
+                "先到属性页「批量队列」点重新打包，再做单图导入"
+            return
+        }
         val root = work.worldDir ?: return
         val unzipped = work.unzippedDir ?: return
         val p = processed ?: return
@@ -1235,6 +1266,9 @@ private fun MainScreen(
                     .take(IMPORT_HISTORY_MAX)
                 saveImportHistory(ctx, importHistory)
                 currentHistoryId = historyEntry.id
+                // 单图完成页不带批量清单
+                batchOutcomes = emptyList()
+                batchHistoryIds = emptyList()
                 step = 2
             } catch (e: CancellationException) {
                 throw e
@@ -1254,6 +1288,533 @@ private fun MainScreen(
                         "再点一次「导入生成」只会重新打包"
                 } else if (!isCancelError(e)) {
                     error = friendlyError(e, "导入失败，原存档没有被修改")
+                }
+            } finally {
+                endOp(op)
+            }
+        }
+    }
+
+    // ---- 批量导入：共用设置快照逐张写同一副本，只打包一次 ----
+    fun batchOutcomeLines(outcomes: List<BatchOutcome>): String =
+        outcomes.joinToString("\n") { o ->
+            if (o.success) {
+                "✓ ${o.artName}（${o.templateName}）"
+            } else {
+                "✗ ${o.artName}（${o.templateName}）：${o.reason}"
+            }
+        }
+
+    /** 批量打包成功后落完成页状态：聚合结果/清单/每张一条历史。 */
+    fun applyBatchPackSuccess(pending: BatchPendingState, out: File) {
+        val successes = pending.outcomes.filter { it.success }
+        val aggregate = MapArtEngine.Result()
+        aggregate.dbDeltaBytes = successes.sumOf { it.deltaBytes }
+        aggregate.newMapCount = successes.sumOf { it.newCount }
+        aggregate.reusedMapCount = successes.sumOf { it.reusedCount }
+        aggregate.templateName = successes.firstOrNull()?.templateName ?: ""
+        aggregate.presetApplied = successes.any { it.presetApplied }
+        aggregate.presetReport = successes
+            .mapNotNull { o ->
+                o.presetReport?.takeIf { it.isNotBlank() }
+                    ?.let { "${o.artName}：$it" }
+            }
+            .joinToString("\n").takeIf { it.isNotBlank() }
+        work.outputFile = out
+        work.outputFormat = pending.format
+        work.result = aggregate
+        work.resultTemplate = aggregate.templateName
+        // resultArt 存导出基底「批量N张」：改格式重打包文件名一致
+        work.resultArt = pending.exportBase
+        work.resultGridW = pending.gridW
+        work.resultGridH = pending.gridH
+        work.resultBacking = pending.backing
+        work.resultEstimate = -1L // 批量无单图预计，不冒充
+        // 单图 pending 若存在，其模板已随本次打包进导出，清掉
+        work.pendingResult = null
+        work.pendingKey = null
+        work.injected = false
+        restoredFlag = false
+        exportSaved = false
+        sharedOpened = false
+        destinationInject = false
+        copied = false
+        copiedUsage = false
+        batchPending = null
+        batchOutcomes = pending.outcomes
+        // 历史每张成功各一条（上限 50），id 逐张错开防同毫秒撞 id
+        val historyTime = System.currentTimeMillis()
+        val entries = successes.mapIndexed { idx, o ->
+            ImportHistoryEntry(
+                id = historyTime + idx,
+                time = historyTime,
+                templateName = o.templateName,
+                artName = o.artName,
+                gridW = pending.gridW,
+                gridH = pending.gridH,
+                quantBits = pending.quantBits,
+                adapt = pending.adapt,
+                borderChoice = pending.borderChoice,
+                backing = pending.backing,
+                saveName = work.saveName,
+                format = pending.format,
+                exportFileName = out.name,
+                deltaBytes = o.deltaBytes,
+                newCount = o.newCount,
+                reusedCount = o.reusedCount
+            )
+        }
+        importHistory = (entries + importHistory).take(IMPORT_HISTORY_MAX)
+        saveImportHistory(ctx, importHistory)
+        batchHistoryIds = entries.map { it.id }
+        currentHistoryId = entries.firstOrNull()?.id ?: 0L
+        step = 2
+    }
+
+    /** 成功项移出队列并删缓存；失败/已取消项留队列重试。 */
+    fun removeBatchSuccessItems(outcomes: List<BatchOutcome>) {
+        val successIds = outcomes.filter { it.success }
+            .map { it.itemId }.toSet()
+        if (successIds.isEmpty()) return
+        val removedFiles = batchQueue
+            .filter { it.id in successIds }.map { it.filePath }
+        batchQueue = batchQueue.filterNot { it.id in successIds }
+        scope.launch(Dispatchers.IO) {
+            removedFiles.forEach { File(it).delete() }
+        }
+    }
+
+    fun doBatchImport() {
+        if (busy != null || rotating || pickerOpen) return
+        // 已有批量待打包：批量按钮只重新打包，不重复写引擎
+        if (batchPending != null) {
+            repackBatchPending()
+            return
+        }
+        val root = work.worldDir
+        val unzipped = work.unzippedDir
+        if (root == null || unzipped == null) {
+            error = "批量导入需先打开存档，再点「批量导入生成」"
+            return
+        }
+        val items = batchQueue
+        if (items.isEmpty()) {
+            error = "批量队列是空的，先点「添加多张图片」选图"
+            return
+        }
+        if (presetStructureError != null) {
+            error = presetStructureError
+            return
+        }
+        // 共用设置快照：全队列同一套宽高/画质/适配/边色/背板/预置
+        val w = gridW
+        val h = gridH
+        val q = if (quantBits == 8 || quantBits == 4) quantBits else 5
+        val bk = backing
+        val adaptSnapshot = adapt
+        val borderSnapshot = borderChoice
+        val presetOn = presetEnabled
+        val presetBlock = presetBlockId
+        val presetSlotSnapshot = presetSlot
+        val presetCountSnapshot = presetCount
+        val presetFollowSnapshot = presetStructureFollow
+        val presetCustomSnapshot = presetStructureName
+        val formatSnapshot = work.sourceFormat
+        val cryptoKeySnapshot = work.cryptoKeyText
+        // 空间预检沿用单图口径：打包副本约一份存档 + 每张预计增量
+        val usable = ctx.filesDir.usableSpace
+        val needBytes = work.saveSize + maxOf(estimate, 0L) * items.size
+        if (usable in 1 until needBytes) {
+            error = "手机空间不够打包新存档，还差约 " +
+                fmtBytes(needBytes - usable) + "，清出一些空间再试"
+            return
+        }
+        // 每图画名取文件名清洗截断，模板 mapart:<画名>；与存档
+        // 已有模板及队列内撞名加 -2/-3，运行开始一次定格。
+        val takenArts = templateNames
+            .map { normalizeTemplateName(it) }
+            .filter { it.startsWith("mapart:") }
+            .map { it.removePrefix("mapart:") }
+            .toMutableSet()
+        val assignedArts = items.map { item ->
+            val art = dedupeWithSuffix(
+                batchArtName(item.displayName), takenArts
+            )
+            takenArts.add(art)
+            art
+        }
+        val assignedTemplates = assignedArts.map { "mapart:$it" }
+        // 预置结构名：跟随则随各模板；自定义则队列内撞名加后缀
+        // （也不与本轮其他模板同名，免得结构方块加载错墙）。
+        val assignedPresetNames = mutableSetOf<String>()
+        val presetNames = assignedTemplates.map { tpl ->
+            when {
+                !presetOn || presetFollowSnapshot ||
+                    presetCustomSnapshot.isBlank() -> tpl
+                else -> {
+                    val base = normalizeTemplateName(
+                        presetCustomSnapshot.trim()
+                    )
+                    val taken = assignedPresetNames +
+                        (assignedTemplates.toSet() - tpl)
+                    val name = dedupeWithSuffix(base, taken, maxLen = 128)
+                    assignedPresetNames.add(name)
+                    name
+                }
+            }
+        }
+        batchQueue = batchQueue.map { item ->
+            val idx = items.indexOfFirst { it.id == item.id }
+            if (idx >= 0) {
+                item.copy(
+                    status = BatchItemStatus.PENDING,
+                    artName = assignedArts[idx],
+                    templateName = assignedTemplates[idx],
+                    failure = ""
+                )
+            } else {
+                item
+            }
+        }
+        val op = beginOp(canCancel = true)
+        busy = "批量导入第 1/${items.size} 张「${assignedArts.first()}」…"
+        scope.launch {
+            val outcomes = mutableListOf<BatchOutcome>()
+            var cancelledRun = false
+            var packFile: File? = null
+            var packFailure: String? = null
+            var pendingState: BatchPendingState? = null
+            fun setItem(id: Long, update: (BatchQueueItem) -> BatchQueueItem) {
+                batchQueue = batchQueue.map {
+                    if (it.id == id) update(it) else it
+                }
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    for ((index, item) in items.withIndex()) {
+                        val art = assignedArts[index]
+                        val tpl = assignedTemplates[index]
+                        if (cancelled.get()) {
+                            cancelledRun = true
+                            outcomes.add(
+                                BatchOutcome(
+                                    itemId = item.id, artName = art,
+                                    templateName = tpl, success = false,
+                                    reason = "已取消"
+                                )
+                            )
+                            setItem(item.id) {
+                                it.copy(
+                                    status = BatchItemStatus.CANCELLED,
+                                    failure = "已取消"
+                                )
+                            }
+                            continue
+                        }
+                        scope.launch {
+                            if (activeOp == op && busy != null &&
+                                !cancelRequested
+                            ) {
+                                busy = "批量导入第 ${index + 1}/${items.size} 张" +
+                                    "「$art」…"
+                            }
+                        }
+                        setItem(item.id) {
+                            it.copy(
+                                status = BatchItemStatus.PROCESSING,
+                                failure = ""
+                            )
+                        }
+                        var decoded: Bitmap? = null
+                        var processedBmp: Bitmap? = null
+                        try {
+                            val cap = maxOf(2048, maxOf(w, h) * 256)
+                            val src = decodeBitmap(File(item.filePath), cap)
+                            decoded = src
+                            val border = when (borderSnapshot) {
+                                1 -> android.graphics.Color.BLACK
+                                2 -> android.graphics.Color.WHITE
+                                else -> averageEdgeColor(src)
+                            }
+                            val p = processImage(
+                                src, w, h, adaptSnapshot, border
+                            )
+                            processedBmp = p
+                            val tiles = tilesOf(p, w, h) { cancelled.get() }
+                            val o = MapArtEngine.Options()
+                            o.width = w
+                            o.height = h
+                            o.quantBits = q
+                            o.templateName = tpl
+                            o.artName = art
+                            o.backing = bk
+                            o.presetEnabled = presetOn
+                            o.presetBlockId = presetBlock
+                            o.presetSlot = presetSlotSnapshot
+                            o.presetCount = presetCountSnapshot
+                            o.presetStructureName = presetNames[index]
+                            val r = MapArtEngine.importTiles(
+                                File(root, "db"), tiles, o,
+                                object : MapArtEngine.Progress {
+                                    override fun onProgress(
+                                        s: String, done: Long, total: Long
+                                    ) {
+                                        scope.launch {
+                                            if (activeOp == op &&
+                                                busy != null &&
+                                                !cancelRequested
+                                            ) {
+                                                busy = "批量导入第 " +
+                                                    "${index + 1}/${items.size} 张" +
+                                                    "「$art」：$s" +
+                                                    if (total > 0) {
+                                                        "（已处理 $done / 共 $total）"
+                                                    } else {
+                                                        ""
+                                                    }
+                                            }
+                                        }
+                                    }
+                                    override fun isCancelled(): Boolean =
+                                        cancelled.get()
+                                }
+                            )
+                            outcomes.add(
+                                BatchOutcome(
+                                    itemId = item.id, artName = art,
+                                    templateName = tpl, success = true,
+                                    deltaBytes = r.dbDeltaBytes,
+                                    newCount = r.newMapCount,
+                                    reusedCount = r.reusedMapCount,
+                                    presetReport = r.presetReport,
+                                    presetApplied = r.presetApplied
+                                )
+                            )
+                            setItem(item.id) {
+                                it.copy(status = BatchItemStatus.SUCCESS)
+                            }
+                            // 已写入副本即登记模板名：后续单图撞名、
+                            // 失败重试命名都以它为准，不重复写。
+                            templateNames =
+                                (templateNames + tpl).distinct()
+                        } catch (e: OutOfMemoryError) {
+                            val reason = "图片太大了，导入时内存不够，" +
+                                "减小宽高或换省体积再试"
+                            outcomes.add(
+                                BatchOutcome(
+                                    itemId = item.id, artName = art,
+                                    templateName = tpl, success = false,
+                                    reason = reason
+                                )
+                            )
+                            setItem(item.id) {
+                                it.copy(
+                                    status = BatchItemStatus.FAILED,
+                                    failure = reason
+                                )
+                            }
+                        } catch (e: Exception) {
+                            if (isCancelError(e) || cancelled.get()) {
+                                // 引擎取消前未落 MANIFEST 会回滚，
+                                // 本张没写进副本，标已取消留队列。
+                                cancelledRun = true
+                                outcomes.add(
+                                    BatchOutcome(
+                                        itemId = item.id, artName = art,
+                                        templateName = tpl, success = false,
+                                        reason = "已取消"
+                                    )
+                                )
+                                setItem(item.id) {
+                                    it.copy(
+                                        status = BatchItemStatus.CANCELLED,
+                                        failure = "已取消"
+                                    )
+                                }
+                            } else {
+                                val reason = friendlyError(
+                                    e, "导入失败，原存档没有被修改"
+                                )
+                                outcomes.add(
+                                    BatchOutcome(
+                                        itemId = item.id, artName = art,
+                                        templateName = tpl, success = false,
+                                        reason = reason
+                                    )
+                                )
+                                setItem(item.id) {
+                                    it.copy(
+                                        status = BatchItemStatus.FAILED,
+                                        failure = reason
+                                    )
+                                }
+                            }
+                        } finally {
+                            processedBmp?.recycle()
+                            decoded?.recycle()
+                        }
+                    }
+                    val successCount = outcomes.count { it.success }
+                    if (successCount >= 1) {
+                        val pending = BatchPendingState(
+                            outcomes = outcomes.toList(),
+                            gridW = w, gridH = h, quantBits = q,
+                            adapt = adaptSnapshot,
+                            borderChoice = borderSnapshot,
+                            backing = bk, format = formatSnapshot,
+                            // 与 iOS 同口径：多张「批量N张」，只成功一张用该画名
+                            exportBase = if (successCount == 1) {
+                                outcomes.first { it.success }.artName
+                            } else {
+                                "批量${successCount}张"
+                            }
+                        )
+                        pendingState = pending
+                        // 取消停剩余：成功已写副本但先不打包，
+                        // 转待打包由用户点重新打包，不违背取消。
+                        if (!cancelledRun) {
+                            try {
+                                val lastProgressAt = AtomicLong(0)
+                                packFile = packWorldExport(
+                                    unzipped, root,
+                                    File(ctx.filesDir, "exports"),
+                                    formatSnapshot,
+                                    sanitizeArtBase(pending.exportBase),
+                                    cryptoKeySnapshot, cancelled
+                                ) { done, total ->
+                                    val now = System.currentTimeMillis()
+                                    if (done == total ||
+                                        now - lastProgressAt.get() >= 200
+                                    ) {
+                                        lastProgressAt.set(now)
+                                        scope.launch {
+                                            if (activeOp == op &&
+                                                busy != null &&
+                                                !cancelRequested
+                                            ) {
+                                                busy = "批量打包新存档…" +
+                                                    "（成功 $successCount 张，" +
+                                                    "已处理 $done / 共 $total）"
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                packFailure = if (isCancelError(e)) {
+                                    "已取消打包"
+                                } else {
+                                    friendlyError(e, "打包新存档失败")
+                                }
+                            }
+                        }
+                    }
+                }
+                val pending = pendingState
+                val successCount = outcomes.count { it.success }
+                val failCount = outcomes.size - successCount
+                when {
+                    packFile != null && pending != null -> {
+                        removeBatchSuccessItems(outcomes)
+                        applyBatchPackSuccess(pending, packFile!!)
+                    }
+                    pending != null -> {
+                        // 已写副本未打包：成功项移出防重复写，
+                        // 待打包状态留着只重打包；失败项留队列。
+                        batchPending = pending
+                        removeBatchSuccessItems(outcomes)
+                        error = (if (cancelledRun) {
+                            "已取消，剩余图片没有处理。"
+                        } else {
+                            "批量打包失败：${packFailure ?: "打包失败"}。"
+                        }) + "成功 $successCount 张已写入存档副本，" +
+                            "不要重新导入这几张；到属性页「批量队列」" +
+                            "点重新打包即可（不会重复写）。\n" +
+                            batchOutcomeLines(outcomes)
+                    }
+                    cancelledRun -> {
+                        notice = "已取消批量导入，没有图片写入存档。" +
+                            "队列里的图片都还在，可再点批量导入。\n" +
+                            batchOutcomeLines(outcomes)
+                    }
+                    else -> {
+                        error = "批量导入全部失败（$failCount 张），" +
+                            "没有打包，失败项留在队列里可重试。\n" +
+                            batchOutcomeLines(outcomes)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                error = "批量导入时内存不够，减小宽高或换省体积再试"
+            } catch (e: Exception) {
+                if (!isCancelError(e)) {
+                    error = friendlyError(e, "批量导入失败，原存档没有被修改")
+                }
+            } finally {
+                endOp(op)
+            }
+        }
+    }
+
+    /** 批量待打包重试：只 packWorldExport 一次，不重复写引擎。 */
+    fun repackBatchPending() {
+        if (busy != null || pickerOpen) return
+        val pending = batchPending ?: return
+        val root = work.worldDir
+        val unzipped = work.unzippedDir
+        if (root == null || unzipped == null) {
+            error = "存档副本不在了，重新打开存档后再批量导入"
+            return
+        }
+        val usable = ctx.filesDir.usableSpace
+        if (usable in 1 until work.saveSize) {
+            error = "手机空间不够打包新存档，还差约 " +
+                fmtBytes(work.saveSize - usable) + "，清出一些空间再试"
+            return
+        }
+        val cryptoKeySnapshot = work.cryptoKeyText
+        val op = beginOp(canCancel = true)
+        busy = "正在重新打包批量结果（成功 ${pending.successCount} 张）…"
+        scope.launch {
+            try {
+                val out = withContext(Dispatchers.IO) {
+                    val lastProgressAt = AtomicLong(0)
+                    packWorldExport(
+                        unzipped, root, File(ctx.filesDir, "exports"),
+                        pending.format,
+                        sanitizeArtBase(pending.exportBase),
+                        cryptoKeySnapshot, cancelled
+                    ) { done, total ->
+                        val now = System.currentTimeMillis()
+                        if (done == total ||
+                            now - lastProgressAt.get() >= 200
+                        ) {
+                            lastProgressAt.set(now)
+                            scope.launch {
+                                if (activeOp == op && busy != null &&
+                                    !cancelRequested
+                                ) {
+                                    busy = "正在重新打包批量结果…" +
+                                        "（已处理 $done / 共 $total）"
+                                }
+                            }
+                        }
+                    }
+                }
+                applyBatchPackSuccess(pending, out)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                error = "打包时内存不够。批量地图画已写入存档副本，" +
+                    "再点重新打包即可，不会重复写"
+            } catch (e: Exception) {
+                error = if (isCancelError(e)) {
+                    "已取消打包。批量地图画已写入存档副本，" +
+                        "再点重新打包即可，不会重复写"
+                } else {
+                    friendlyError(e, "打包新存档失败") +
+                        "。批量地图画已写入存档副本，" +
+                        "再点重新打包即可，不会重复写"
                 }
             } finally {
                 endOp(op)
@@ -1283,12 +1844,16 @@ private fun MainScreen(
                 }
                 work.outputFile = out
                 work.outputFormat = format
-                // 改格式重打包：更新当前历史条目的格式/文件名，不新增
-                if (currentHistoryId != 0L &&
-                    importHistory.any { it.id == currentHistoryId }
+                // 改格式重打包：更新当前历史条目的格式/文件名，不新增；
+                // 批量完成页则同步更新本轮全部成功条目。
+                val historyIdsToUpdate = batchHistoryIds.toSet() +
+                    currentHistoryId
+                if (historyIdsToUpdate.any { id ->
+                        id != 0L && importHistory.any { it.id == id }
+                    }
                 ) {
                     importHistory = importHistory.map { entry ->
-                        if (entry.id == currentHistoryId) {
+                        if (entry.id in historyIdsToUpdate) {
                             entry.copy(
                                 format = format,
                                 exportFileName = out.name
@@ -1574,9 +2139,15 @@ private fun MainScreen(
         showImageSource = true
     }
 
-    /** 系统 Uri 拷贝到缓存（大小校验、取消检查）后走原链路。 */
+    /**
+     * 系统 Uri 拷贝到缓存（大小校验、取消检查）后走原链路。
+     * keepOthers=false（单图/存档）新文件落位后清同目录旧缓存；
+     * 批量队列 keepOthers=true 多文件互不删，生命周期由队列管
+     * （删项/清空/成功移出删文件），文件名带纳秒防同毫秒撞名。
+     */
     fun copyUriToCache(
-        uri: Uri, subDir: String, fallbackName: String
+        uri: Uri, subDir: String, fallbackName: String,
+        keepOthers: Boolean = false
     ): Pair<File, String> {
         var name = fallbackName
         var expectedSize = -1L
@@ -1599,8 +2170,9 @@ private fun MainScreen(
         // 新文件落位成功后才删旧缓存，失败不毁当前在用的文件
         val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { fallbackName }
         val stamp = System.currentTimeMillis()
-        val tmp = File(dir, ".拷贝中-$stamp.tmp")
-        val dest = File(dir, "$stamp-$safeName")
+        val unique = if (keepOthers) "-${System.nanoTime()}" else ""
+        val tmp = File(dir, ".拷贝中-$stamp$unique.tmp")
+        val dest = File(dir, "$stamp$unique-$safeName")
         try {
             val input = ctx.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("这个文件打不开，重新选一次试试")
@@ -1626,8 +2198,10 @@ private fun MainScreen(
             tmp.delete()
             throw e
         }
-        dir.listFiles()?.forEach { f ->
-            if (f != dest && f.absolutePath != imagePathString) f.delete()
+        if (!keepOthers) {
+            dir.listFiles()?.forEach { f ->
+                if (f != dest && f.absolutePath != imagePathString) f.delete()
+            }
         }
         return dest to name
     }
@@ -1673,6 +2247,191 @@ private fun MainScreen(
             pickerOpen = false
             error = "这台设备打不开系统图片选择器，用「本应用文件对话框」选图"
         }
+    }
+
+    // ---- 批量队列增删：多选拷贝入缓存，上限 20 自己数自己截 ----
+    fun openBatchSource() {
+        if (busy != null || pickerOpen) return
+        if (batchQueue.size >= BATCH_QUEUE_MAX) {
+            error = "批量队列已满（上限 $BATCH_QUEUE_MAX 张），" +
+                "先删掉几张或清空队列再添加"
+            return
+        }
+        showBatchSource = true
+    }
+
+    fun addBatchUris(uris: List<Uri>) {
+        if (busy != null || uris.isEmpty()) return
+        // 无照片选择器的设备 PickMultipleVisualMedia 上限会被
+        // 忽略、OpenMultipleDocuments 本就无上限：回调自己数
+        // URI，超队列容量截断并明说，不静默丢。
+        val capacity = (BATCH_QUEUE_MAX - batchQueue.size)
+            .coerceAtLeast(0)
+        if (capacity == 0) {
+            error = "批量队列已满（上限 $BATCH_QUEUE_MAX 张），" +
+                "这次选的 ${uris.size} 张没有添加；" +
+                "先删掉几张或清空队列再添加"
+            return
+        }
+        val accepted = uris.take(capacity)
+        val truncated = uris.size - accepted.size
+        val op = beginOp(canCancel = true)
+        busy = "正在添加图片到批量队列…（0 / ${accepted.size}）"
+        scope.launch {
+            val added = mutableListOf<BatchQueueItem>()
+            val copyFailures = mutableListOf<String>()
+            var cancelledAdd = false
+            var nextId = maxOf(
+                System.currentTimeMillis(),
+                (batchQueue.maxOfOrNull { it.id } ?: 0L) + 1
+            )
+            try {
+                for ((index, uri) in accepted.withIndex()) {
+                    if (cancelled.get()) {
+                        cancelledAdd = true
+                        break
+                    }
+                    busy = "正在添加图片到批量队列…" +
+                        "（${index + 1} / ${accepted.size}）"
+                    try {
+                        val (copiedFile, displayName) =
+                            withContext(Dispatchers.IO) {
+                                copyUriToCache(
+                                    uri, "batch-images", "图片",
+                                    keepOthers = true
+                                )
+                            }
+                        added.add(
+                            BatchQueueItem(
+                                id = nextId++,
+                                filePath = copiedFile.absolutePath,
+                                displayName = displayName
+                            )
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (isCancelError(e) || cancelled.get()) {
+                            cancelledAdd = true
+                            break
+                        }
+                        copyFailures.add(
+                            friendlyError(e, "有一张图片读取失败")
+                        )
+                    }
+                }
+                if (added.isNotEmpty()) {
+                    batchQueue = (batchQueue + added)
+                        .take(BATCH_QUEUE_MAX)
+                    // 添加完带到队列所在页：手机属性页/平板右栏
+                    if (!layoutWide && !layoutMedium) {
+                        phoneTab = 2
+                    } else {
+                        showRight = true
+                    }
+                }
+                val notes = mutableListOf<String>()
+                if (cancelledAdd) {
+                    notes.add(
+                        "已取消添加，已添加 ${added.size} 张进批量队列，" +
+                            "其余没有添加。"
+                    )
+                } else if (added.isNotEmpty()) {
+                    notes.add(
+                        "已添加 ${added.size} 张进批量队列" +
+                            "（共 ${batchQueue.size}/$BATCH_QUEUE_MAX 张），" +
+                            "在属性页「批量队列」查看和批量导入。"
+                    )
+                }
+                if (truncated > 0) {
+                    notes.add(
+                        "队列上限 $BATCH_QUEUE_MAX 张，这次选了 " +
+                            "${uris.size} 张，超出的 $truncated 张" +
+                            "没有添加。"
+                    )
+                }
+                if (copyFailures.isNotEmpty()) {
+                    notes.add(
+                        "${copyFailures.size} 张读取失败没有添加：" +
+                            copyFailures.distinct().joinToString("；")
+                    )
+                }
+                if (notes.isNotEmpty()) {
+                    if (added.isEmpty() && !cancelledAdd) {
+                        error = notes.joinToString("\n")
+                    } else {
+                        notice = notes.joinToString("\n")
+                    }
+                }
+            } catch (e: CancellationException) {
+                // 组合销毁等真取消：已拷贝未入队的文件清掉不留孤儿
+                val orphans = added.map { it.filePath }
+                scope.launch(Dispatchers.IO) {
+                    orphans.forEach { File(it).delete() }
+                }
+                throw e
+            } catch (e: Exception) {
+                if (!isCancelError(e)) {
+                    error = friendlyError(e, "添加图片失败")
+                }
+            } finally {
+                endOp(op)
+            }
+        }
+    }
+
+    val systemBatchImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(BATCH_QUEUE_MAX)
+    ) { uris ->
+        pickerOpen = false
+        if (uris.isNotEmpty()) addBatchUris(uris)
+    }
+    fun openBatchImagesSystem() {
+        if (busy != null || pickerOpen) return
+        pickerOpen = true
+        try {
+            systemBatchImageLauncher.launch(
+                PickVisualMediaRequest(
+                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                )
+            )
+        } catch (e: Exception) {
+            pickerOpen = false
+            error = "这台设备打不开系统图片选择器，用「系统文件多选」添加"
+        }
+    }
+
+    val systemBatchFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        pickerOpen = false
+        if (uris.isNotEmpty()) addBatchUris(uris)
+    }
+    fun openBatchFilesSystem() {
+        if (busy != null || pickerOpen) return
+        pickerOpen = true
+        try {
+            systemBatchFileLauncher.launch(arrayOf("image/*"))
+        } catch (e: Exception) {
+            pickerOpen = false
+            error = "这台设备打不开系统文件选择器，用「系统相册多选」添加"
+        }
+    }
+
+    fun removeBatchItem(item: BatchQueueItem) {
+        if (busy != null) return
+        batchQueue = batchQueue.filterNot { it.id == item.id }
+        scope.launch(Dispatchers.IO) { File(item.filePath).delete() }
+    }
+
+    fun clearBatchQueue() {
+        if (busy != null || batchQueue.isEmpty()) return
+        val files = batchQueue.map { it.filePath }
+        batchQueue = emptyList()
+        scope.launch(Dispatchers.IO) {
+            files.forEach { File(it).delete() }
+        }
+        notice = "批量队列已清空（${files.size} 张），缓存图片已删除"
     }
 
     fun openSystemSave(uri: Uri) {
@@ -1760,6 +2519,39 @@ private fun MainScreen(
      */
     fun shareUsageText(): String? {
         val r = work.result ?: return null
+        // 批量完成页：列全部成功模板，失败逐项写明，未注入明说
+        val batchSuccesses = batchOutcomes.filter { it.success }
+        if (batchSuccesses.isNotEmpty()) {
+            val batchFailures = batchOutcomes.filter { !it.success }
+            val blocks = work.resultGridW * work.resultGridH
+            return "批量地图画 ${batchSuccesses.size} 张" +
+                "（每张 ${work.resultGridW}×${work.resultGridH}，" +
+                "共 $blocks 块）\n" +
+                batchSuccesses.joinToString("\n") { o ->
+                    "「${o.artName}」模板名：${o.templateName}"
+                } + "\n" +
+                if (batchFailures.isNotEmpty()) {
+                    "未成功 ${batchFailures.size} 张：" +
+                        batchFailures.joinToString("；") { o ->
+                            "「${o.artName}」${o.reason}"
+                        } + "\n"
+                } else {
+                    ""
+                } +
+                "格式：${saveFormatLabel(work.outputFormat)}" +
+                (work.outputFile?.name?.let { "（$it）" } ?: "") + "\n" +
+                "背板：${backingLabel(work.resultBacking)}\n" +
+                if (work.injected) {
+                    "状态：已直接注入原存档，进游戏即可加载。\n"
+                } else {
+                    "状态：这是另外导出的新存档文件，还没注入原存档；" +
+                        "先把这个文件导入游戏，再进存档加载。\n"
+                } +
+                "用法：进游戏用结构方块（需要创造 / OP）逐张填" +
+                "上面模板名加载整面墙。\n" +
+                "⚠ 先在空地试加载确认朝向，再正式放；生成位置错了" +
+                "会覆盖那里的方块，游戏里没有撤销。"
+        }
         val tpl = work.resultTemplate.ifBlank { r.templateName ?: "" }
         if (tpl.isBlank()) return null
         val art = work.resultArt.ifBlank { "地图画" }
@@ -1831,9 +2623,15 @@ private fun MainScreen(
                 intent.putExtra(Intent.EXTRA_TEXT, usageText)
                 intent.putExtra(
                     Intent.EXTRA_SUBJECT,
-                    subject ?: ("地图画「" +
-                        work.resultArt.ifBlank { out.name } +
-                        "」 · ${work.resultTemplate}")
+                    subject ?: if (batchOutcomes.any { it.success }) {
+                        "批量地图画 ${batchOutcomes.count { it.success }} 张 · " +
+                            batchOutcomes.filter { it.success }
+                                .joinToString("、") { it.templateName }
+                    } else {
+                        "地图画「" +
+                            work.resultArt.ifBlank { out.name } +
+                            "」 · ${work.resultTemplate}"
+                    }
                 )
             }
             intent.clipData = ClipData.newUri(ctx.contentResolver, out.name, uri)
@@ -1998,20 +2796,41 @@ private fun MainScreen(
         sharedOpened = false
         restoredFlag = false
         imageHasTransparency = false
+        // 批量队列/待打包/清单一并清，缓存图片删掉
+        val batchFiles = batchQueue.map { it.filePath }
+        batchQueue = emptyList()
+        batchPending = null
+        batchOutcomes = emptyList()
+        batchHistoryIds = emptyList()
         scope.launch(Dispatchers.IO) {
             oldUnzipped?.deleteRecursively()
+            batchFiles.forEach { File(it).delete() }
         }
     }
 
     // ---- 派生状态 ----
     val selValid = selRow in 0 until gridH && selCol in 0 until gridW
     val importReady = busy == null && !rotating && !pickerOpen &&
+        batchPending == null &&
         work.worldDir != null && previewMatches &&
         previewKey == currentQuantPreviewKey &&
         templateError == null && artError == null &&
         presetStructureError == null && (!templateTaken || pendingMatches)
+    // 批量就绪：已打开存档 + 队列非空（或有待打包只重打包）；
+    // 不要求单图预览/单图模板名，设置快照全队列共用。
+    val batchReady = busy == null && !rotating && !pickerOpen &&
+        work.worldDir != null &&
+        (batchQueue.isNotEmpty() || batchPending != null) &&
+        presetStructureError == null
+    val batchButtonLabel = if (batchPending != null) {
+        "重新打包批量结果（成功 ${batchPending!!.successCount} 张）"
+    } else {
+        "批量导入生成（${batchQueue.size} 张）"
+    }
     val hasOutputFile = work.outputFile?.isFile == true
     val missingHint: String? = when {
+        batchPending != null ->
+            "批量结果已写入副本待打包，先到属性页重新打包"
         work.worldDir == null && image == null -> "先打开存档并选择图片"
         work.worldDir == null -> "还差打开存档"
         image == null -> "还差选择图片"
@@ -2117,7 +2936,8 @@ private fun MainScreen(
             (fileDialog != null && !dialogMinimized) ||
             error != null || notice != null || confirmKind != null ||
             showInjectConfirm || showRestoreConfirm || showSaveSource ||
-            showImageSource || infoTitle != null || showSettings || showHistory ||
+            showImageSource || showBatchSource || infoTitle != null ||
+            showSettings || showHistory ||
             (!layoutWide && !layoutMedium && phoneTab != 1)
     ) {
         when {
@@ -2128,6 +2948,7 @@ private fun MainScreen(
             showRestoreConfirm -> showRestoreConfirm = false
             showSaveSource -> showSaveSource = false
             showImageSource -> showImageSource = false
+            showBatchSource -> showBatchSource = false
             infoTitle != null -> infoTitle = null
             showSettings -> showSettings = false
             showHistory -> showHistory = false
@@ -2242,6 +3063,9 @@ private fun MainScreen(
                     MenuEntry("系统选择存档…", enabled = canPick) { openSaveSystem() },
                     MenuEntry("选择图片…", enabled = canPick) { openImage() },
                     MenuEntry("系统选择图片…", enabled = canPick) { openImageSystem() },
+                    MenuEntry("添加多张图片…", enabled = canPick) {
+                        openBatchSource()
+                    },
                     MenuEntry("保存副本…（Ctrl+S）", enabled = hasOutput) { doSave() },
                     MenuEntry("分享…", enabled = hasOutput) { doShare() },
                     MenuEntry(""),
@@ -2265,6 +3089,9 @@ private fun MainScreen(
                 ))
                 OrangeMenu("导入", pal, listOf(
                     MenuEntry("导入生成（Ctrl+Enter）", enabled = importReady) { doImport() },
+                    MenuEntry(batchButtonLabel, enabled = batchReady) {
+                        doBatchImport()
+                    },
                     MenuEntry("查看导入结果", enabled = work.result != null) { step = 2 },
                     MenuEntry("预计增量说明") {
                         showInfo(
@@ -2434,6 +3261,10 @@ private fun MainScreen(
                         enabled = busy == null && !pickerOpen
                     ) { openImage() }
                     ToolBtn(
+                        "添加多张图片", pal, primary = false,
+                        enabled = busy == null && !pickerOpen
+                    ) { openBatchSource() }
+                    ToolBtn(
                         if (rotating) "旋转中…" else "旋转 90°", pal, primary = false,
                         enabled = image != null && busy == null && !rotating
                     ) { rotateImage() }
@@ -2519,6 +3350,56 @@ private fun MainScreen(
                         "推荐 $recW × $recH 块（工具菜单可一键应用）",
                         Modifier.padding(start = 36.dp),
                         color = pal.muted, fontSize = UiSize.Small
+                    )
+                }
+                TreeRow(
+                    pal, "▤",
+                    when {
+                        batchPending != null ->
+                            "批量队列  成功 ${batchPending!!.successCount} 张待打包" +
+                                if (batchQueue.isNotEmpty()) {
+                                    " · 队列 ${batchQueue.size} 张"
+                                } else {
+                                    ""
+                                }
+                        batchQueue.isNotEmpty() ->
+                            "批量队列  ${batchQueue.size}/$BATCH_QUEUE_MAX 张" +
+                                "（点这里查看）"
+                        else -> "批量队列  未添加（点这里添加多张图片）"
+                    },
+                    selected = batchQueue.isNotEmpty() ||
+                        batchPending != null,
+                    muted = batchQueue.isEmpty() && batchPending == null
+                ) {
+                    if (batchQueue.isEmpty() && batchPending == null) {
+                        if (busy == null && !pickerOpen) openBatchSource()
+                    } else if (wide || medium) {
+                        showRight = true
+                    } else {
+                        phoneTab = 2
+                    }
+                }
+                if (batchQueue.isNotEmpty() || batchPending != null) {
+                    Text(
+                        "添加多张图片",
+                        Modifier.padding(start = 36.dp)
+                            .clip(MochiCapsule)
+                            .clickable(
+                                role = Role.Button,
+                                enabled = busy == null && !pickerOpen
+                            ) { openBatchSource() }
+                            .heightIn(min = UiSize.Touch)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .semantics {
+                                contentDescription = "添加多张图片到批量队列"
+                            },
+                        color = if (busy == null && !pickerOpen) {
+                            pal.accentText
+                        } else {
+                            pal.muted
+                        },
+                        fontSize = UiSize.Body,
+                        fontWeight = FontWeight.Bold
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -2992,6 +3873,132 @@ private fun MainScreen(
             }
         }
 
+        // ---------- 批量队列区（属性页/右栏，手机平板共用） ----------
+        val batchQueueSection: @Composable () -> Unit = {
+            SectionTitle(
+                "批量队列（${batchQueue.size}/$BATCH_QUEUE_MAX）", pal
+            )
+            Text(
+                "多张图片共用上面的宽高/画质/适配/边色/背板/背包预置；" +
+                    "每张画名取文件名，模板 mapart:画名，撞名自动加后缀。" +
+                    "逐张写入同一存档副本，只打包一次。",
+                color = pal.muted, fontSize = UiSize.Small
+            )
+            if (batchPending != null) {
+                Text(
+                    "成功 ${batchPending!!.successCount} 张已写入存档副本、" +
+                        "还没打包成功。点下面重新打包即可，不会重复写；" +
+                        "打包成功前单图导入先暂停。",
+                    color = pal.warnText, fontSize = UiSize.Small,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (batchQueue.isEmpty() && batchPending == null) {
+                Text(
+                    "队列是空的。点「添加多张图片」从相册或文件多选，" +
+                        "最多 $BATCH_QUEUE_MAX 张。",
+                    color = pal.muted, fontSize = UiSize.Small
+                )
+            }
+            batchQueue.forEach { item ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(MochiRoundedRectangle(16.dp))
+                        .background(pal.btnBg)
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            item.displayName, color = pal.text,
+                            fontSize = UiSize.Body, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            when (item.status) {
+                                BatchItemStatus.FAILED ->
+                                    "失败：${item.failure}"
+                                BatchItemStatus.CANCELLED ->
+                                    "已取消，可重试"
+                                else -> batchStatusLabel(item.status)
+                            } + if (item.templateName.isNotBlank()) {
+                                " · ${item.templateName}"
+                            } else {
+                                ""
+                            },
+                            color = when (item.status) {
+                                BatchItemStatus.FAILED -> pal.closeRed
+                                BatchItemStatus.CANCELLED -> pal.warnText
+                                BatchItemStatus.SUCCESS -> pal.accentText
+                                BatchItemStatus.PROCESSING -> pal.accentText
+                                BatchItemStatus.PENDING -> pal.muted
+                            },
+                            fontSize = UiSize.Small
+                        )
+                    }
+                    // 忙碌禁用增删：处理中删项会让结果对不上队列
+                    Text(
+                        "删除",
+                        Modifier.clip(MochiCapsule)
+                            .clickable(
+                                role = Role.Button,
+                                enabled = busy == null
+                            ) { removeBatchItem(item) }
+                            .heightIn(min = UiSize.Touch)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .semantics {
+                                contentDescription =
+                                    "从批量队列删除 ${item.displayName}"
+                            },
+                        color = if (busy == null) {
+                            pal.closeRed
+                        } else {
+                            pal.muted
+                        },
+                        fontSize = UiSize.Body,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GlassGhostButton(
+                    "添加多张图片", pal,
+                    enabled = busy == null && !pickerOpen &&
+                        batchQueue.size < BATCH_QUEUE_MAX,
+                    modifier = Modifier.weight(1f)
+                ) { openBatchSource() }
+                GlassGhostButton(
+                    "清空队列", pal,
+                    enabled = busy == null && batchQueue.isNotEmpty(),
+                    modifier = Modifier.weight(1f)
+                ) { clearBatchQueue() }
+            }
+            if (work.worldDir == null &&
+                (batchQueue.isNotEmpty() || batchPending != null)
+            ) {
+                Text(
+                    "批量导入需先打开存档",
+                    color = pal.muted, fontSize = UiSize.Small
+                )
+            }
+            if (presetStructureError != null && batchQueue.isNotEmpty()) {
+                Text(
+                    presetStructureError, color = pal.closeRed,
+                    fontSize = UiSize.Small
+                )
+            }
+            GlassPrimaryButton(
+                batchButtonLabel, enabled = batchReady,
+                modifier = Modifier.fillMaxWidth()
+            ) { doBatchImport() }
+        }
+
         // ---------- 右面板：全部设置 ----------
         val rightPanel: @Composable (Modifier) -> Unit = { modifier ->
             Column(
@@ -3379,6 +4386,8 @@ private fun MainScreen(
                     )
                 }
                 HLine(pal)
+                batchQueueSection()
+                HLine(pal)
                 SectionTitle("导入生成与完成导出", pal)
                 PropValueRow(
                     pal, "预计增量",
@@ -3573,6 +4582,10 @@ private fun MainScreen(
                     "系统选择图片…", pal, enabled = canPick,
                     modifier = Modifier.fillMaxWidth()
                 ) { openImageSystem() }
+                GlassGhostButton(
+                    "添加多张图片…", pal, enabled = canPick,
+                    modifier = Modifier.fillMaxWidth()
+                ) { openBatchSource() }
                 GlassGhostButton(
                     if (rotating) "旋转中…" else "旋转 90°", pal,
                     enabled = image != null && busy == null && !rotating,
@@ -4197,6 +5210,9 @@ private fun MainScreen(
     if (step == 2 && work.result != null) {
         val tpl = work.resultTemplate.ifBlank { work.result?.templateName ?: "" }
         val r = work.result
+        val batchSuccesses = batchOutcomes.filter { it.success }
+        val batchFailures = batchOutcomes.filter { !it.success }
+        val isBatchResult = batchSuccesses.isNotEmpty()
         OrangeDialog(
             pal = pal,
             title = if (work.injected) "已直接注入原存档" else "新存档已生成",
@@ -4241,20 +5257,73 @@ private fun MainScreen(
                         fontSize = UiSize.Title,
                         fontWeight = FontWeight.Bold, color = pal.text
                     )
-                    Text("模板名（进游戏填这个）", fontSize = UiSize.Small, color = pal.muted)
-                    Text(
-                        tpl,
-                        fontSize = UiSize.Title,
-                        fontWeight = FontWeight.Bold,
-                        color = pal.accentText,
-                        textAlign = TextAlign.Center
-                    )
+                    if (isBatchResult) {
+                        Text(
+                            "批量导入结果：成功 ${batchSuccesses.size} · " +
+                                "失败 ${batchFailures.size}",
+                            fontSize = UiSize.Body,
+                            fontWeight = FontWeight.Bold,
+                            color = pal.accentText,
+                            textAlign = TextAlign.Center
+                        )
+                        batchOutcomes.forEach { o ->
+                            Text(
+                                if (o.success) {
+                                    "✓ ${o.artName} · ${o.templateName}"
+                                } else {
+                                    "✗ ${o.artName} · ${o.templateName}：" +
+                                        o.reason
+                                },
+                                fontSize = UiSize.Small,
+                                color = if (o.success) {
+                                    pal.text
+                                } else {
+                                    pal.closeRed
+                                },
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        if (batchFailures.isNotEmpty()) {
+                            Text(
+                                "失败项还留在批量队列里，可修正后重试；" +
+                                    "成功项已移出队列。",
+                                fontSize = UiSize.Small, color = pal.muted,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        Text("模板名（进游戏填这个）", fontSize = UiSize.Small, color = pal.muted)
+                        Text(
+                            tpl,
+                            fontSize = UiSize.Title,
+                            fontWeight = FontWeight.Bold,
+                            color = pal.accentText,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
                 GlassGhostButton(
-                    if (copied) "已复制模板名" else "复制模板名", pal,
+                    when {
+                        copied && isBatchResult -> "已复制全部模板名"
+                        copied -> "已复制模板名"
+                        isBatchResult -> "复制全部模板名"
+                        else -> "复制模板名"
+                    }, pal,
                     enabled = busy == null,
                     modifier = Modifier.fillMaxWidth()
-                ) { copyTemplateName(tpl, announce = false) }
+                ) {
+                    if (isBatchResult) {
+                        copyText(
+                            "模板名",
+                            batchSuccesses.joinToString("\n") {
+                                it.templateName
+                            }
+                        )
+                        copied = true
+                    } else {
+                        copyTemplateName(tpl, announce = false)
+                    }
+                }
                 GlassGhostButton(
                     if (copiedUsage) "已复制使用说明" else "复制使用说明", pal,
                     enabled = busy == null,
@@ -4266,15 +5335,21 @@ private fun MainScreen(
                     }
                 }
                 InfoRow(
-                    pal, "地图画", "${work.resultArt} · " +
-                        "${work.resultGridW * work.resultGridH} 张" +
-                        if (work.resultGridW > 0 && work.resultGridH > 0 &&
-                            !(work.resultGridW == 1 && work.resultGridH == 1)
-                        ) {
-                            "（1-1…${work.resultGridH}-${work.resultGridW}）"
-                        } else {
-                            ""
-                        }
+                    pal, "地图画",
+                    if (isBatchResult) {
+                        "批量 ${batchSuccesses.size} 张 · 每张 " +
+                            "${work.resultGridW}×${work.resultGridH} 块"
+                    } else {
+                        "${work.resultArt} · " +
+                            "${work.resultGridW * work.resultGridH} 张" +
+                            if (work.resultGridW > 0 && work.resultGridH > 0 &&
+                                !(work.resultGridW == 1 && work.resultGridH == 1)
+                            ) {
+                                "（1-1…${work.resultGridH}-${work.resultGridW}）"
+                            } else {
+                                ""
+                            }
+                    }
                 )
                 InfoRow(pal, "背板", backingLabel(work.resultBacking))
                 InfoRow(
@@ -4663,6 +5738,50 @@ private fun MainScreen(
                         "本应用对话框可浏览任意文件夹里的图片。",
                     color = pal.muted, fontSize = UiSize.Small
                 )
+                HLine(pal)
+                GlassGhostButton(
+                    "添加多张图片（批量队列）", pal,
+                    enabled = busy == null && !pickerOpen,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    showImageSource = false
+                    openBatchSource()
+                }
+                Text(
+                    "多选最多 $BATCH_QUEUE_MAX 张进批量队列，" +
+                        "共用同一套拼图设置逐张导入、只打包一次；" +
+                        "当前队列 ${batchQueue.size} 张。",
+                    color = pal.muted, fontSize = UiSize.Small
+                )
+            }
+        }
+    }
+    if (showBatchSource) {
+        OrangeDialog(
+            pal = pal, title = "添加多张图片",
+            onDismiss = { showBatchSource = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassPrimaryButton(
+                    "系统相册多选", modifier = Modifier.fillMaxWidth()
+                ) {
+                    showBatchSource = false
+                    openBatchImagesSystem()
+                }
+                GlassGhostButton(
+                    "系统文件多选", pal,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    showBatchSource = false
+                    openBatchFilesSystem()
+                }
+                Text(
+                    "选中的图片拷贝进批量队列（当前 ${batchQueue.size}/" +
+                        "$BATCH_QUEUE_MAX 张），队列上限 $BATCH_QUEUE_MAX 张，" +
+                        "超出的不会添加并会明说。添加后到属性页" +
+                        "「批量队列」查看、删除和批量导入。",
+                    color = pal.muted, fontSize = UiSize.Small
+                )
             }
         }
     }
@@ -4736,7 +5855,9 @@ private fun usageText(): String =
         "「所有文件访问」浏览内部存储，系统选择器免授权）。" +
         "导入只写副本，原存档默认不动。\n" +
         "2）选择图片：在属性页/右栏调宽高（块）、画质、适配、背板，" +
-        "预览像素与游戏内一致。\n" +
+        "预览像素与游戏内一致。也可以点「添加多张图片」多选最多 " +
+        "20 张进批量队列，共用同一套设置逐张导入、只打包一次，" +
+        "每张画名取文件名、模板 mapart:画名。\n" +
         "3）起名字：模板名带命名空间（如 mapart:海报1），" +
         "撞名会提示换名；地图画每张自动编号（行-列）。" +
         "属性页/右栏可开「背包预置方块」（可选），导入时把结构方块等" +

@@ -2,6 +2,11 @@
 
 倒序时间线，最新在最上面。
 
+## 2026-12-30 · 批量多图队列 vc34/build32（本地，未推送未构建）
+- 双端同步：队列上限20（相册/文件多选，超限截断明说）、共用设置快照、画名取文件名清洗、模板 mapart:画名撞名加 -2/-3、逐张顺序写同一副本、单张失败记原因继续、取消停剩余标已取消、成功≥1 只打包一次（多张导出名「批量N张」、只成功一张用画名）、全失败不打包失败项留队列、打包失败独立批量 pending 只重打包、完成页成功/失败逐项清单、分享说明列全部成功模板、历史每张一条。单图 pending 与批量 pending 互斥拦截防静默吞成果。
+- 手机单栏/平板多栏均有队列入口；主题即时与玻璃 emptyBackdrop 未动；引擎零改动。实时预览页同批加批量队列/批量结果模拟。
+- 验证静态：双端括号配平、git diff --check、iOS verify_port 151 PASS 后因缺 prototype-db 中止（build32 断言等价脚本全过）；安卓编译限时未跑成（Gradle 启动超时），iOS 本机无 Xcode。待批准推送双端构建+真机验多选/批量全流程。
+
 ## 2026-12-29 · 主题即时重绘 vc33/build31（本地，未推送）
 - bug：切主题要再切深浅才生效。iOS 根因 Ink 只带 scheme、主题变值不变 SwiftUI 跳过子视图 body；修 Ink 带 themeId/customHex + themeRevision 环境键叶子组件全读 + FileBrowser 自监听。
 - 安卓：LocalPalette 改动态 compositionLocalOf；themeRevision（预设切换/自定义松手递增）key 强制玻璃采样 host 重建重捕获，拖滑杆不重建。
