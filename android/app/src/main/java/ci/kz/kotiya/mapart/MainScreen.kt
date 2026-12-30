@@ -1384,6 +1384,72 @@ private fun MainScreen(
         }
     }
 
+    /** 批量待打包重试：只 packWorldExport 一次，不重复写引擎。 */
+    fun repackBatchPending() {
+        if (busy != null || pickerOpen) return
+        val pending = batchPending ?: return
+        val root = work.worldDir
+        val unzipped = work.unzippedDir
+        if (root == null || unzipped == null) {
+            error = "存档副本不在了，重新打开存档后再批量导入"
+            return
+        }
+        val usable = ctx.filesDir.usableSpace
+        if (usable in 1 until work.saveSize) {
+            error = "手机空间不够打包新存档，还差约 " +
+                fmtBytes(work.saveSize - usable) + "，清出一些空间再试"
+            return
+        }
+        val cryptoKeySnapshot = work.cryptoKeyText
+        val op = beginOp(canCancel = true)
+        busy = "正在重新打包批量结果（成功 ${pending.successCount} 张）…"
+        scope.launch {
+            try {
+                val out = withContext(Dispatchers.IO) {
+                    val lastProgressAt = AtomicLong(0)
+                    packWorldExport(
+                        unzipped, root, File(ctx.filesDir, "exports"),
+                        pending.format,
+                        sanitizeArtBase(pending.exportBase),
+                        cryptoKeySnapshot, cancelled
+                    ) { done, total ->
+                        val now = System.currentTimeMillis()
+                        if (done == total ||
+                            now - lastProgressAt.get() >= 200
+                        ) {
+                            lastProgressAt.set(now)
+                            scope.launch {
+                                if (activeOp == op && busy != null &&
+                                    !cancelRequested
+                                ) {
+                                    busy = "正在重新打包批量结果…" +
+                                        "（已处理 $done / 共 $total）"
+                                }
+                            }
+                        }
+                    }
+                }
+                applyBatchPackSuccess(pending, out)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                error = "打包时内存不够。批量地图画已写入存档副本，" +
+                    "再点重新打包即可，不会重复写"
+            } catch (e: Exception) {
+                error = if (isCancelError(e)) {
+                    "已取消打包。批量地图画已写入存档副本，" +
+                        "再点重新打包即可，不会重复写"
+                } else {
+                    friendlyError(e, "打包新存档失败") +
+                        "。批量地图画已写入存档副本，" +
+                        "再点重新打包即可，不会重复写"
+                }
+            } finally {
+                endOp(op)
+            }
+        }
+    }
+
     fun doBatchImport() {
         if (busy != null || rotating || pickerOpen) return
         // 已有批量待打包：批量按钮只重新打包，不重复写引擎
@@ -1749,72 +1815,6 @@ private fun MainScreen(
             } catch (e: Exception) {
                 if (!isCancelError(e)) {
                     error = friendlyError(e, "批量导入失败，原存档没有被修改")
-                }
-            } finally {
-                endOp(op)
-            }
-        }
-    }
-
-    /** 批量待打包重试：只 packWorldExport 一次，不重复写引擎。 */
-    fun repackBatchPending() {
-        if (busy != null || pickerOpen) return
-        val pending = batchPending ?: return
-        val root = work.worldDir
-        val unzipped = work.unzippedDir
-        if (root == null || unzipped == null) {
-            error = "存档副本不在了，重新打开存档后再批量导入"
-            return
-        }
-        val usable = ctx.filesDir.usableSpace
-        if (usable in 1 until work.saveSize) {
-            error = "手机空间不够打包新存档，还差约 " +
-                fmtBytes(work.saveSize - usable) + "，清出一些空间再试"
-            return
-        }
-        val cryptoKeySnapshot = work.cryptoKeyText
-        val op = beginOp(canCancel = true)
-        busy = "正在重新打包批量结果（成功 ${pending.successCount} 张）…"
-        scope.launch {
-            try {
-                val out = withContext(Dispatchers.IO) {
-                    val lastProgressAt = AtomicLong(0)
-                    packWorldExport(
-                        unzipped, root, File(ctx.filesDir, "exports"),
-                        pending.format,
-                        sanitizeArtBase(pending.exportBase),
-                        cryptoKeySnapshot, cancelled
-                    ) { done, total ->
-                        val now = System.currentTimeMillis()
-                        if (done == total ||
-                            now - lastProgressAt.get() >= 200
-                        ) {
-                            lastProgressAt.set(now)
-                            scope.launch {
-                                if (activeOp == op && busy != null &&
-                                    !cancelRequested
-                                ) {
-                                    busy = "正在重新打包批量结果…" +
-                                        "（已处理 $done / 共 $total）"
-                                }
-                            }
-                        }
-                    }
-                }
-                applyBatchPackSuccess(pending, out)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: OutOfMemoryError) {
-                error = "打包时内存不够。批量地图画已写入存档副本，" +
-                    "再点重新打包即可，不会重复写"
-            } catch (e: Exception) {
-                error = if (isCancelError(e)) {
-                    "已取消打包。批量地图画已写入存档副本，" +
-                        "再点重新打包即可，不会重复写"
-                } else {
-                    friendlyError(e, "打包新存档失败") +
-                        "。批量地图画已写入存档副本，" +
-                        "再点重新打包即可，不会重复写"
                 }
             } finally {
                 endOp(op)
